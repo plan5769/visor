@@ -18,33 +18,35 @@ android {
     }
 
     // The release key comes from the environment: the CI's secrets, or a shell that exports the same names.
-    // It is PKCS12, so the key has the keystore's password.
     val keystore = providers.environmentVariable("VISOR_KEYSTORE").orNull?.let(::file)
-        ?.also { require(it.exists()) { "VISOR_KEYSTORE points at a missing file: $it" } }
+        ?.takeIf { it.exists() }
+    val keystorePassword = providers.environmentVariable("VISOR_KEYSTORE_PASSWORD").orNull
+        ?: providers.environmentVariable("VISOR_KEY_PASS").orNull
+    val keyAliasName = providers.environmentVariable("VISOR_KEY_ALIAS").orNull ?: "visor"
+
     signingConfigs {
-        if (keystore != null) {
+        if (keystore != null && !keystorePassword.isNullOrBlank()) {
             create("release") {
                 storeFile = keystore
-                storePassword = providers.environmentVariable("VISOR_KEYSTORE_PASSWORD").get()
-                keyAlias = providers.environmentVariable("VISOR_KEY_ALIAS").get()
-                keyPassword = providers.environmentVariable("VISOR_KEYSTORE_PASSWORD").get()
+                storePassword = keystorePassword
+                keyAlias = keyAliasName
+                keyPassword = keystorePassword
             }
         }
     }
 
     buildTypes {
-             debug {
-                         applicationIdSuffix = ".debug"
-                                  versionNameSuffix = "-custom"
-                                           ndk { abiFilters += listOf("arm64-v8a") }
-             }
-             
-             
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-custom"
+            ndk { abiFilters += listOf("arm64-v8a") }
+        }
+
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.findByName("release")
-            // Phones only; the emulator runs debug builds.
-            ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+            // Fold5 (arm64-v8a) only to keep APK size down.
+            ndk { abiFilters += listOf("arm64-v8a") }
         }
     }
 
