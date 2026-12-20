@@ -31,7 +31,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Extract Meta Token & Setup local.properties
+      - name: Extract Meta Tokens & Setup local.properties
         env:
           HW_TOKEN: ${{ secrets.VISOR_META_HW_TOKEN }}
           AR_TOKEN: ${{ secrets.VISOR_META_AR_TOKEN }}
@@ -49,13 +49,12 @@ jobs:
           if [ -n "$FRL_TOKEN" ]; then
             echo "VISOR_META_FRL_TOKEN=$FRL_TOKEN" >> local.properties
             echo "Loaded VISOR_META_FRL_TOKEN from Secret."
-          else
-            echo "=== Repo VISOR_META_* references ==="
-            grep -rnE "VISOR_META_[A-Z_]+" app core build.gradle.kts gradle.properties 2>/dev/null | head -n 30 || true
+          fi
 
+          if [ -z "$HW_TOKEN" ] || [ -z "$AR_TOKEN" ] || [ -z "$FRL_TOKEN" ]; then
             echo "=== Latest Release APK Info ==="
             curl -fsSL -H "Accept: application/vnd.github+json" https://api.github.com/repos/macedonga/visor/releases/latest \
-              | python3 -c "import sys, json; data=json.load(sys.stdin); print('TAG:', data.get('tag_name')); print('MSG:', data.get('message')); assets=[a for a in data.get('assets', []) if a.get('name','').endswith('.apk')]; print('APKS:', [a.get('name') for a in assets]); open('/tmp/apk_url.txt','w').write(assets[0]['browser_download_url'] if assets else '')"
+              | python3 -c "import sys, json; data=json.load(sys.stdin); print('TAG:', data.get('tag_name')); assets=[a for a in data.get('assets', []) if a.get('name','').endswith('.apk')]; print('APKS:', [a.get('name') for a in assets]); open('/tmp/apk_url.txt','w').write(assets[0]['browser_download_url'] if assets else '')"
             APK_URL=$(cat /tmp/apk_url.txt 2>/dev/null || true)
             rm -f /tmp/apk_url.txt
 
@@ -67,101 +66,189 @@ jobs:
             curl -fsSL -o official.apk "$APK_URL"
             ls -lh official.apk
 
-            python3 - <<'PY'
-          import re, zipfile
+            python3 -u - <<'PY'
+          import os, re, subprocess, zipfile
 
-          apk_path = "official.apk"
+          env_present = {
+              "HW": bool(os.environ.get("HW_TOKEN")),
+              "AR": bool(os.environ.get("AR_TOKEN")),
+              "FRL": bool(os.environ.get("FRL_TOKEN")),
+          }
+
+          print("=== Source token usage (core/identity) ===")
+          frl_in_source = False
+          for root, _, files in os.walk("core/identity/src"):
+              for fn in sorted(files):
+                  if not fn.endswith(".kt"):
+                      continue
+                  fpath = os.path.join(root, fn)
+                  with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
+                      for idx, line in enumerate(f, 1):
+                          if any(k in line for k in ("META_HW_TOKEN", "META_AR_TOKEN", "META_FRL_TOKEN", "FRL|", "VISOR_META_")):
+                              print(f"  {fpath}:{idx}: {line.strip()[:160]}")
+                              if "FRL|" in line:
+                                  frl_in_source = True
+
           pat_ascii = re.compile(rb"([0-9]{10,20}\|[0-9A-Za-z_-]{15,80})")
-          pat_urlenc = re.compile(rb"([0-9]{10,20}%7C[0-9A-Za-z_-]{15,80})")
-          keywords = [b"VISOR_META", b"client_token", b"frl_token", b"FRL|", b"OC|", b"access_token", b"app_token"]
-
           candidates = []
           seen = set()
-          kw_hits = {}
+          dex_files_with_hits = set()
+          os.makedirs("dex_out", exist_ok=True)
 
-          with zipfile.ZipFile(apk_path, "r") as zf:
-              names = zf.namelist()
-              print(f"APK entries: {len(names)}")
-              dex_names = [n for n in names if n.startswith("classes") and n.endswith(".dex")]
-              print(f"DEX files: {dex_names}")
-              for name in names:
-                  low = name.lower()
-                  if not (low.endswith(".dex") or low.endswith(".arsc") or low.endswith(".xml") or low.endswith(".json") or low.endswith(".txt") or low.endswith(".properties") or name.startswith("assets/") or low.endswith(".so")):
+          with zipfile.ZipFile("official.apk", "r") as zf:
+              for name in zf.namelist():
+                  if not (name.startswith("classes") and name.endswith(".dex")):
                       continue
-                  if zf.getinfo(name).file_size > 25_000_000:
-                      continue
-                  try:
-                      data = zf.read(name)
-                  except Exception:
-                      continue
-                  for kw in keywords:
-                      c = data.count(kw)
-                      if c:
-                          k = f"{name}:{kw.decode('ascii')}"
-                          kw_hits[k] = kw_hits.get(k, 0) + c
-                  for enc_name, pat in [("ascii", pat_ascii), ("urlenc", pat_urlenc)]:
-                      for m in pat.finditer(data):
-                          raw = m.group(1).decode("ascii", errors="ignore").replace("%7C", "|")
-                          if raw in seen:
-                              continue
-                          seen.add(raw)
-                          before = data[max(0, m.start()-4):m.start()]
-                          if before.endswith(b"FRL|"):
-                              tag = "FRL|"
-                          elif before.endswith(b"OC|"):
-                              tag = "OC|"
-                          elif before.endswith(b"\"") or before.endswith(b"'"):
-                              tag = "quote"
-                          elif before.endswith(b"="):
-                              tag = "eq"
-                          else:
-                              tag = "other"
-                          left, right = raw.split("|", 1)
-                          is_hex = all(c in "0123456789abcdefABCDEF" for c in right)
-                          candidates.append((name, enc_name, tag, len(left), len(right), is_hex, raw))
-                  for m in re.finditer(rb"(?:[0-9]\x00){10,20}\|\x00(?:[0-9A-Za-z_-]\x00){15,80}", data):
-                      raw = m.group(0).decode("utf-16le", errors="ignore")
+                  data = zf.read(name)
+                  hit = False
+                  for m in pat_ascii.finditer(data):
+                      raw = m.group(1).decode("ascii", errors="ignore")
                       if raw in seen:
                           continue
                       seen.add(raw)
+                      hit = True
+                      before = data[max(0, m.start() - 8):m.start()]
+                      if before.endswith(b"FRL|"):
+                          tag = "FRL|"
+                      elif before.endswith(b"OC|"):
+                          tag = "OC|"
+                      elif before.endswith(b"OAuth "):
+                          tag = "OAuth "
+                      elif before.endswith(b"="):
+                          tag = "eq"
+                      else:
+                          tag = "other"
                       left, right = raw.split("|", 1)
                       is_hex = all(c in "0123456789abcdefABCDEF" for c in right)
-                      candidates.append((name, "utf16le", "other", len(left), len(right), is_hex, raw))
+                      print(f"::add-mask::{raw}")
+                      print(f"::add-mask::{right}")
+                      candidates.append({
+                          "idx": len(candidates),
+                          "dex": name,
+                          "tag": tag,
+                          "left_len": len(left),
+                          "right_len": len(right),
+                          "is_hex": is_hex,
+                          "raw": raw,
+                      })
+                  if hit or b"VISOR_META_" in data:
+                      dex_files_with_hits.add(name)
+                      zf.extract(name, "dex_out")
 
-          print("=== Keyword counts (file:keyword=count) ===")
-          for k, v in list(sorted(kw_hits.items()))[:40]:
-              print(f"  {k}={v}")
+          print(f"=== Token candidates: {len(candidates)} ===")
+          for c in candidates:
+              print(f"  [{c['idx']}] dex={c['dex']} prefix={c['tag']} left_len={c['left_len']} right_len={c['right_len']} hex={c['is_hex']}")
 
-          print(f"=== Token-pattern candidates found: {len(candidates)} ===")
-          for i, (name, enc, tag, l_len, r_len, is_hex, _) in enumerate(candidates[:20]):
-              print(f"  [{i}] file={name} enc={enc} prefix={tag} left_len={l_len} right_len={r_len} hex={is_hex}")
+          dexdump = None
+          android_home = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or "/usr/local/lib/android/sdk"
+          bt_dir = os.path.join(android_home, "build-tools")
+          if os.path.isdir(bt_dir):
+              for v in reversed(sorted(os.listdir(bt_dir))):
+                  p = os.path.join(bt_dir, v, "dexdump")
+                  if os.path.isfile(p) and os.access(p, os.X_OK):
+                      dexdump = p
+                      break
+          if not dexdump:
+              res = subprocess.run(["bash", "-lc", "command -v dexdump || true"], capture_output=True, text=True)
+              if res.stdout.strip():
+                  dexdump = res.stdout.strip()
 
-          picked = None
-          if candidates:
-              def score(item):
-                  name, enc, tag, l_len, r_len, is_hex, _ = item
-                  s = 0
-                  if tag in ("FRL|", "OC|"):
-                      s += 10
-                  if is_hex and 24 <= r_len <= 40:
-                      s += 5
-                  if name.endswith(".dex") or name == "resources.arsc":
-                      s += 3
-                  return s
-              best = max(candidates, key=score)
-              if score(best) >= 3:
-                  picked = best[6]
-                  print(f"::add-mask::{picked}")
-                  print(f"Auto-picked candidate: file={best[0]} prefix={best[2]} left_len={best[3]} right_len={best[4]} hex={best[5]}")
-                  with open("local.properties", "a", encoding="utf-8") as f:
-                      f.write(f"VISOR_META_FRL_TOKEN={picked}\n")
-                  print("Auto-extracted VISOR_META_FRL_TOKEN.")
+          print(f"dexdump: {dexdump or 'NOT_FOUND'}")
 
-          if not picked:
-              print("::error::VISOR_META_FRL_TOKEN was not auto-extracted. Share the summary above.")
+          cand_refs = {c["idx"]: [] for c in candidates}
+          kw_classes = {"HW": set(), "AR": set(), "FRL": set()}
+          kw_methods = {"HW": set(), "AR": set(), "FRL": set()}
+
+          if dexdump:
+              for dname in sorted(dex_files_with_hits):
+                  dpath = os.path.join("dex_out", dname)
+                  proc = subprocess.Popen([dexdump, "-d", dpath], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="ignore")
+                  cur_cls = ""
+                  cur_mth = ""
+                  for line in proc.stdout:
+                      if "Class descriptor" in line:
+                          m = re.search(r"'([^']+)'", line)
+                          if m:
+                              cur_cls = m.group(1)
+                              cur_mth = ""
+                      elif line.lstrip().startswith("name") and ":" in line:
+                          m = re.search(r"'([^']+)'", line)
+                          if m:
+                              cur_mth = m.group(1)
+                      elif "const-string" in line:
+                          for key in ("HW", "AR", "FRL"):
+                              if f"VISOR_META_{key}_TOKEN" in line:
+                                  kw_classes[key].add(cur_cls)
+                                  kw_methods[key].add((cur_cls, cur_mth))
+                          for c in candidates:
+                              if c["raw"] in line:
+                                  has_frl = ("FRL|" + c["raw"]) in line
+                                  rec = (dname, cur_cls, cur_mth, has_frl)
+                                  if rec not in cand_refs[c["idx"]]:
+                                      cand_refs[c["idx"]].append(rec)
+                  proc.wait()
+
+          print("=== VISOR_META_* error string owners ===")
+          for key in ("HW", "AR", "FRL"):
+              print(f"  [{key}] classes={sorted(kw_classes[key])} methods={sorted(kw_methods[key])}")
+
+          print("=== Candidate references (safe, no token values) ===")
+          for c in candidates:
+              print(f"  [{c['idx']}] refs={cand_refs[c['idx']]}")
+
+          assigned = {}
+          for key in ("HW", "AR", "FRL"):
+              if env_present[key]:
+                  continue
+              hits = set()
+              for c in candidates:
+                  for dname, cls, mth, has_frl in cand_refs[c["idx"]]:
+                      if (cls, mth) in kw_methods[key] or cls in kw_classes[key]:
+                          hits.add(c["idx"])
+              if len(hits) == 1:
+                  assigned[key] = next(iter(hits))
+
+          if any(k not in assigned and not env_present[k] for k in ("HW", "AR", "FRL")):
+              for key, hints in [("HW", ("provision",)), ("AR", ("frla",)), ("FRL", ("bloks",))]:
+                  if env_present[key] or key in assigned:
+                      continue
+                  hits = set()
+                  for c in candidates:
+                      if c["idx"] in assigned.values():
+                          continue
+                      for dname, cls, mth, has_frl in cand_refs[c["idx"]]:
+                          if any(h in cls.lower() for h in hints) or (key == "FRL" and has_frl):
+                              hits.add(c["idx"])
+                  if len(hits) == 1:
+                      assigned[key] = next(iter(hits))
+
+          print(f"=== Mapping result (frl_in_source={frl_in_source}) ===")
+          for key in ("HW", "AR", "FRL"):
+              if env_present[key]:
+                  print(f"  VISOR_META_{key}_TOKEN <- Secret")
+              elif key in assigned:
+                  c = candidates[assigned[key]]
+                  print(f"  VISOR_META_{key}_TOKEN <- candidate [{c['idx']}] (prefix={c['tag']}, left_len={c['left_len']}, right_len={c['right_len']})")
+              else:
+                  print(f"  VISOR_META_{key}_TOKEN <- UNRESOLVED")
+
+          needed = [k for k in ("HW", "AR", "FRL") if not env_present[k]]
+          if any(k not in assigned for k in needed) or len(set(assigned.values())) < len(assigned):
+              print("::error::Could not uniquely map all 3 Meta tokens. Share the summary above.")
               raise SystemExit(1)
+
+          with open("local.properties", "a", encoding="utf-8") as f:
+              for key in needed:
+                  c = candidates[assigned[key]]
+                  val = c["raw"]
+                  if key == "FRL" and c["tag"] == "FRL|" and not frl_in_source:
+                      val = "FRL|" + val
+                      print(f"::add-mask::{val}")
+                      print("  NOTE: Added FRL| prefix for VISOR_META_FRL_TOKEN.")
+                  f.write(f"VISOR_META_{key}_TOKEN={val}\n")
+          print("Auto-extracted all missing Meta tokens (HW, AR, FRL).")
           PY
-            rm -f official.apk
+            rm -rf official.apk dex_out
           fi
 
       - name: Prepare Signing Keystore
