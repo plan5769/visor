@@ -1,0 +1,359 @@
+name: Visor Custom Release APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Accept Android SDK licenses
+        run: |
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER="$(command -v sdkmanager)"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Extract Meta Tokens & Setup local.properties
+        env:
+          HW_TOKEN: ${{ secrets.VISOR_META_HW_TOKEN }}
+          AR_TOKEN: ${{ secrets.VISOR_META_AR_TOKEN }}
+          FRL_TOKEN: ${{ secrets.VISOR_META_FRL_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          touch local.properties
+          log_secret_meta() {
+            local name="$1"
+            local val="$2"
+            python3 - "$name" "$val" <<'PYMETA'
+          import re, sys
+          name, val = sys.argv[1], sys.argv[2]
+          m = re.match(r"^([A-Z]{2,5}\|)", val)
+          prefix = m.group(1) if m else "NONE"
+          print(f"Loaded {name} from Secret (prefix={prefix}, pipes={val.count('|')}, len={len(val)}).")
+          PYMETA
+          }
+          if [ -n "$HW_TOKEN" ]; then
+            echo "VISOR_META_HW_TOKEN=$HW_TOKEN" >> local.properties
+            log_secret_meta "VISOR_META_HW_TOKEN" "$HW_TOKEN"
+          fi
+          if [ -n "$AR_TOKEN" ]; then
+            echo "VISOR_META_AR_TOKEN=$AR_TOKEN" >> local.properties
+            log_secret_meta "VISOR_META_AR_TOKEN" "$AR_TOKEN"
+          fi
+          if [ -n "$FRL_TOKEN" ]; then
+            echo "VISOR_META_FRL_TOKEN=$FRL_TOKEN" >> local.properties
+            log_secret_meta "VISOR_META_FRL_TOKEN" "$FRL_TOKEN"
+          fi
+
+          if [ -z "$HW_TOKEN" ] || [ -z "$AR_TOKEN" ] || [ -z "$FRL_TOKEN" ]; then
+            echo "=== Latest Release APK Info ==="
+            LATEST_URL=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/macedonga/visor/releases/latest || true)
+            TAG=$(printf '%s' "$LATEST_URL" | sed -n 's|.*/tag/\([^/?#]*\).*|\1|p')
+            echo "TAG: ${TAG:-UNKNOWN}"
+            APK_URL=""
+            if [ -n "$TAG" ]; then
+              APK_URL=$(curl -fsSL "https://github.com/macedonga/visor/releases/expanded_assets/${TAG}" \
+                | python3 -c "import re, sys; html=sys.stdin.read(); m=re.search(r'href=\"(/macedonga/visor/releases/download/[^\"]+\.apk)\"', html); print('https://github.com' + m.group(1) if m else '')" || true)
+            fi
+            if [ -z "$APK_URL" ]; then
+              echo "Web lookup empty; falling back to authenticated GitHub API..."
+              if curl -fsSL -H "Accept: application/vnd.github+json" -H "Authorization: Bearer ${GH_TOKEN}" \
+                -o /tmp/release.json https://api.github.com/repos/macedonga/visor/releases/latest; then
+                APK_URL=$(python3 -c "import json; data=json.load(open('/tmp/release.json')); assets=[a for a in data.get('assets', []) if a.get('name','').endswith('.apk')]; print(assets[0]['browser_download_url'] if assets else '')" || true)
+                rm -f /tmp/release.json
+              fi
+            fi
+
+            if [ -z "$APK_URL" ]; then
+              echo "::error::Official APK URL not found."
+              exit 1
+            fi
+            echo "APK: ${APK_URL##*/}"
+
+            curl -fsSL -o official.apk "$APK_URL"
+            ls -lh official.apk
+
+            python3 -u - <<'PY'
+          import os, re, subprocess, zipfile
+
+          env_present = {
+              "HW": bool(os.environ.get("HW_TOKEN")),
+              "AR": bool(os.environ.get("AR_TOKEN")),
+              "FRL": bool(os.environ.get("FRL_TOKEN")),
+          }
+
+          print("=== Source token usage (core/identity) ===")
+          source_prefixes = {"HW": set(), "AR": set(), "FRL": set()}
+          for root, _, files in os.walk("core/identity/src"):
+              for fn in sorted(files):
+                  if not fn.endswith(".kt"):
+                      continue
+                  fpath = os.path.join(root, fn)
+                  with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
+                      content = f.read()
+                  file_keys = [k for k in ("HW", "AR", "FRL") if f"META_{k}_TOKEN" in content or f"VISOR_META_{k}_TOKEN" in content]
+                  for idx, line in enumerate(content.splitlines(), 1):
+                      if any(k in line for k in ("META_HW_TOKEN", "META_AR_TOKEN", "META_FRL_TOKEN", "FRL|", "OC|", "AR|", "VISOR_META_")):
+                          print(f"  {fpath}:{idx}: {line.strip()[:160]}")
+                  for k in file_keys:
+                      for pm in re.finditer(r'"([A-Z]{2,5}\|)', content):
+                          source_prefixes[k].add(pm.group(1))
+
+          pat_ascii = re.compile(rb"([0-9]{10,20}\|[0-9A-Za-z_-]{15,80})")
+          pat_prefix = re.compile(rb"([A-Z]{2,5}\|)$")
+          candidates = []
+          by_raw = {}
+          dex_files_with_hits = set()
+          os.makedirs("dex_out", exist_ok=True)
+
+          with zipfile.ZipFile("official.apk", "r") as zf:
+              for name in zf.namelist():
+                  if not (name.startswith("classes") and name.endswith(".dex")):
+                      continue
+                  data = zf.read(name)
+                  hit = False
+                  for m in pat_ascii.finditer(data):
+                      raw = m.group(1).decode("ascii", errors="ignore")
+                      hit = True
+                      before = data[max(0, m.start() - 16):m.start()]
+                      pm = pat_prefix.search(before)
+                      alpha_prefix = pm.group(1).decode("ascii") if pm else ""
+                      if alpha_prefix:
+                          tag = alpha_prefix
+                      elif before.endswith(b"OAuth "):
+                          tag = "OAuth "
+                      elif before.endswith(b"="):
+                          tag = "eq"
+                      else:
+                          tag = "other"
+                      if raw in by_raw:
+                          existing = by_raw[raw]
+                          if alpha_prefix and not existing["alpha_prefix"]:
+                              existing["alpha_prefix"] = alpha_prefix
+                              existing["tag"] = alpha_prefix
+                          continue
+                      left, right = raw.split("|", 1)
+                      is_hex = all(c in "0123456789abcdefABCDEF" for c in right)
+                      print(f"::add-mask::{raw}")
+                      print(f"::add-mask::{right}")
+                      if alpha_prefix:
+                          print(f"::add-mask::{alpha_prefix}{raw}")
+                      cand = {
+                          "idx": len(candidates),
+                          "dex": name,
+                          "tag": tag,
+                          "alpha_prefix": alpha_prefix,
+                          "left_len": len(left),
+                          "right_len": len(right),
+                          "is_hex": is_hex,
+                          "raw": raw,
+                      }
+                      by_raw[raw] = cand
+                      candidates.append(cand)
+                  if hit or b"VISOR_META_" in data:
+                      dex_files_with_hits.add(name)
+                      zf.extract(name, "dex_out")
+
+          print(f"=== Token candidates: {len(candidates)} ===")
+          for c in candidates:
+              print(f"  [{c['idx']}] dex={c['dex']} prefix={c['tag']} alpha_prefix={c['alpha_prefix'] or 'NONE'} left_len={c['left_len']} right_len={c['right_len']} hex={c['is_hex']}")
+
+          dexdump = None
+          android_home = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or "/usr/local/lib/android/sdk"
+          bt_dir = os.path.join(android_home, "build-tools")
+          if os.path.isdir(bt_dir):
+              for v in reversed(sorted(os.listdir(bt_dir))):
+                  p = os.path.join(bt_dir, v, "dexdump")
+                  if os.path.isfile(p) and os.access(p, os.X_OK):
+                      dexdump = p
+                      break
+          if not dexdump:
+              res = subprocess.run(["bash", "-lc", "command -v dexdump || true"], capture_output=True, text=True)
+              if res.stdout.strip():
+                  dexdump = res.stdout.strip()
+
+          print(f"dexdump: {dexdump or 'NOT_FOUND'}")
+
+          cand_refs = {c["idx"]: [] for c in candidates}
+          kw_classes = {"HW": set(), "AR": set(), "FRL": set()}
+          kw_methods = {"HW": set(), "AR": set(), "FRL": set()}
+          pat_const_str = re.compile(r'const-string[^,]*,\s*"([^"]+)"')
+
+          if dexdump:
+              for dname in sorted(dex_files_with_hits):
+                  dpath = os.path.join("dex_out", dname)
+                  proc = subprocess.Popen([dexdump, "-d", dpath], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="ignore")
+                  cur_cls = ""
+                  cur_mth = ""
+                  for line in proc.stdout:
+                      if "Class descriptor" in line:
+                          m = re.search(r"'([^']+)'", line)
+                          if m:
+                              cur_cls = m.group(1)
+                              cur_mth = ""
+                      elif line.lstrip().startswith("name") and ":" in line:
+                          m = re.search(r"'([^']+)'", line)
+                          if m:
+                              cur_mth = m.group(1)
+                      elif "const-string" in line:
+                          for key in ("HW", "AR", "FRL"):
+                              if f"VISOR_META_{key}_TOKEN" in line:
+                                  kw_classes[key].add(cur_cls)
+                                  kw_methods[key].add((cur_cls, cur_mth))
+                          sm = pat_const_str.search(line)
+                          literal = sm.group(1) if sm else ""
+                          for c in candidates:
+                              if c["raw"] in line:
+                                  ref_prefix = ""
+                                  if literal and c["raw"] in literal:
+                                      before_lit = literal.split(c["raw"], 1)[0]
+                                      if before_lit.startswith("OAuth "):
+                                          before_lit = before_lit[len("OAuth "):]
+                                      lm = re.search(r"([A-Z]{2,5}\|)$", before_lit)
+                                      if lm:
+                                          ref_prefix = lm.group(1)
+                                  rec = (dname, cur_cls, cur_mth, ref_prefix)
+                                  if rec not in cand_refs[c["idx"]]:
+                                      cand_refs[c["idx"]].append(rec)
+                  proc.wait()
+
+          print("=== VISOR_META_* error string owners ===")
+          for key in ("HW", "AR", "FRL"):
+              print(f"  [{key}] classes={sorted(kw_classes[key])} methods={sorted(kw_methods[key])} source_prefixes={sorted(source_prefixes[key])}")
+
+          print("=== Candidate references (safe, no token values) ===")
+          for c in candidates:
+              print(f"  [{c['idx']}] refs={cand_refs[c['idx']]}")
+
+          assigned = {}
+          for key in ("HW", "AR", "FRL"):
+              if env_present[key]:
+                  continue
+              hits = set()
+              for c in candidates:
+                  for dname, cls, mth, ref_prefix in cand_refs[c["idx"]]:
+                      if (cls, mth) in kw_methods[key] or cls in kw_classes[key]:
+                          hits.add(c["idx"])
+              if len(hits) == 1:
+                  assigned[key] = next(iter(hits))
+
+          if any(k not in assigned and not env_present[k] for k in ("HW", "AR", "FRL")):
+              for key, hints in [("HW", ("provision",)), ("AR", ("frla",)), ("FRL", ("bloks",))]:
+                  if env_present[key] or key in assigned:
+                      continue
+                  hits = set()
+                  for c in candidates:
+                      if c["idx"] in assigned.values():
+                          continue
+                      for dname, cls, mth, ref_prefix in cand_refs[c["idx"]]:
+                          if any(h in cls.lower() for h in hints) or (key == "FRL" and ref_prefix == "FRL|"):
+                              hits.add(c["idx"])
+                  if len(hits) == 1:
+                      assigned[key] = next(iter(hits))
+
+          def resolve_prefix(key, cand):
+              # Prefer the exact prefix seen on the owning class/method const-string literal, then any prefix on this token.
+              for dname, cls, mth, ref_prefix in cand_refs[cand["idx"]]:
+                  if ref_prefix and ((cls, mth) in kw_methods[key] or cls in kw_classes[key]):
+                      return ref_prefix
+              for dname, cls, mth, ref_prefix in cand_refs[cand["idx"]]:
+                  if ref_prefix:
+                      return ref_prefix
+              return cand["alpha_prefix"]
+
+          print("=== Mapping result ===")
+          for key in ("HW", "AR", "FRL"):
+              if env_present[key]:
+                  print(f"  VISOR_META_{key}_TOKEN <- Secret")
+              elif key in assigned:
+                  c = candidates[assigned[key]]
+                  pfx = resolve_prefix(key, c)
+                  print(f"  VISOR_META_{key}_TOKEN <- candidate [{c['idx']}] (prefix={pfx or 'NONE'}, left_len={c['left_len']}, right_len={c['right_len']})")
+              else:
+                  print(f"  VISOR_META_{key}_TOKEN <- UNRESOLVED")
+
+          needed = [k for k in ("HW", "AR", "FRL") if not env_present[k]]
+          if any(k not in assigned for k in needed) or len(set(assigned.values())) < len(assigned):
+              print("::error::Could not uniquely map all 3 Meta tokens. Share the summary above.")
+              raise SystemExit(1)
+
+          with open("local.properties", "a", encoding="utf-8") as f:
+              for key in needed:
+                  c = candidates[assigned[key]]
+                  val = c["raw"]
+                  pfx = resolve_prefix(key, c)
+                  if pfx and pfx not in source_prefixes[key]:
+                      val = pfx + val
+                      print(f"::add-mask::{val}")
+                      print(f"  NOTE: Preserved {pfx} prefix for VISOR_META_{key}_TOKEN (pipes={val.count('|')}, len={len(val)}).")
+                  else:
+                      print(f"  NOTE: Wrote bare token for VISOR_META_{key}_TOKEN (pipes={val.count('|')}, len={len(val)}).")
+                  f.write(f"VISOR_META_{key}_TOKEN={val}\n")
+          print("Auto-extracted all missing Meta tokens (HW, AR, FRL).")
+          PY
+            rm -rf official.apk dex_out
+          fi
+
+      - name: Prepare Signing Keystore
+        env:
+          KEY_PASS: ${{ secrets.VISOR_KEY_PASS }}
+          KEYSTORE_B64: ${{ secrets.VISOR_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEY_PASS" ]; then
+            echo "::error::VISOR_KEY_PASS secret is missing."
+            exit 1
+          fi
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::VISOR_KEYSTORE_BASE64 secret is missing. Check the Secret name."
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$GITHUB_WORKSPACE/visor-custom.jks"
+          keytool -list \
+            -keystore "$GITHUB_WORKSPACE/visor-custom.jks" \
+            -storepass "$KEY_PASS" \
+            -alias visor > /dev/null
+          echo "Restored fixed keystore from VISOR_KEYSTORE_BASE64."
+
+      - name: Localize settings_ui.json to Korean
+        run: python3 scripts/translate_settings_ko.py
+
+      - name: Run assistant unit tests
+        run: |
+          chmod +x gradlew
+          ./gradlew :core:assistant:testDebugUnitTest
+
+      - name: Build Release APK
+        env:
+          VISOR_KEYSTORE: ${{ github.workspace }}/visor-custom.jks
+          VISOR_KEYSTORE_PASSWORD: ${{ secrets.VISOR_KEY_PASS }}
+          VISOR_KEY_ALIAS: visor
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease
+          ls -lh app/build/outputs/apk/release/
+          test -f app/build/outputs/apk/release/app-release.apk || (echo "::error::Signed app-release.apk was not generated!" && exit 1)
+
+      - name: Upload Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: visor-custom-release
+          path: app/build/outputs/apk/release/app-release.apk
+          retention-days: 7
