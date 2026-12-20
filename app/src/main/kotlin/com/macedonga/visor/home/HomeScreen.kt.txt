@@ -559,7 +559,7 @@ fun HomeScreen(
                         },
                         onLiveAi = {
                             haptics.toggle()
-                            onMetaAi()
+                            model.assistant.toggleManualLiveAi()
                         },
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).appear(entrance, 4),
                     )
