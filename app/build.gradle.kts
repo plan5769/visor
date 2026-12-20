@@ -33,6 +33,13 @@ android {
     }
 
     buildTypes {
+             debug {
+                         applicationIdSuffix = ".debug"
+                                  versionNameSuffix = "-custom"
+                                           ndk { abiFilters += listOf("arm64-v8a") }
+             }
+             
+             
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.findByName("release")
