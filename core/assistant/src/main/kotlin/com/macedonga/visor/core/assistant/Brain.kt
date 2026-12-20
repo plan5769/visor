@@ -407,7 +407,7 @@ class Brain(
             if (found.isEmpty()) {
                 return ToolResult(
                     if (query.isBlank()) "조회된 사용 가능 모델이 없습니다. API 키나 서버 주소를 확인해 주세요."
-                    else ""$query" 조건에 맞는 모델을 찾지 못했습니다.",
+                    else "\"$query\" 조건에 맞는 모델을 찾지 못했습니다.",
                     false,
                 )
             }
@@ -1050,14 +1050,14 @@ class Brain(
             "Answer concisely in 2 to 4 plain sentences in Korean without markdown or lists."
 
         val ACTIVE_MODEL_QUERY_KO = Regex(
-            "(?:너|니가|네가|바이저|visor|지금|현재|사용\s*중인?).*(?:무슨|어떤|뭐|알려|확인|이름).*모델|(?:무슨|어떤)\s*모델(?:이야|이니|인가|써|쓰고|사용)",
+            """(?:너|니가|네가|바이저|visor|지금|현재|사용\s*중인?).*(?:무슨|어떤|뭐|알려|확인|이름).*모델|(?:무슨|어떤)\s*모델(?:이야|이니|인가|써|쓰고|사용)""",
             RegexOption.IGNORE_CASE,
         )
         val ACTIVE_MODEL_QUERY_EN = Regex(
-            "^(?:what|which)\s+(?:ai\s+)?model\s+(?:are\s+you|is\s+active|are\s+we\s+using)[?.!\s]*$",
+            """^(?:what|which)\s+(?:ai\s+)?model\s+(?:are\s+you|is\s+active|are\s+we\s+using)[?.!\s]*$""",
             RegexOption.IGNORE_CASE,
         )
-        val MODEL_SEARCH_HINT = Regex("(?:검색|찾아|목록|리스트|뭐\s*있|쓸\s*수\s*있|사용\s*가능|available|list|search)", RegexOption.IGNORE_CASE)
+        val MODEL_SEARCH_HINT = Regex("""(?:검색|찾아|목록|리스트|뭐\s*있|쓸\s*수\s*있|사용\s*가능|available|list|search)""", RegexOption.IGNORE_CASE)
 
         fun isActiveModelQuery(question: String): Boolean {
             val t = question.trim()
@@ -1109,10 +1109,7 @@ suspend fun describeActiveModel(
     if (spoken) {
         "현재 $modeLabel 모드이며, 대화 모델은 $chatDesc 입니다. 음성은 $ttsModel $ttsVoice 보이스, 라이브 모델은 $liveDesc 입니다."
     } else {
-        "모드: $modeLabel
-대화 모델: $chatDesc
-음성 TTS: $ttsModel ($ttsVoice)
-Live AI: $liveDesc"
+        "모드: $modeLabel\n대화 모델: $chatDesc\n음성 TTS: $ttsModel ($ttsVoice)\nLive AI: $liveDesc"
     }
 }
 
@@ -1207,7 +1204,7 @@ suspend fun searchAvailableModels(
         }
     }
 
-    val tokens = query.trim().lowercase(Locale.ROOT).split(Regex("\s+")).filter { it.isNotEmpty() }
+    val tokens = query.trim().lowercase(Locale.ROOT).split(Regex("""\s+""")).filter { it.isNotEmpty() }
     val filtered = if (tokens.isEmpty()) results else results.filter { m ->
         val hay = "${m.id} ${m.displayName} ${m.source}".lowercase(Locale.ROOT)
         tokens.all { it in hay }
