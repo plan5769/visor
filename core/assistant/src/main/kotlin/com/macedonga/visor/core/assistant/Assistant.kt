@@ -2028,7 +2028,6 @@ class Assistant(
         }.getOrDefault(fallback)
     }
 
-    /** The answer as audio: the cloud voice when chosen, and the phone's engine when it fails, never silence. */
     /** The answer as audio: Cloud/Gemini TTS whenever selected or configured, with no silent fallback to phone TTS. */
     private suspend fun synthesise(text: String, locale: Locale): List<OpusPacket> {
         val c = store.config.value
@@ -2052,7 +2051,6 @@ class Assistant(
         say("Speech: using phone TTS (tts=${c.tts}, foreign=${link?.foreign}, speechLang=${c.speechLanguage.ifEmpty { "auto" }}, sessionTurn=${link?.sessionTurn})")
         return voice.speak(text, locale)
     }
-
 
     /** ev71, ev52 and ev342, with explicit NetEvent types for partner turns and tagged type 0 otherwise. */
     private suspend fun preamble(l: Link, interaction: String, transcript: String, text: String) {
@@ -2397,8 +2395,8 @@ class Assistant(
         )
         const val MIN_MODEL_MS = 6_000L
         const val PHOTO_WAIT_MS = 8_000L
-        // Then the phone's engine speaks instead.
-        const val CLOUD_SPEECH_WAIT_MS = 20_000L
+        // Keep above CloudTts readTimeout (30 s); phone TTS fallback is blocked when Cloud TTS is active.
+        const val CLOUD_SPEECH_WAIT_MS = 35_000L
         const val PHOTO_MAX_BYTES = 20_000_000L
         const val MCP_WAIT_MS = 8_000L
         // A turn waits this long at most for the glasses to describe tools it has not seen.
