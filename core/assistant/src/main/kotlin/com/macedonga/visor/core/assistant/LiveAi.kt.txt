@@ -1,0 +1,480 @@
+package com.macedonga.visor.core.assistant
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import com.macedonga.visor.core.protocol.ThriftWriter
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+/** What Live AI needs from the assistant around it. */
+internal interface LiveAiHost {
+    /** A NetEvent on the message channel. */
+    suspend fun event(id: Int, body: ByteArray)
+
+    /** One turn: the model sees the camera and hears [question] (or [audio]); the answer is spoken as [subInteraction]. */
+    suspend fun answer(subInteraction: String, question: String, audio: ByteArray? = null)
+
+    /** Whether turns send the recorded microphone audio straight to the model. */
+    fun wantAudio(): Boolean
+
+    /** True when Live AI is configured to connect to a live audio-to-audio model. */
+    val useLiveModel: Boolean
+
+    /** Opens and shakes hands with the configured live audio model, or throws / returns null if unavailable. */
+    suspend fun openLiveSession(locale: Locale, onFailed: () -> Unit): LiveModelSession?
+
+    /** Opens and closes the [LiveAiCamera]. */
+    fun cameraOn()
+    fun cameraOff()
+    fun note(text: String)
+}
+
+/** The camera stream Live AI sees through, on 51350 as the glasses' MMAI_LIVE app. */
+interface LiveAiCamera {
+    fun on()
+    fun off()
+
+    /** True once frames come. */
+    val frames: Flow<Boolean>
+}
+
+/** Where a Live AI session has got to. */
+enum class LiveAiPhase { OFF, STARTING, LISTENING, THINKING }
+
+/**
+ * Meta's Live AI with Visor as both the phone app and the server. The glasses switch their session to LIVE_AI
+ * (ev289, mode 2), open an interaction for it (START_INTERACTION), start their MMAI_LIVE camera app and stream
+ * the microphone on s0 with their own speech recognition unloaded. Also supports manual / Korean-mode Live AI
+ * entry where Visor starts the Gemini Live session directly and bridges s0 or local Bluetooth/phone mic audio.
+ */
+internal class LiveAi(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    private val host: LiveAiHost,
+    private val display: () -> Boolean,
+) {
+    private val _phase = MutableStateFlow(LiveAiPhase.OFF)
+    val phase: StateFlow<LiveAiPhase> = _phase.asStateFlow()
+
+    /** The session id from ev289, and the Live AI interaction from START_INTERACTION (or manual entry). */
+    @Volatile var sessionId = ""
+        private set
+    @Volatile var interaction = ""
+        private set
+    /** True when Live AI was started directly by Visor (Korean voice trigger or Home button) rather than glasses mode 2. */
+    @Volatile var manual = false
+        private set
+
+    @Volatile private var startedAtMs = 0L
+    @Volatile private var pendingLocale: Locale = Locale.KOREAN
+
+    private var ears: GlassesEars? = null
+    private var micDecoder: MicOpusDecoder? = null
+    @Volatile private var liveSession: LiveModelSession? = null
+    private var liveStartJob: Job? = null
+    private var manualMicJob: Job? = null
+    @Volatile private var startingLive = false
+    @Volatile private var s0MicSeen = false
+    private val earlyPcm = ArrayDeque<ShortArray>()
+
+    private var keepalive: Job? = null
+    private var heardAudio = false
+    private val nonce = AtomicInteger(1)
+    private var micChunks = 0
+
+    val active: Boolean get() = _phase.value != LiveAiPhase.OFF
+
+    /** Prevents a stale session-closed event from the previous session killing a freshly re-entered 2nd Live AI session. */
+    fun canCloseFromSessionState(): Boolean =
+        !manual && (_phase.value != LiveAiPhase.STARTING || System.currentTimeMillis() - startedAtMs > START_GRACE_MS)
+
+    /** ev289 with mode LIVE_AI: the glasses are switching; the camera stream is the phone's to open. */
+    fun onModeLiveAi(session: String, fields: Map<Int, Any?>, locale: Locale = pendingLocale) {
+        host.note("Live AI: session mode LIVE_AI for $session (${deep(fields)})")
+        pendingLocale = locale
+        // Ignore duplicate ev289 only when this exact session already has an active or connecting audio pipeline.
+        if (active && !manual && session == sessionId && (liveSession != null || startingLive || ears != null)) return
+        keepalive?.cancel()
+        keepalive = null
+        stopAudioInputs()
+        manual = false
+        sessionId = session
+        interaction = ""
+        heardAudio = false
+        micChunks = 0
+        s0MicSeen = false
+        startedAtMs = System.currentTimeMillis()
+        _phase.value = LiveAiPhase.STARTING
+        host.cameraOn()
+    }
+
+    /** START_INTERACTION for Live AI: acknowledge it the way the server does, then listen. */
+    suspend fun onStartInteraction(fields: Map<Int, Any?>, locale: Locale) {
+        val rawId = fields[1].asText()
+        val id = rawId.ifEmpty { sessionId.ifEmpty { UUID.randomUUID().toString() } }
+        host.note("Live AI: start interaction $id, use case ${fields[5]}, method ${fields[3]} (${deep(fields)})")
+        manual = false
+        pendingLocale = locale
+        interaction = id
+        heardAudio = false
+        micChunks = 0
+        s0MicSeen = false
+        startedAtMs = System.currentTimeMillis()
+        _phase.value = LiveAiPhase.STARTING
+        for ((event, body) in serverHello(id)) {
+            host.event(event, body)
+            delay(20)
+        }
+        keepAirSession("AsrStartListening", id)
+        startAudioPipeline(locale, id)
+        keepalive?.cancel()
+        keepalive = scope.launch { keepAlive() }
+    }
+
+    /**
+     * Manual / Korean-mode Live AI entry (e.g. "제미나이 라이브 온" in 3p_ko_KR.0 or tapping Home's Live AI button).
+     * Opens the camera stream and connects directly to the live audio model without waiting for glasses mode 2.
+     */
+    fun startManual(locale: Locale, reason: String) {
+        if (active) end("restarting Live AI ($reason)")
+        manual = true
+        pendingLocale = locale
+        val id = "manual-${UUID.randomUUID()}"
+        sessionId = id
+        interaction = id
+        heardAudio = false
+        micChunks = 0
+        s0MicSeen = false
+        startedAtMs = System.currentTimeMillis()
+        _phase.value = LiveAiPhase.STARTING
+        host.note("Live AI: manual start ($reason)")
+        host.cameraOn()
+        startAudioPipeline(locale, id)
+        // If s0 mic chunks do not arrive shortly (e.g. started from Home button), fall back to phone/headset AudioRecord.
+        manualMicJob?.cancel()
+        manualMicJob = scope.launch(Dispatchers.IO) {
+            delay(MANUAL_MIC_FALLBACK_MS)
+            if (!active || !manual || interaction != id || s0MicSeen) return@launch
+            captureLocalMic(id)
+        }
+    }
+
+    private fun startAudioPipeline(locale: Locale, id: String) {
+        stopAudioInputs()
+        if (host.useLiveModel) {
+            val decoder = runCatching { MicOpusDecoder { host.note("Live AI: $it") } }.getOrElse {
+                host.note("Live AI: no Opus decoder (${it.message}); falling back to speech recognition")
+                startEars(locale)
+                if (active && interaction == id) _phase.value = LiveAiPhase.LISTENING
+                return
+            }
+            micDecoder = decoder
+            startingLive = true
+            liveStartJob = scope.launch {
+                val opened = try {
+                    host.openLiveSession(locale) {
+                        if (active && interaction == id) {
+                            scope.launch { fallbackToEars(locale, "live audio connection dropped") }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (active && interaction == id) fallbackToEars(locale, "could not start live model (${e.message})")
+                    return@launch
+                }
+                if (!active || interaction != id) {
+                    opened?.close()
+                    return@launch
+                }
+                if (opened == null) {
+                    fallbackToEars(locale, "no live model ready")
+                    return@launch
+                }
+                val buffered = synchronized(earlyPcm) {
+                    liveSession = opened
+                    startingLive = false
+                    earlyPcm.toList().also { earlyPcm.clear() }
+                }
+                if (active && interaction == id) _phase.value = LiveAiPhase.LISTENING
+                buffered.forEach(opened::hearPcm16k)
+            }
+        } else {
+            startEars(locale)
+            if (active && interaction == id) _phase.value = LiveAiPhase.LISTENING
+        }
+    }
+
+    /**
+     * Re-entry safeguard: on a 2nd Live AI session some glasses firmware streams s0 audio right after ev289 mode 2
+     * without sending a fresh START_INTERACTION. Bootstrap the audio pipeline here so Gemini still connects.
+     */
+    private fun ensurePipelineBootstrapped(streamInteraction: String) {
+        if (!active || micDecoder != null || ears != null || startingLive) return
+        val id = interaction.ifEmpty { streamInteraction.ifEmpty { sessionId.ifEmpty { UUID.randomUUID().toString() } } }
+        interaction = id
+        host.note("Live AI: bootstrapping audio pipeline for $id without START_INTERACTION")
+        startAudioPipeline(pendingLocale, id)
+        if (!manual) {
+            scope.launch {
+                for ((event, body) in serverHello(id)) {
+                    host.event(event, body)
+                    delay(20)
+                }
+                keepAirSession("AsrStartListening", id)
+            }
+            keepalive?.cancel()
+            keepalive = scope.launch { keepAlive() }
+        }
+    }
+
+    private fun feedLocalPcm(samples: ShortArray) {
+        if (!active || samples.isEmpty()) return
+        val session = liveSession
+        if (session != null) {
+            session.hearPcm16k(samples)
+        } else if (startingLive) {
+            synchronized(earlyPcm) {
+                val live = liveSession
+                if (live != null) {
+                    live.hearPcm16k(samples)
+                } else if (startingLive) {
+                    if (earlyPcm.size >= MAX_EARLY_CHUNKS) earlyPcm.removeFirst()
+                    earlyPcm.addLast(samples)
+                }
+            }
+        } else {
+            ears?.hearPcm(samples)
+        }
+    }
+
+    private fun captureLocalMic(id: String) {
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            host.note("Live AI: microphone permission is needed for manual Live AI")
+            return
+        }
+        val minBuf = AudioRecord.getMinBufferSize(
+            LOCAL_MIC_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        )
+        if (minBuf <= 0) {
+            host.note("Live AI: invalid AudioRecord buffer size ($minBuf)")
+            return
+        }
+        val recorder = runCatching {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                LOCAL_MIC_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(minBuf * 2, LOCAL_MIC_CHUNK_SAMPLES * 4),
+            )
+        }.getOrElse {
+            host.note("Live AI: could not open microphone (${it.message})")
+            return
+        }
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+            recorder.release()
+            host.note("Live AI: microphone failed to initialize")
+            return
+        }
+        host.note("Live AI: listening via phone/Bluetooth microphone")
+        val buf = ShortArray(LOCAL_MIC_CHUNK_SAMPLES)
+        try {
+            recorder.startRecording()
+            while (scope.isActive && active && manual && interaction == id && !s0MicSeen) {
+                val read = recorder.read(buf, 0, buf.size)
+                if (read > 0) {
+                    feedLocalPcm(if (read == buf.size) buf.copyOf() else buf.copyOf(read))
+                } else if (read < 0) {
+                    host.note("Live AI: microphone read error ($read)")
+                    break
+                }
+            }
+        } catch (_: CancellationException) {
+        } catch (e: Exception) {
+            host.note("Live AI: microphone capture stopped (${e.message})")
+        } finally {
+            runCatching { recorder.stop() }
+            runCatching { recorder.release() }
+        }
+    }
+
+    private fun startEars(locale: Locale): GlassesEars =
+        GlassesEars(context, locale, onUtterance = ::heard, onProblem = { host.note("Live AI: $it") }, keepAudio = host.wantAudio()).also {
+            ears = it
+            it.start()
+        }
+
+    private fun fallbackToEars(locale: Locale, why: String) {
+        if (!active || ears != null) return
+        host.note("Live AI: $why; using speech recognition instead")
+        liveSession?.close()
+        liveSession = null
+        micDecoder?.close()
+        micDecoder = null
+        val buffered = synchronized(earlyPcm) {
+            startingLive = false
+            earlyPcm.toList().also { earlyPcm.clear() }
+        }
+        val started = startEars(locale)
+        buffered.forEach(started::hearPcm)
+        if (active) _phase.value = LiveAiPhase.LISTENING
+    }
+
+    private fun stopAudioInputs() {
+        liveStartJob?.cancel()
+        liveStartJob = null
+        manualMicJob?.cancel()
+        manualMicJob = null
+        startingLive = false
+        liveSession?.close()
+        liveSession = null
+        micDecoder?.reportOdd()
+        micDecoder?.close()
+        micDecoder = null
+        synchronized(earlyPcm) { earlyPcm.clear() }
+        ears?.stop()
+        ears = null
+    }
+
+    /** The glasses' own header for their microphone stream. */
+    fun onMicHeader(streamInteraction: String, fields: String) {
+        host.note("Live AI: microphone stream $fields")
+        if (active) ensurePipelineBootstrapped(streamInteraction)
+    }
+
+    /** A chunk of the microphone. The first one is the audio payload the server acknowledges as received. */
+    fun onMic(chunk: ByteArray) {
+        if (!active) return
+        s0MicSeen = true
+        manualMicJob?.cancel()
+        manualMicJob = null
+        if (micChunks++ < 3) host.note("Live AI: microphone chunk ${chunk.size} bytes ${chunk.toHexString(0, minOf(24, chunk.size))}")
+        ensurePipelineBootstrapped(interaction)
+        if (!heardAudio && interaction.isNotEmpty() && !manual) {
+            heardAudio = true
+            scope.launch { firstPayload(PAYLOAD_AUDIO) }
+        }
+        val decoder = micDecoder
+        if (decoder != null) {
+            decoder.decode(chunk) { samples, _ ->
+                feedLocalPcm(samples)
+            }
+        } else {
+            ears?.hear(chunk)
+        }
+    }
+
+    /** The camera's first frame, acknowledged as the video payload. */
+    fun onFirstFrame() {
+        if (active && interaction.isNotEmpty() && !manual) scope.launch { firstPayload(PAYLOAD_VIDEO) }
+    }
+
+    private suspend fun firstPayload(type: Int) {
+        val id = interaction
+        host.event(EV_LIVE_AI_CLIENT_RECEIVED_FIRST_FRAME, ThriftWriter().str(1, id).i32(2, type).i32(3, 0).done())
+        delay(20)
+        val now = System.currentTimeMillis()
+        host.event(
+            EV_LIVE_AI_STREAM_INITIATION_ACK,
+            ThriftWriter().i32(1, type).i64(2, now).i64(3, now).str(4, id).str(5, "$SERVER_HOST:tsp_lla/assistant/sgserver").done(),
+        )
+        host.note("Live AI: acknowledged the first ${if (type == PAYLOAD_AUDIO) "audio" else "video"}")
+        if (type == PAYLOAD_AUDIO && active && interaction == id) _phase.value = LiveAiPhase.LISTENING
+    }
+
+    /** An utterance the ears finished: a sub-interaction opens with its speech, then the answer follows. */
+    private fun heard(text: String, startMs: Long, endMs: Long) {
+        if (!active) return
+        if (LIVE_AI_STOP_PHRASE.matches(text.trim())) {
+            end("stopped by voice: $text")
+            return
+        }
+        val sub = UUID.randomUUID().toString()
+        val audio = if (host.wantAudio()) ears?.wav(startMs, endMs) else null
+        host.note("Live AI: heard \"$text\" ($startMs to $endMs ms)")
+        val id = interaction
+        scope.launch {
+            if (!manual) {
+                host.event(EV_START_OF_USER_SPEECH, ThriftWriter().str(1, sub).i64(2, startMs).done())
+                host.event(EV_FINAL_TRANSCRIPTION, ThriftWriter().str(1, text).i32(2, 0).str(4, "").bool(7, false).str(8, sub).i64(13, endMs).done())
+            }
+            // Ended while those went out: the session stays off.
+            if (!active || interaction != id) return@launch
+            _phase.value = LiveAiPhase.THINKING
+            try {
+                host.answer(sub, text, audio)
+            } finally {
+                if (active && interaction == id) _phase.value = LiveAiPhase.LISTENING
+            }
+        }
+    }
+
+    /** FrameKeepAlive and KeepWearableAirSessionAlive, as the app keeps a session it is serving. */
+    private suspend fun keepAlive() {
+        while (scope.isActive && active && !manual) {
+            delay(KEEPALIVE_MS)
+            host.event(EV_FRAME_KEEP_ALIVE, ThriftWriter().i64(1, System.currentTimeMillis()).i32(2, nonce.getAndIncrement()).done())
+            keepAirSession("LiveAiSession", interaction)
+        }
+    }
+
+    /** KeepWearableAirSessionAlive; a Display also gets the interaction it belongs to. */
+    private suspend fun keepAirSession(reason: String, id: String) {
+        val keep = ThriftWriter().str(1, reason).i32(2, AIR_SESSION_MS).i32(3, nonce.getAndIncrement())
+        if (display()) keep.str(4, id)
+        host.event(EV_KEEP_AIR_SESSION_ALIVE, keep.done())
+    }
+
+    /** The glasses ended it, or the link went: stop listening and close the camera. */
+    fun end(why: String) {
+        if (!active) return
+        host.note("Live AI: ended ($why)")
+        _phase.value = LiveAiPhase.OFF
+        keepalive?.cancel()
+        keepalive = null
+        stopAudioInputs()
+        interaction = ""
+        sessionId = ""
+        heardAudio = false
+        micChunks = 0
+        s0MicSeen = false
+        manual = false
+        startedAtMs = 0L
+        host.cameraOff()
+    }
+
+    private companion object {
+        const val PAYLOAD_AUDIO = 1
+        const val PAYLOAD_VIDEO = 2
+        const val KEEPALIVE_MS = 5_000L
+        const val AIR_SESSION_MS = 20_000
+        const val MAX_EARLY_CHUNKS = 400
+        const val START_GRACE_MS = 1_500L
+        const val MANUAL_MIC_FALLBACK_MS = 1_200L
+        const val LOCAL_MIC_RATE = 16_000
+        const val LOCAL_MIC_CHUNK_SAMPLES = 640
+        val LIVE_AI_STOP_PHRASE = Regex(
+            """^(제미나이\s*라이브\s*(오프|꺼|꺼줘|종료|끝|중지)|라이브\s*(에이아이|ai)?\s*(오프|꺼|꺼줘|종료|끝|중지)|stop\s+live\s+ai|end\s+live\s+ai)[.!?,~\s]*$""",
+            RegexOption.IGNORE_CASE,
+        )
+    }
+}
