@@ -257,7 +257,7 @@ class Assistant(
             isToolInFlight = false
             turnSeq.incrementAndGet()
         }
-        if (prevId != null && prevLink != null && prevId !in prevLink.partnerSessions) {
+        if (prevId != null && prevLink != null && !prevLink.partnerSessions.containsKey(prevId)) {
             prevLink.closed.add(prevId)
             prevLink.preempted.add(prevId)
         }
