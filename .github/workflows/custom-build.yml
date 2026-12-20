@@ -36,6 +36,7 @@ jobs:
           HW_TOKEN: ${{ secrets.VISOR_META_HW_TOKEN }}
           AR_TOKEN: ${{ secrets.VISOR_META_AR_TOKEN }}
           FRL_TOKEN: ${{ secrets.VISOR_META_FRL_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           touch local.properties
           if [ -n "$HW_TOKEN" ]; then
@@ -53,15 +54,28 @@ jobs:
 
           if [ -z "$HW_TOKEN" ] || [ -z "$AR_TOKEN" ] || [ -z "$FRL_TOKEN" ]; then
             echo "=== Latest Release APK Info ==="
-            curl -fsSL -H "Accept: application/vnd.github+json" https://api.github.com/repos/macedonga/visor/releases/latest \
-              | python3 -c "import sys, json; data=json.load(sys.stdin); print('TAG:', data.get('tag_name')); assets=[a for a in data.get('assets', []) if a.get('name','').endswith('.apk')]; print('APKS:', [a.get('name') for a in assets]); open('/tmp/apk_url.txt','w').write(assets[0]['browser_download_url'] if assets else '')"
-            APK_URL=$(cat /tmp/apk_url.txt 2>/dev/null || true)
-            rm -f /tmp/apk_url.txt
+            LATEST_URL=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/macedonga/visor/releases/latest || true)
+            TAG=$(printf '%s' "$LATEST_URL" | sed -n 's|.*/tag/\([^/?#]*\).*|\1|p')
+            echo "TAG: ${TAG:-UNKNOWN}"
+            APK_URL=""
+            if [ -n "$TAG" ]; then
+              APK_URL=$(curl -fsSL "https://github.com/macedonga/visor/releases/expanded_assets/${TAG}" \
+                | python3 -c "import re, sys; html=sys.stdin.read(); m=re.search(r'href=\"(/macedonga/visor/releases/download/[^\"]+\.apk)\"', html); print('https://github.com' + m.group(1) if m else '')" || true)
+            fi
+            if [ -z "$APK_URL" ]; then
+              echo "Web lookup empty; falling back to authenticated GitHub API..."
+              if curl -fsSL -H "Accept: application/vnd.github+json" -H "Authorization: Bearer ${GH_TOKEN}" \
+                -o /tmp/release.json https://api.github.com/repos/macedonga/visor/releases/latest; then
+                APK_URL=$(python3 -c "import json; data=json.load(open('/tmp/release.json')); assets=[a for a in data.get('assets', []) if a.get('name','').endswith('.apk')]; print(assets[0]['browser_download_url'] if assets else '')" || true)
+                rm -f /tmp/release.json
+              fi
+            fi
 
             if [ -z "$APK_URL" ]; then
               echo "::error::Official APK URL not found."
               exit 1
             fi
+            echo "APK: ${APK_URL##*/}"
 
             curl -fsSL -o official.apk "$APK_URL"
             ls -lh official.apk
@@ -270,6 +284,9 @@ jobs:
             -storepass "$KEY_PASS" \
             -alias visor > /dev/null
           echo "Restored fixed keystore from VISOR_KEYSTORE_BASE64."
+
+      - name: Localize settings_ui.json to Korean
+        run: python3 scripts/translate_settings_ko.py
 
       - name: Run assistant unit tests
         run: |
