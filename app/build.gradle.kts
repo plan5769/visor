@@ -9,13 +9,14 @@ plugins {
 android {
     namespace = "com.macedonga.visor"
 
-    defaultConfig {
-        applicationId = "com.macedonga.visor"
+     defaultConfig {
+        applicationId = "com.plan5769.visorcustom"
         // A release build takes both from its tag (.github/workflows/release.yml).
         versionCode = providers.environmentVariable("VISOR_VERSION_CODE").orNull?.toInt() ?: 1
         versionName = providers.environmentVariable("VISOR_VERSION_NAME").orNull ?: "0.1"
         buildConfigField("boolean", "TAGGED", providers.environmentVariable("VISOR_VERSION_NAME").isPresent.toString())
     }
+
 
     // The release key comes from the environment: the CI's secrets, or a shell that exports the same names.
     val keystore = providers.environmentVariable("VISOR_KEYSTORE").orNull?.let(::file)
