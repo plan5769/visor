@@ -50,23 +50,118 @@ jobs:
             echo "VISOR_META_FRL_TOKEN=$FRL_TOKEN" >> local.properties
             echo "Loaded VISOR_META_FRL_TOKEN from Secret."
           else
-            APK_URL=$(curl -s https://api.github.com/repos/macedonga/visor/releases/latest \
-              | grep -oE 'https://[^"]+\.apk' | head -n 1 || true)
-            if [ -n "$APK_URL" ]; then
-              curl -fsSL -o official.apk "$APK_URL"
-              unzip -qo official.apk "classes*.dex" -d dex_out || true
-              TOKEN=$(strings dex_out/classes*.dex 2>/dev/null \
-                | grep -E '^[0-9]{10,20}\|[0-9a-zA-Z_-]{15,60}$' | head -n 1 || true)
-              if [ -n "$TOKEN" ]; then
-                echo "VISOR_META_FRL_TOKEN=$TOKEN" >> local.properties
-                echo "Auto-extracted VISOR_META_FRL_TOKEN."
-              else
-                echo "::warning::VISOR_META_FRL_TOKEN was not auto-extracted."
-              fi
-              rm -rf official.apk dex_out
-            else
-              echo "::warning::Official APK URL not found."
+            echo "=== Repo VISOR_META_* references ==="
+            grep -rnE "VISOR_META_[A-Z_]+" app core build.gradle.kts gradle.properties 2>/dev/null | head -n 30 || true
+
+            echo "=== Latest Release APK Info ==="
+            curl -fsSL -H "Accept: application/vnd.github+json" https://api.github.com/repos/macedonga/visor/releases/latest \
+              | python3 -c "import sys, json; data=json.load(sys.stdin); print('TAG:', data.get('tag_name')); print('MSG:', data.get('message')); assets=[a for a in data.get('assets', []) if a.get('name','').endswith('.apk')]; print('APKS:', [a.get('name') for a in assets]); open('/tmp/apk_url.txt','w').write(assets[0]['browser_download_url'] if assets else '')"
+            APK_URL=$(cat /tmp/apk_url.txt 2>/dev/null || true)
+            rm -f /tmp/apk_url.txt
+
+            if [ -z "$APK_URL" ]; then
+              echo "::error::Official APK URL not found."
+              exit 1
             fi
+
+            curl -fsSL -o official.apk "$APK_URL"
+            ls -lh official.apk
+
+            python3 - <<'PY'
+          import re, zipfile
+
+          apk_path = "official.apk"
+          pat_ascii = re.compile(rb"([0-9]{10,20}\|[0-9A-Za-z_-]{15,80})")
+          pat_urlenc = re.compile(rb"([0-9]{10,20}%7C[0-9A-Za-z_-]{15,80})")
+          keywords = [b"VISOR_META", b"client_token", b"frl_token", b"FRL|", b"OC|", b"access_token", b"app_token"]
+
+          candidates = []
+          seen = set()
+          kw_hits = {}
+
+          with zipfile.ZipFile(apk_path, "r") as zf:
+              names = zf.namelist()
+              print(f"APK entries: {len(names)}")
+              dex_names = [n for n in names if n.startswith("classes") and n.endswith(".dex")]
+              print(f"DEX files: {dex_names}")
+              for name in names:
+                  low = name.lower()
+                  if not (low.endswith(".dex") or low.endswith(".arsc") or low.endswith(".xml") or low.endswith(".json") or low.endswith(".txt") or low.endswith(".properties") or name.startswith("assets/") or low.endswith(".so")):
+                      continue
+                  if zf.getinfo(name).file_size > 25_000_000:
+                      continue
+                  try:
+                      data = zf.read(name)
+                  except Exception:
+                      continue
+                  for kw in keywords:
+                      c = data.count(kw)
+                      if c:
+                          k = f"{name}:{kw.decode('ascii')}"
+                          kw_hits[k] = kw_hits.get(k, 0) + c
+                  for enc_name, pat in [("ascii", pat_ascii), ("urlenc", pat_urlenc)]:
+                      for m in pat.finditer(data):
+                          raw = m.group(1).decode("ascii", errors="ignore").replace("%7C", "|")
+                          if raw in seen:
+                              continue
+                          seen.add(raw)
+                          before = data[max(0, m.start()-4):m.start()]
+                          if before.endswith(b"FRL|"):
+                              tag = "FRL|"
+                          elif before.endswith(b"OC|"):
+                              tag = "OC|"
+                          elif before.endswith(b"\"") or before.endswith(b"'"):
+                              tag = "quote"
+                          elif before.endswith(b"="):
+                              tag = "eq"
+                          else:
+                              tag = "other"
+                          left, right = raw.split("|", 1)
+                          is_hex = all(c in "0123456789abcdefABCDEF" for c in right)
+                          candidates.append((name, enc_name, tag, len(left), len(right), is_hex, raw))
+                  for m in re.finditer(rb"(?:[0-9]\x00){10,20}\|\x00(?:[0-9A-Za-z_-]\x00){15,80}", data):
+                      raw = m.group(0).decode("utf-16le", errors="ignore")
+                      if raw in seen:
+                          continue
+                      seen.add(raw)
+                      left, right = raw.split("|", 1)
+                      is_hex = all(c in "0123456789abcdefABCDEF" for c in right)
+                      candidates.append((name, "utf16le", "other", len(left), len(right), is_hex, raw))
+
+          print("=== Keyword counts (file:keyword=count) ===")
+          for k, v in list(sorted(kw_hits.items()))[:40]:
+              print(f"  {k}={v}")
+
+          print(f"=== Token-pattern candidates found: {len(candidates)} ===")
+          for i, (name, enc, tag, l_len, r_len, is_hex, _) in enumerate(candidates[:20]):
+              print(f"  [{i}] file={name} enc={enc} prefix={tag} left_len={l_len} right_len={r_len} hex={is_hex}")
+
+          picked = None
+          if candidates:
+              def score(item):
+                  name, enc, tag, l_len, r_len, is_hex, _ = item
+                  s = 0
+                  if tag in ("FRL|", "OC|"):
+                      s += 10
+                  if is_hex and 24 <= r_len <= 40:
+                      s += 5
+                  if name.endswith(".dex") or name == "resources.arsc":
+                      s += 3
+                  return s
+              best = max(candidates, key=score)
+              if score(best) >= 3:
+                  picked = best[6]
+                  print(f"::add-mask::{picked}")
+                  print(f"Auto-picked candidate: file={best[0]} prefix={best[2]} left_len={best[3]} right_len={best[4]} hex={best[5]}")
+                  with open("local.properties", "a", encoding="utf-8") as f:
+                      f.write(f"VISOR_META_FRL_TOKEN={picked}\n")
+                  print("Auto-extracted VISOR_META_FRL_TOKEN.")
+
+          if not picked:
+              print("::error::VISOR_META_FRL_TOKEN was not auto-extracted. Share the summary above.")
+              raise SystemExit(1)
+          PY
+            rm -f official.apk
           fi
 
       - name: Prepare Signing Keystore
