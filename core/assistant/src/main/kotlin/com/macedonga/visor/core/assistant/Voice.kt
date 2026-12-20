@@ -15,6 +15,7 @@ import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -31,11 +32,15 @@ class OpusPacket(val data: ByteArray, val durationUs: Long)
  * Text to what the glasses play: the phone's own TextToSpeech, resampled to 48 kHz mono, encoded
  * to raw Opus packets by the platform encoder.
  */
-class Voice(private val context: Context) {
+class Voice @JvmOverloads constructor(
+    private val context: Context,
+    private val preferredEngine: String? = null,
+) {
 
     private val lock = Mutex()
     private var tts: TextToSpeech? = null
-    private val pending = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
+    private var activeEngineName: String? = null
+    private val pending = ConcurrentHashMap<String, CompletableDeferred<Int>>()
 
     suspend fun checkLanguage(locale: Locale) = lock.withLock {
         selectLanguage(ready(), locale)
@@ -54,54 +59,97 @@ class Voice(private val context: Context) {
     suspend fun encode(pcm: SpeechPcm): List<OpusPacket> =
         withContext(Dispatchers.Default) { encodeOpus(resample(pcm.samples, pcm.rate, 48_000)) }
 
+    private fun resolveLocale(engine: TextToSpeech, locale: Locale, required: Int): Locale? {
+        if (engine.isLanguageAvailable(locale) >= required) return locale
+        if (locale.language == "ko" && locale.country.isEmpty()) {
+            val korea = Locale.KOREA
+            if (engine.isLanguageAvailable(korea) >= required) return korea
+        }
+        return null
+    }
+
     private suspend fun synthesize(text: String, locale: Locale, out: File) {
         val engine = ready()
-        if (engine.isLanguageAvailable(locale) >= TextToSpeech.LANG_AVAILABLE) engine.language = locale
+        resolveLocale(engine, locale, TextToSpeech.LANG_AVAILABLE)?.let { engine.language = it }
         val id = UUID.randomUUID().toString()
-        val done = CompletableDeferred<Boolean>().also { pending[id] = it }
+        val done = CompletableDeferred<Int>().also { pending[id] = it }
+        out.parentFile?.mkdirs()
         out.delete()
-        val ok = try {
-            check(engine.synthesizeToFile(text, Bundle(), out, id) == TextToSpeech.SUCCESS) { "the phone's text to speech refused the sentence" }
+        val params = Bundle().apply {
+            putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, id)
+        }
+        val result = try {
+            val queued = engine.synthesizeToFile(text, params, out, id)
+            check(queued == TextToSpeech.SUCCESS) {
+                "the phone's text to speech refused the sentence (engine=${activeEngineName ?: engine.defaultEngine}, code=$queued)"
+            }
             withTimeout(15_000) { done.await() }
+        } catch (cancelled: CancellationException) {
+            runCatching { engine.stop() }
+            throw cancelled
         } finally {
             pending.remove(id)
         }
-        check(ok && out.length() > 44) { "the phone's text to speech failed" }
+        check(result == TextToSpeech.SUCCESS && out.length() > 44) {
+            "the phone's text to speech failed (engine=${activeEngineName ?: engine.defaultEngine}, code=$result, bytes=${out.length()})"
+        }
     }
 
     private fun selectLanguage(engine: TextToSpeech, locale: Locale) {
         val required = if (locale.language == "zh") TextToSpeech.LANG_COUNTRY_AVAILABLE else TextToSpeech.LANG_AVAILABLE
-        if (engine.isLanguageAvailable(locale) < required || engine.setLanguage(locale) < required) {
+        val chosen = resolveLocale(engine, locale, required)
+        if (chosen == null || engine.setLanguage(chosen) < required) {
             throw PhoneSpeechException(PhoneSpeech.NO_VOICE, "the phone has no text-to-speech voice for ${locale.toLanguageTag()}")
         }
     }
 
-    private suspend fun ready(): TextToSpeech {
-        tts?.let { return it }
+    private suspend fun startEngine(enginePackage: String?): TextToSpeech {
         val initialized = CompletableDeferred<Int>()
-        val engine = TextToSpeech(context) { initialized.complete(it) }
+        val engine = if (enginePackage.isNullOrBlank()) {
+            TextToSpeech(context) { initialized.complete(it) }
+        } else {
+            TextToSpeech(context, { initialized.complete(it) }, enginePackage)
+        }
         try {
             val status = withTimeoutOrNull(10_000) { initialized.await() }
-                ?: error("the phone's text to speech did not start")
-            check(status == TextToSpeech.SUCCESS) { "the phone has no working text to speech" }
+                ?: error("the phone's text to speech did not start (${enginePackage ?: "default"})")
+            check(status == TextToSpeech.SUCCESS) {
+                "the phone has no working text to speech (${enginePackage ?: "default"})"
+            }
         } catch (error: Exception) {
             engine.shutdown()
             throw error
+        }
+        return engine
+    }
+
+    private suspend fun ready(): TextToSpeech {
+        tts?.let { return it }
+        val engine = if (!preferredEngine.isNullOrBlank()) {
+            try {
+                startEngine(preferredEngine).also { activeEngineName = preferredEngine }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                startEngine(null).also { activeEngineName = it.defaultEngine }
+            }
+        } else {
+            startEngine(null).also { activeEngineName = it.defaultEngine }
         }
         engine.setOnUtteranceProgressListener(
             object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String) = Unit
                 override fun onDone(utteranceId: String) {
-                    pending[utteranceId]?.complete(true)
+                    pending[utteranceId]?.complete(TextToSpeech.SUCCESS)
                 }
 
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String) {
-                    pending[utteranceId]?.complete(false)
+                    pending[utteranceId]?.complete(TextToSpeech.ERROR)
                 }
 
                 override fun onError(utteranceId: String, errorCode: Int) {
-                    pending[utteranceId]?.complete(false)
+                    pending[utteranceId]?.complete(errorCode)
                 }
             },
         )
@@ -112,6 +160,7 @@ class Voice(private val context: Context) {
     fun close() {
         tts?.shutdown()
         tts = null
+        activeEngineName = null
     }
 
     private fun resample(input: ShortArray, from: Int, to: Int): ShortArray {
@@ -211,7 +260,7 @@ internal fun opusDurationUs(packet: ByteArray): Long {
 /** 16-bit mono PCM and its sample rate. */
 class SpeechPcm(val samples: ShortArray, val rate: Int)
 
-/** 16-bit PCM WAV, mixed down to mono. Some engines and services leave the data size unset, so it runs to the end. */
+/** 16-bit PCM or 32-bit float WAV, mixed down to mono. Some engines and services leave the data size unset, so it runs to the end. */
 internal fun parseWav(bytes: ByteArray): SpeechPcm {
     val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
     check(bytes.size > 12 && String(bytes, 0, 4) == "RIFF" && String(bytes, 8, 4) == "WAVE") { "not a WAV file" }
@@ -219,28 +268,47 @@ internal fun parseWav(bytes: ByteArray): SpeechPcm {
     var rate = 0
     var channels = 1
     var bits = 16
+    var audioFormat = 1
     while (at + 8 <= bytes.size) {
         val id = String(bytes, at, 4)
         val size = b.getInt(at + 4)
         val body = at + 8
         if (id == "fmt " && body + 16 <= bytes.size) {
-            channels = b.getShort(body + 2).toInt().coerceAtLeast(1)
+            audioFormat = b.getShort(body).toInt() and 0xFFFF
+            channels = (b.getShort(body + 2).toInt() and 0xFFFF).coerceAtLeast(1)
             rate = b.getInt(body + 4)
-            bits = b.getShort(body + 14).toInt()
+            bits = b.getShort(body + 14).toInt() and 0xFFFF
         } else if (id == "data") {
-            check(bits == 16 && rate > 0) { "the speech is $bits-bit at $rate Hz" }
-            val end = if (size <= 0 || body + size > bytes.size) bytes.size else body + size
-            val frames = (end - body) / (2 * channels)
-            val out = ShortArray(frames)
-            for (i in 0 until frames) {
-                var sum = 0
-                for (c in 0 until channels) sum += b.getShort(body + (i * channels + c) * 2)
-                out[i] = (sum / channels).toShort()
+            val end = if (size <= 0 || size.toLong() + body > bytes.size) bytes.size else body + size
+            check(rate > 0) { "the speech has invalid sample rate $rate Hz" }
+            return when {
+                bits == 16 && (audioFormat == 1 || audioFormat == 0xFFFE) -> {
+                    val frames = (end - body) / (2 * channels)
+                    val out = ShortArray(frames)
+                    for (i in 0 until frames) {
+                        var sum = 0
+                        for (c in 0 until channels) sum += b.getShort(body + (i * channels + c) * 2)
+                        out[i] = (sum / channels).toShort()
+                    }
+                    SpeechPcm(out, rate)
+                }
+                bits == 32 && audioFormat == 3 -> {
+                    val frames = (end - body) / (4 * channels)
+                    val out = ShortArray(frames)
+                    for (i in 0 until frames) {
+                        var sum = 0f
+                        for (c in 0 until channels) sum += b.getFloat(body + (i * channels + c) * 4)
+                        out[i] = ((sum / channels).coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                    }
+                    SpeechPcm(out, rate)
+                }
+                else -> error("the speech is $bits-bit format=$audioFormat at $rate Hz")
             }
-            return SpeechPcm(out, rate)
         }
-        if (size < 0) break
-        at = body + size + (size and 1)
+        if (size < 0 || size.toLong() + body > bytes.size) break
+        val next = body.toLong() + size.toLong() + (size and 1).toLong()
+        if (next > bytes.size || next <= at) break
+        at = next.toInt()
     }
     error("the WAV has no data")
 }
