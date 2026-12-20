@@ -2029,9 +2029,14 @@ class Assistant(
     }
 
     /** The answer as audio: the cloud voice when chosen, and the phone's engine when it fails, never silence. */
+    /** The answer as audio: Cloud/Gemini TTS whenever selected or configured, with no silent fallback to phone TTS. */
     private suspend fun synthesise(text: String, locale: Locale): List<OpusPacket> {
         val c = store.config.value
-        if (c.tts == TtsPath.CLOUD) {
+        val cloudReady = c.ttsModel.isNotBlank() && (
+            if (isGeminiTts(c.ttsBaseUrl, c.ttsModel)) c.ttsApiKey.isNotBlank()
+            else c.ttsBaseUrl.isNotBlank()
+            )
+        if (c.tts == TtsPath.CLOUD || cloudReady) {
             try {
                 val audio = withTimeoutOrNull(CLOUD_SPEECH_WAIT_MS) { cloudSpeech(c, text) }
                     ?: throw SpeechError("no answer in ${CLOUD_SPEECH_WAIT_MS / 1000} s")
@@ -2040,11 +2045,14 @@ class Assistant(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
-                say("Speech: the service failed (${error.message}); the phone speaks instead")
+                say("Speech: cloud TTS failed (${error.message}); phone TTS fallback blocked")
+                throw error
             }
         }
+        say("Speech: using phone TTS (tts=${c.tts}, foreign=${link?.foreign}, speechLang=${c.speechLanguage.ifEmpty { "auto" }}, sessionTurn=${link?.sessionTurn})")
         return voice.speak(text, locale)
     }
+
 
     /** ev71, ev52 and ev342, with explicit NetEvent types for partner turns and tagged type 0 otherwise. */
     private suspend fun preamble(l: Link, interaction: String, transcript: String, text: String) {
