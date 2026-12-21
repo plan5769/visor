@@ -513,7 +513,7 @@ class Brain(
             // Current models think before they answer, and the thinking counts toward max_tokens.
             val body = JSONObject().put("model", model).put("max_tokens", tokens + THINKING_TOKENS).put("system", system).put("messages", messages)
             if (tools.length() > 0) body.put("tools", tools)
-            val answer = post("$ANTHROPIC_API/messages", anthropicHeaders(c.apiKey), body)
+            val answer = ApiKeyFailover.execute(c) { k -> post("$ANTHROPIC_API/messages", anthropicHeaders(k), body) }
             val blocks = answer.getJSONArray("content")
             val list = blocks.objects()
             // With web search the answer is split into several text blocks around the citations.
@@ -552,7 +552,7 @@ class Brain(
                 if (image != null) put(openAiImage(image))
             }
         messages.put(JSONObject().put("role", "user").put("content", user))
-        val headers = if (c.apiKey.isBlank()) emptyMap() else mapOf("Authorization" to "Bearer ${c.apiKey}")
+        val authHeaders: (String) -> Map<String, String> = { k -> if (k.isBlank()) emptyMap() else mapOf("Authorization" to "Bearer $k") }
         val url = c.api.trimEnd('/') + "/chat/completions"
         var tools: JSONArray? = JSONArray().apply {
             searchTool?.let(::put)
@@ -566,7 +566,7 @@ class Brain(
             val body = JSONObject().put("model", model).put("messages", messages).put("max_tokens", tokens)
             tools?.let { body.put("tools", it) }
             val answer = try {
-                send(url, headers, body)
+                ApiKeyFailover.execute(c) { k -> send(url, authHeaders(k), body) }
             } catch (error: IllegalStateException) {
                 // A server without tools refuses the field; then the conversation goes on without memory. The person's
                 // own tools are never dropped unseen: their refusal is the answer's error.
@@ -577,7 +577,7 @@ class Brain(
                 if (turn?.cameraAction != null) messages.put(JSONObject().put("role", "system").put("content",
                     "Camera commands are unavailable for this answer. If the wearer asked for a camera action, explain " +
                         "that this model cannot use camera tools. Otherwise answer normally. Do not claim a camera action succeeded."))
-                send(url, headers, body.apply { remove("tools") })
+                ApiKeyFailover.execute(c) { k -> send(url, authHeaders(k), body.apply { remove("tools") }) }
             }
             val choice = answer.getJSONArray("choices").getJSONObject(0)
             val message = choice.getJSONObject("message")
@@ -680,7 +680,7 @@ class Brain(
         val key = (if (plan) "plan " else "$url ") + body.optString("model")
         // The plan takes no length limit; it sets its own.
         if (!plan) body.put("max_output_tokens", tokens + THINKING_TOKENS)
-        val call: suspend (JSONObject) -> JSONObject = if (plan) chatGpt::respond else { b -> post(url, bearerHeaders(c.apiKey), b) }
+        val call: suspend (JSONObject) -> JSONObject = if (plan) chatGpt::respond else { b -> ApiKeyFailover.execute(c) { k -> post(url, bearerHeaders(k), b) } }
         if (key in refused) return call(body)
         return try {
             call(reasoned(JSONObject(body.toString())))
@@ -714,7 +714,7 @@ class Brain(
     ): String {
         val id = model.removePrefix("models/")
         val url = "$GEMINI_API/models/$id:generateContent"
-        val headers = mapOf("x-goog-api-key" to c.apiKey)
+        suspend fun postGemini(b: JSONObject): JSONObject = ApiKeyFailover.execute(c) { k -> post(url, mapOf("x-goog-api-key" to k), b) }
         val contents = JSONArray()
         for (e in past) {
             contents.put(geminiTurn("user", JSONArray().put(JSONObject().put("text", e.asked()))))
@@ -748,14 +748,14 @@ class Brain(
                     put("functionCallingConfig", JSONObject().put("mode", "VALIDATED"))
                 })
             }
-            val answer = if (!levels || thinkingKey in refused) post(url, headers, body) else try {
-                post(url, headers, JSONObject(body.toString()).apply {
+            val answer = if (!levels || thinkingKey in refused) postGemini(body) else try {
+                postGemini(JSONObject(body.toString()).apply {
                     getJSONObject("generationConfig").put("thinkingConfig", JSONObject().put("thinkingLevel", "low"))
                 })
             } catch (error: IllegalStateException) {
                 if (!REASONING_REFUSED.containsMatchIn(error.message.orEmpty())) throw error
                 refused += thinkingKey
-                post(url, headers, body)
+                postGemini(body)
             }
             val candidate = answer.optJSONArray("candidates")?.optJSONObject(0)
                 ?: error("the model gave no answer" + (answer.optJSONObject("promptFeedback")?.optString("blockReason")?.let { " ($it)" } ?: ""))

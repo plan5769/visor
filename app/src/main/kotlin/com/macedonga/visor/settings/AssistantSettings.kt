@@ -1,6 +1,10 @@
 package com.macedonga.visor.settings
 
 import com.macedonga.visor.core.assistant.LocalTtsCatalog
+import com.macedonga.visor.core.assistant.ApiKeyFailover
+import com.macedonga.visor.core.assistant.FailoverReason
+import com.macedonga.visor.core.assistant.formatRetryTime
+import com.macedonga.visor.core.assistant.isActiveBackupFor
 import com.macedonga.visor.core.assistant.LocalTtsManager
 import com.macedonga.visor.core.assistant.LocalTtsPackState
 
@@ -327,6 +331,58 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                             Icon(VisorIcons.Chevron, null, Modifier.padding(start = 8.dp).size(16.dp), tint = Visor.colors.textTertiary)
                         }
                     },
+                    if (!plan) row {
+                        val failoverState by ApiKeyFailover.status.collectAsStateWithLifecycle()
+                        LaunchedEffect(config.provider, config.apiKey, config.backupApiKey, config.autoKeySwitch) {
+                            ApiKeyFailover.syncConfig(config)
+                        }
+                        val onBackup = failoverState.isActiveBackupFor(config)
+                        val subText = when {
+                            !config.autoKeySwitch || config.backupApiKey.isBlank() ->
+                                "402·429 시 자동 전환용 (유료 복구 시 자동 우선)"
+                            onBackup -> {
+                                val reasonText = if (failoverState.reason == FailoverReason.CREDIT) "크레딧 부족" else "요청 한도 초과"
+                                val retryAt = formatRetryTime(failoverState.nextRetryAtMs)
+                                "보조(무료) 사용 중 ($reasonText) · 유료 재확인 $retryAt"
+                            }
+                            else -> "유료(기본) 우선 사용 중"
+                        }
+                        RowFrame(
+                            "보조(무료) API 키",
+                            onClick = { sheet = "backup_key" },
+                            value = masked(config.backupApiKey) ?: stringResource(R.string.settings_not_set),
+                            sub = subText,
+                            below = if (onBackup && config.autoKeySwitch) {
+                                {
+                                    ActionPill(
+                                        "지금 유료 키 재시도",
+                                        { ApiKeyFailover.retryPrimaryNow(config) },
+                                        Modifier.padding(top = 8.dp),
+                                        quiet = true,
+                                    )
+                                }
+                            } else null,
+                        ) {
+                            Icon(VisorIcons.Chevron, null, Modifier.padding(start = 8.dp).size(16.dp), tint = Visor.colors.textTertiary)
+                        }
+                    } else null,
+                    if (!plan) row {
+                        ToggleRow(
+                            "무료 키 자동 스위칭 (유료 복구 시 우선)",
+                            config.autoKeySwitch,
+                            { on ->
+                                model.store.update { it.copy(autoKeySwitch = on) }
+                                ApiKeyFailover.syncConfig(config.copy(autoKeySwitch = on))
+                            },
+                        )
+                    } else null,
+                    if (!plan && config.autoKeySwitch) row {
+                        ValueRow(
+                            "유료 키 재확인 주기",
+                            "${config.keyRetryMinutes}분",
+                            onClick = { sheet = "key_retry_minutes" },
+                        )
+                    } else null,
                     {
                         ValueRow(
                             stringResource(R.string.ai_model),
@@ -740,7 +796,11 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
         )
         "key" -> TextSheet(
             providerName(config.provider) + " · " + stringResource(R.string.ai_key), config.apiKey,
-            onSave = { key -> model.store.update { it.copy(apiKey = key.trim()) } },
+            onSave = { key ->
+                val cleaned = key.trim()
+                model.store.update { it.copy(apiKey = cleaned) }
+                ApiKeyFailover.retryPrimaryNow(config.copy(apiKey = cleaned))
+            },
             onDismiss = { sheet = null }, secret = true, keyboard = KeyboardType.Password,
             sub = config.provider.keys.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_key_where, Uri.parse(it).host.orEmpty()) },
             extra = { set ->
@@ -749,6 +809,38 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                     ActionPill(stringResource(R.string.ai_get_key), { openInBrowser(context, config.provider.keys) }, quiet = true)
                 }
             },
+        )
+        "backup_key" -> TextSheet(
+            providerName(config.provider) + " · 보조(무료) API 키", config.backupApiKey,
+            onSave = { key ->
+                val cleaned = key.trim()
+                model.store.update { it.copy(backupApiKey = cleaned) }
+                ApiKeyFailover.syncConfig(config.copy(backupApiKey = cleaned))
+            },
+            onDismiss = { sheet = null }, secret = true, keyboard = KeyboardType.Password,
+            sub = "기본(유료) 키의 크레딧 소진(402)·한도 초과(429) 시 전환되며, 크레딧 복구 후 자동으로 유료 키를 우선 사용합니다.",
+            extra = { set ->
+                ActionPill(stringResource(R.string.ai_paste), { paste(context)?.let { set(it.trim()) } }, quiet = true)
+                if (config.provider.keys.isNotEmpty()) {
+                    ActionPill(stringResource(R.string.ai_get_key), { openInBrowser(context, config.provider.keys) }, quiet = true)
+                }
+            },
+        )
+        "key_retry_minutes" -> ChoiceSheet<Int>(
+            "유료 키 재확인 주기",
+            listOf(
+                Triple<Int, String, String?>(5, "5분", "크레딧 복구를 빠르게 감지"),
+                Triple<Int, String, String?>(15, "15분", "기본값 · 균형 잡힌 재확인"),
+                Triple<Int, String, String?>(30, "30분", "불필요한 재시도 줄이기"),
+                Triple<Int, String, String?>(60, "60분", "장기간 보조 키 유지"),
+            ),
+            config.keyRetryMinutes,
+            onPick = { minutes ->
+                model.store.update { it.copy(keyRetryMinutes = minutes) }
+                sheet = null
+            },
+            onDismiss = { sheet = null },
+            sub = "402(크레딧 소진) 이후 지정한 시간이 지나면 다음 요청 1건으로 유료 키 복구 여부를 확인합니다. 429(요청 한도)는 1분→2분→5분 간격으로 자동 재시도합니다.",
         )
         "chatgpt" -> VisorSheet({ sheet = null }) {
             SheetBody {

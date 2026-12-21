@@ -60,6 +60,12 @@ data class AssistantConfig(
     // Home quick-switching routing mode and external OCI model slot (does not re-register svc15).
     val routingMode: RoutingMode = RoutingMode.GEMINI_DIRECT,
     val externalAiSlot: ExternalAiSlot = ExternalAiSlot.SERVER_DEFAULT,
+    // Optional backup (e.g., free-tier) API key; primary apiKey always stays preferred.
+    val backupApiKey: String = "",
+    // Fail over to backupApiKey on 402/429 and probe primary again after cooldown.
+    val autoKeySwitch: Boolean = false,
+    // Minutes to wait after a credit (402) refusal before probing primary apiKey again.
+    val keyRetryMinutes: Int = 15,
 ) {
     /** True when the auxiliary OCI / custom OpenAI-compatible server URL is configured. */
     val hasOciServer: Boolean get() = phraseBaseUrl.isNotBlank()
@@ -220,7 +226,7 @@ class AssistantConfigStore(context: Context) {
         val c = _config.value
         if (c.provider == to) return
         val slots = runCatching { JSONObject(prefs.getString(SLOTS, null) ?: "{}") }.getOrDefault(JSONObject())
-        slots.put(c.provider.name, JSONObject().put("key", c.apiKey).put("model", c.model).put("lines", c.linesModel))
+        slots.put(c.provider.name, JSONObject().put("key", c.apiKey).put("backupKey", c.backupApiKey).put("model", c.model).put("lines", c.linesModel))
         prefs.edit().putString(SLOTS, slots.toString()).apply()
         val slot = slots.optJSONObject(to.name)
         // If Live AI was sharing the old provider's key, keep that key on Live AI now that the main provider moved.
@@ -230,6 +236,7 @@ class AssistantConfigStore(context: Context) {
             it.copy(
                 provider = to,
                 apiKey = slot?.optString("key").orEmpty(),
+                backupApiKey = slot?.optString("backupKey").orEmpty(),
                 model = slot?.optString("model").orEmpty(),
                 linesModel = slot?.optString("lines").orEmpty(),
                 liveApiKey = carriedLiveKey,
@@ -272,7 +279,7 @@ class AssistantConfigStore(context: Context) {
     fun exportSlots(): JSONObject {
         val slots = runCatching { JSONObject(prefs.getString(SLOTS, null) ?: "{}") }.getOrDefault(JSONObject())
         val c = _config.value
-        slots.put(c.provider.name, JSONObject().put("key", c.apiKey).put("model", c.model).put("lines", c.linesModel))
+        slots.put(c.provider.name, JSONObject().put("key", c.apiKey).put("backupKey", c.backupApiKey).put("model", c.model).put("lines", c.linesModel))
         return slots
     }
 
@@ -287,7 +294,8 @@ class AssistantConfigStore(context: Context) {
                 JSONObject()
                     .put("key", o.optString("key"))
                     .put("model", o.optString("model"))
-                    .put("lines", o.optString("lines")),
+                    .put("lines", o.optString("lines"))
+                    .put("backupKey", o.optString("backupKey")),
             )
         }
         prefs.edit().putString(SLOTS, slots.toString()).apply()
@@ -344,6 +352,9 @@ class AssistantConfigStore(context: Context) {
             .putBoolean("enabled", next.enabled)
             .putString("provider", next.provider.name)
             .putString("api_key", next.apiKey)
+            .putString("backup_api_key", next.backupApiKey)
+            .putBoolean("auto_key_switch", next.autoKeySwitch)
+            .putInt("key_retry_minutes", next.keyRetryMinutes)
             .putString("model", next.model)
             .putString("lines_model", next.linesModel)
             .putString("base_url", next.baseUrl)
@@ -394,6 +405,9 @@ class AssistantConfigStore(context: Context) {
             // A known service's address typed in by hand is that service's preset.
             provider = if (provider == Provider.OPENAI_COMPATIBLE) Provider.at(baseUrl) ?: provider else provider,
             apiKey = prefs.getString("api_key", d.apiKey).orEmpty(),
+            backupApiKey = prefs.getString("backup_api_key", d.backupApiKey).orEmpty(),
+            autoKeySwitch = prefs.getBoolean("auto_key_switch", d.autoKeySwitch),
+            keyRetryMinutes = prefs.getInt("key_retry_minutes", d.keyRetryMinutes).coerceIn(1, 240),
             model = prefs.getString("model", d.model).orEmpty(),
             linesModel = prefs.getString("lines_model", d.linesModel).orEmpty(),
             baseUrl = baseUrl,
