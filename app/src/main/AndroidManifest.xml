@@ -236,8 +236,6 @@
         </service>
 
         <!-- Mirrors the phone's notifications to the glasses, and tells them which app is playing. -->
-        <!-- Disabled temporarily to avoid phishing/OTP-interception install block -->
-        <!--
         <service
             android:name=".notify.MirrorListener"
             android:exported="true"
@@ -247,7 +245,6 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
-        -->
 
         <receiver
             android:name=".outside.GlassesWidget"
