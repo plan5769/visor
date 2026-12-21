@@ -362,19 +362,6 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                             busy = trying,
                         )
                     },
-                    {
-                        val activeSummary = when (config.routingMode) {
-                            RoutingMode.OCI_EXTERNAL -> "${config.routingMode.label} · ${config.externalAiSlot.label}"
-                            RoutingMode.MULTI_AI_SYNTHESIS -> "${config.routingMode.label} · ${modelWords(config.answerModel)}"
-                            RoutingMode.GEMINI_DIRECT -> "${config.routingMode.label} · ${modelWords(config.answerModel)}"
-                        }
-                        ValueRow(
-                            "모델 검색 · 현재 모델 확인",
-                            activeSummary,
-                            sub = "Gemini · OCI 사용 가능 모델을 실시간 검색하고 적용",
-                            onClick = { sheet = "model_search" },
-                        )
-                    },
                 )
             }
         }
@@ -740,14 +727,6 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
         "tts_voice" -> VoiceSheet(
             config = config,
             onPick = { name -> model.store.update { it.copy(ttsVoice = name) } },
-            onDismiss = { sheet = null },
-        )
-        "model_search" -> ModelSearchSheet(
-            config = config,
-            onPickChatModel = { id -> model.store.update { it.copy(model = id) } },
-            onPickOciModel = { id -> model.store.update { it.copy(phraseModel = id) } },
-            onPickTtsModel = { id -> model.store.update { it.copy(tts = TtsPath.CLOUD, ttsModel = id) } },
-            onPickLiveModel = { id -> model.store.update { it.copy(liveModel = id.removePrefix("models/")) } },
             onDismiss = { sheet = null },
         )
         "model", "lines" -> {
