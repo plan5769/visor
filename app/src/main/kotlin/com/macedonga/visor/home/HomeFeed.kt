@@ -587,16 +587,19 @@ fun AiQuickSwitchCard(
     config: AssistantConfig,
     phase: AssistantPhase,
     liveActive: Boolean,
+    translateActive: Boolean = false,
     modelReport: String?,
     checkingModel: Boolean,
     onSelectMode: (RoutingMode) -> Unit,
     onSelectSlot: (ExternalAiSlot) -> Unit,
     onCheckModel: () -> Unit,
     onLiveAi: () -> Unit,
+    onTranslate: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = Visor.colors
     val phaseText = when {
+        translateActive -> "실시간 통역 중"
         liveActive -> "Live AI 실행 중"
         !config.enabled -> "비활성"
         phase == AssistantPhase.LISTENING -> "대기 중"
@@ -633,12 +636,6 @@ fun AiQuickSwitchCard(
                 active = modelReport != null,
                 accentDot = false,
                 onClick = onCheckModel,
-            )
-            SmallSwitchPill(
-                label = if (liveActive) "Live 중" else "Live AI",
-                active = liveActive,
-                accentDot = liveActive,
-                onClick = onLiveAi,
             )
         }
 
@@ -705,6 +702,43 @@ fun AiQuickSwitchCard(
             }
         }
 
+        // Row 3: Live AI & dedicated Translate Mode
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (liveActive) colors.textPrimary else colors.control)
+                    .clickable(onClick = onLiveAi)
+                    .semantics { selected = liveActive }
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    if (liveActive) "● Live AI 중" else "Live AI",
+                    style = Visor.type.label,
+                    color = if (liveActive) colors.canvas else colors.textPrimary,
+                    maxLines = 1,
+                )
+            }
+            Box(
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (translateActive) colors.textPrimary else colors.control)
+                    .clickable(onClick = onTranslate)
+                    .semantics { selected = translateActive }
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    if (translateActive) "● 실시간 통역 중" else "실시간 통역 (한↔영)",
+                    style = Visor.type.label,
+                    color = if (translateActive) colors.canvas else colors.textPrimary,
+                    maxLines = 1,
+                )
+            }
+        }
         // Inline active model lookup readout
         AnimatedVisibility(visible = modelReport != null) {
             modelReport?.let { report ->

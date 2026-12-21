@@ -366,10 +366,27 @@ class Assistant(
         }
     }
 
-    /** Stage 3: Korean & English voice triggers to enter Live AI directly from 3p_ko_KR.0 or standard mode. */
+    private fun parseTranslateTarget(text: String): String? {
+        val cleaned = withoutWakeWord(text).trim()
+        if (cleaned.isEmpty() || !TRANSLATE_START_TRIGGER.matches(cleaned)) return null
+        val s = cleaned.lowercase()
+        return when {
+            "일본어" in s || "japanese" in s -> "일본어"
+            "중국어" in s || "chinese" in s -> "중국어"
+            "스페인어" in s || "spanish" in s -> "스페인어"
+            "프랑스어" in s || "french" in s -> "프랑스어"
+            "독일어" in s || "german" in s -> "독일어"
+            "베트남어" in s || "vietnamese" in s -> "베트남어"
+            "태국어" in s || "thai" in s -> "태국어"
+            else -> "영어"
+        }
+    }
+
+    /** Stage 3: Korean & English voice triggers to enter Live AI or Translate Mode. */
     private fun shouldStartLiveAi(text: String): Boolean {
         val cleaned = withoutWakeWord(text).trim()
-        return cleaned.isNotEmpty() && LIVE_AI_START_TRIGGER.matches(cleaned)
+        if (cleaned.isEmpty()) return false
+        return LIVE_AI_START_TRIGGER.matches(cleaned) || TRANSLATE_START_TRIGGER.matches(cleaned)
     }
 
     private fun handleLiveAiVoiceTrigger(l: Link, interaction: String, rawWords: String) {
@@ -379,39 +396,100 @@ class Assistant(
         l.partnerSession(interaction)?.let(l::end)
         ears?.stop()
         ears = null
+        val translateLang = parseTranslateTarget(rawWords)
+        translateEpoch.incrementAndGet()
+        translateTargetLang = translateLang
+        _translateMode.value = translateLang != null
+        val label = if (translateLang != null) "실시간 통역 시작 (한국어 ↔ $translateLang)" else "Live AI 시작"
         cancelActiveTurn(l, "Live AI voice trigger: $rawWords", resetPhase = false)
         if (diary.turn(interaction) == null) {
-            record(TurnRecord(interaction, System.currentTimeMillis(), rawWords, answer = "Live AI 시작"))
+            record(TurnRecord(interaction, System.currentTimeMillis(), rawWords, answer = label))
         }
-        say("Korean/voice Live AI trigger matched: \"$rawWords\"")
+        if (translateLang != null) {
+            say("Translate mode trigger (한국어 ↔ $translateLang): \"$rawWords\"")
+        } else {
+            say("Korean/voice Live AI trigger matched: \"$rawWords\"")
+        }
         scope.launch {
             l.m0?.let { m0 ->
                 runCatching { sendNetEvent(l, m0, voiceComplete(interaction, "", listen = false, card = null)) }
             }
             kotlinx.coroutines.delay(150)
-            liveAi.startManual(spoken(l), "voice: $rawWords")
+            val why = if (translateLang != null) "translate: $rawWords" else "voice: $rawWords"
+            liveAi.startManual(spoken(l), why)
         }
     }
 
-    /** Manually start Live AI from the app UI (e.g. Home Live AI button) without waiting for glasses mode 2. */
+    /** Manually start Live AI from the app UI without waiting for glasses mode 2. */
     fun startManualLiveAi(reason: String = "manual") {
+        val wasTranslating = _translateMode.value && liveAi.active
+        translateEpoch.incrementAndGet()
+        translateTargetLang = null
+        _translateMode.value = false
         val l = link
         ears?.stop()
         ears = null
         cancelActiveTurn(l, "manual Live AI ($reason)", resetPhase = false)
         l?.partnerSessions?.values?.forEach(l::end)
         l?.currentPartner = null
-        liveAi.startManual(l?.let(::spoken) ?: locale, reason)
+        if (wasTranslating) {
+            liveAi.end("switching to Live AI")
+            scope.launch {
+                kotlinx.coroutines.delay(150)
+                liveAi.startManual(l?.let(::spoken) ?: locale, reason)
+            }
+        } else {
+            liveAi.startManual(l?.let(::spoken) ?: locale, reason)
+        }
     }
 
-    /** Stop an active Live AI session from the app UI. */
+    /** Start dedicated real-time translate mode without altering saved Live AI model. */
+    fun startManualTranslate(targetLang: String = "영어", reason: String = "manual translate") {
+        val wasActive = liveAi.active
+        translateEpoch.incrementAndGet()
+        translateTargetLang = targetLang
+        _translateMode.value = true
+        val l = link
+        ears?.stop()
+        ears = null
+        cancelActiveTurn(l, "manual translate ($reason)", resetPhase = false)
+        l?.partnerSessions?.values?.forEach(l::end)
+        l?.currentPartner = null
+        if (wasActive) {
+            liveAi.end("switching to translate mode")
+            scope.launch {
+                kotlinx.coroutines.delay(150)
+                liveAi.startManual(l?.let(::spoken) ?: locale, reason)
+            }
+        } else {
+            liveAi.startManual(l?.let(::spoken) ?: locale, reason)
+        }
+    }
+
+    /** Stop an active Live AI or Translate Mode session from the app UI. */
     fun stopLiveAi(reason: String = "stopped by user") {
+        translateEpoch.incrementAndGet()
+        translateTargetLang = null
+        _translateMode.value = false
         liveAi.end(reason)
     }
 
     /** Toggle Live AI on/off from the Home card button. */
     fun toggleManualLiveAi() {
-        if (liveAi.active) stopLiveAi("toggled off in app") else startManualLiveAi("started from home")
+        if (liveAi.active && !_translateMode.value) {
+            stopLiveAi("toggled off in app")
+        } else {
+            startManualLiveAi("started from home")
+        }
+    }
+
+    /** Toggle real-time translate mode on/off from the Home card button. */
+    fun toggleTranslateMode(targetLang: String = "영어") {
+        if (liveAi.active && _translateMode.value) {
+            stopLiveAi("translate toggled off in app")
+        } else {
+            startManualTranslate(targetLang, "started translate from home")
+        }
     }
 
     /** Rules 5, 6, 7: echo cooldown, in-flight tool protection, Korean backchannel and short-utterance filter. */
@@ -623,6 +701,12 @@ class Assistant(
 
     /** Live AI, while the glasses run a session with this phone as its server. */
     val liveAiPhase: StateFlow<LiveAiPhase> = liveAi.phase
+
+    private val _translateMode = kotlinx.coroutines.flow.MutableStateFlow(false)
+    /** True while the active Live AI session runs in dedicated translate mode. */
+    val translateMode: StateFlow<Boolean> = _translateMode
+    private val translateEpoch = AtomicLong(0L)
+    @Volatile private var translateTargetLang: String? = null
 
     private val remotePatch = RemotePatchStore(context)
     private val patchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -2116,6 +2200,59 @@ class Assistant(
 
     private suspend fun startLiveModelSession(locale: Locale, onFailed: () -> Unit): LiveModelSession? {
         val c = store.config.value
+        val targetLang = translateTargetLang
+        translateTargetLang = null
+        if (targetLang != null) {
+            val myEpoch = translateEpoch.get()
+            val liveGeminiKey = if (c.liveProvider == Provider.GEMINI) c.effectiveLiveKey else ""
+            val geminiKey = liveGeminiKey.ifBlank { effectiveGeminiTtsKey(c) }
+            if (geminiKey.isBlank()) {
+                if (translateEpoch.get() == myEpoch) _translateMode.value = false
+                say("Translate mode failed: Gemini API key is missing")
+                return null
+            }
+            val translateModel = c.effectiveLiveModel.takeIf {
+                c.liveProvider == Provider.GEMINI && "live" in it.lowercase() && "translate" in it.lowercase()
+            } ?: "gemini-4-live-translate"
+            val translateConfig = c.copy(
+                liveProvider = Provider.GEMINI,
+                liveApiKey = geminiKey,
+                liveModel = translateModel,
+                vision = false,
+            )
+            val enTarget = when (targetLang) {
+                "일본어" -> "Japanese"
+                "중국어" -> "Chinese"
+                "스페인어" -> "Spanish"
+                "프랑스어" -> "French"
+                "독일어" -> "German"
+                "베트남어" -> "Vietnamese"
+                "태국어" -> "Thai"
+                else -> "English"
+            }
+            val prompt = "You are a real-time simultaneous interpreter. " +
+                "Translate every spoken utterance between Korean and $enTarget. " +
+                "Korean to natural $enTarget, $enTarget or other languages to natural Korean. " +
+                "Speak only the translation with no commentary or greetings."
+            val toolset = brain.liveTools(locale, prompt, hasCamera = false, capturePhoto = null)
+            say("Translate mode: opening $translateModel (한국어 ↔ $targetLang)")
+            val session = LiveModelSession(
+                scope,
+                translateConfig,
+                locale,
+                toolset,
+                LiveAudioPlayout(),
+                { null },
+                onSessionFailed = {
+                    if (translateEpoch.get() == myEpoch) _translateMode.value = false
+                    onFailed()
+                },
+                systemPromptOverride = prompt,
+            )
+            session.start()
+            return session
+        }
+        _translateMode.value = false
         val provider = c.liveProvider ?: return null
         if (!c.hasLiveModel) return null
         val protocol = liveProtocolFor(provider, c.effectiveLiveModel)
@@ -3033,6 +3170,16 @@ class Assistant(
         const val PREEMPTED_NOTE = "interrupted by new turn"
         val STOP_WORDS_ONLY = Regex(
             """^(그만|그만해|그만해줘|그만할게|그만하자|종료|대화\s*종료|대화\s*끝|끝|끝내|끝내줘|멈춰|멈춰줘|중지|중지해|취소|취소해|조용히|조용|됐어|됐어요|stop|cancel|quiet|never\s*mind|bye|goodbye)[.!?,~\s]*$""",
+            RegexOption.IGNORE_CASE,
+        )
+        val TRANSLATE_START_TRIGGER = Regex(
+            """^(?:지금부터\s*)?(?:(?:일본어|중국어|영어|스페인어|프랑스어|독일어|베트남어|태국어)(?:로|으로)?\s*)?""" +
+                """(?:실시간(?:으로)?\s*)?통역(?:\s*(?:모드(?:로)?(?:\s*(?:시작|해\s*줘|해줘|켜\s*줘|켜줘))?""" +
+                """|시작|해\s*줘|해줘|켜\s*줘|켜줘|부탁해|부탁해요))?[.!?,~\s]*$""" +
+                """|^(?:(?:start|open|turn\s+on)\s+)?""" +
+                """(?:(?:live|real[- ]?time)\s+(?:translate|translation|interpreter)(?:\s+mode)?""" +
+                """|(?:translate|translation|interpreter)\s+mode)""" +
+                """(?:\s+(?:in|to|for)\s+(?:english|japanese|chinese|spanish|french|german|vietnamese|thai))?[.!?,~\s]*$""",
             RegexOption.IGNORE_CASE,
         )
         val KO_BACKCHANNEL_ONLY = Regex(

@@ -86,6 +86,7 @@ internal class LiveModelSession(
     private val onSessionFailed: (String) -> Unit = {},
     private val wsUrlOverride: String? = null,
     httpClient: OkHttpClient = defaultWsClient,
+    private val systemPromptOverride: String? = null,
 ) {
     private val provider = checkNotNull(config.liveProvider) { "no live provider set" }
     private val model = config.effectiveLiveModel
@@ -156,7 +157,7 @@ internal class LiveModelSession(
         try {
             connect(resuming = false)
             withTimeout(HANDSHAKE_TIMEOUT_MS) { readyDeferred.await() }
-            if (vision) {
+            if (vision && "translate" !in model.lowercase()) {
                 videoJob = scope.launch { refreshFrames() }
             }
         } catch (e: Throwable) {
@@ -369,10 +370,19 @@ internal class LiveModelSession(
                 tools.put(JSONObject().put("functionDeclarations", toolset.geminiDeclarations))
             }
         }
+        val instructions = systemPromptOverride?.takeIf { it.isNotBlank() }
+            ?: if ("translate" in modelId.lowercase()) {
+                "You are a real-time simultaneous interpreter. " +
+                    "Translate spoken utterances between Korean and English: " +
+                    "Korean to natural English, English or other languages to natural Korean. " +
+                    "Speak only the translation with no commentary or greetings."
+            } else {
+                toolset.instructions
+            }
         val setup = JSONObject()
             .put("model", modelId)
             .put("generationConfig", genConfig)
-            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", toolset.instructions))))
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", instructions))))
             .put("inputAudioTranscription", JSONObject())
             .put("outputAudioTranscription", JSONObject())
             .put("contextWindowCompression", JSONObject().put("slidingWindow", JSONObject()))

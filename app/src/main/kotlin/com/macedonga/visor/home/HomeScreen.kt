@@ -279,6 +279,7 @@ fun HomeScreen(
     val aiConfig by model.assistantConfig.config.collectAsStateWithLifecycle()
     val aiPhase by model.assistant.phase.collectAsStateWithLifecycle()
     val liveAiPhase by model.assistant.liveAiPhase.collectAsStateWithLifecycle()
+    val translateMode by model.assistant.translateMode.collectAsStateWithLifecycle()
     var modelReport by remember { mutableStateOf<String?>(null) }
     var checkingModel by remember { mutableStateOf(false) }
     val ours = band.takeIf { b -> b.battery != null && bands.any { it.serial == b.serial && it.glasses == current } }
@@ -529,7 +530,8 @@ fun HomeScreen(
                     AiQuickSwitchCard(
                         config = aiConfig,
                         phase = aiPhase,
-                        liveActive = liveAiPhase.name !in setOf("OFF", "IDLE"),
+                        liveActive = liveAiPhase.name !in setOf("OFF", "IDLE") && !translateMode,
+                        translateActive = liveAiPhase.name !in setOf("OFF", "IDLE") && translateMode,
                         modelReport = modelReport,
                         checkingModel = checkingModel,
                         onSelectMode = { mode ->
@@ -560,6 +562,10 @@ fun HomeScreen(
                         onLiveAi = {
                             haptics.toggle()
                             model.assistant.toggleManualLiveAi()
+                        },
+                        onTranslate = {
+                            haptics.toggle()
+                            model.assistant.toggleTranslateMode()
                         },
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).appear(entrance, 4),
                     )
