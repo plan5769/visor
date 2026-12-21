@@ -2750,7 +2750,7 @@ class Assistant(
             if (isGeminiTts(c.ttsBaseUrl, c.ttsModel)) effectiveGeminiTtsKey(c).isNotBlank()
             else c.ttsBaseUrl.isNotBlank()
             )
-        if (c.tts == TtsPath.CLOUD || cloudReady) {
+        if (c.tts != TtsPath.PHONE && (c.tts == TtsPath.CLOUD || cloudReady)) {
             try {
                 val audio = withTimeoutOrNull(CLOUD_SPEECH_WAIT_MS) { cloudSpeech(c, text) }
                     ?: throw SpeechError("no answer in ${CLOUD_SPEECH_WAIT_MS / 1000} s")
@@ -2759,8 +2759,7 @@ class Assistant(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
-                say("Speech: cloud TTS failed (${error.message}); phone TTS fallback blocked")
-                throw error
+                say("Speech: cloud TTS failed (${error.message}); falling back to phone TTS")
             }
         }
         say("Speech: using phone TTS (tts=${c.tts}, foreign=${link?.foreign}, speechLang=${c.speechLanguage.ifEmpty { "auto" }}, sessionTurn=${link?.sessionTurn})")
