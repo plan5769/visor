@@ -72,6 +72,16 @@ class GlassesEars(
     private val clockMs: Long get() = (decoder?.clockMs ?: 0L) + headsetMs
     @Volatile
     private var speechFrom = 0L
+    @Volatile
+    private var micChunks = 0
+    @Volatile
+    private var decodedFrames = 0
+    @Volatile
+    private var utterances = 0
+    @Volatile
+    private var noMatchCount = 0
+    @Volatile
+    private var startedNoted = false
 
     /** From now on audio is taken; the recogniser starts on the main thread and reads what was queued meanwhile. */
     fun start() {
@@ -99,10 +109,12 @@ class GlassesEars(
     /** One chunk from the glasses' s0 microphone stream. */
     fun hear(chunk: ByteArray) {
         if (!accepting) return
+        micChunks++
         decoder?.decode(chunk, ::take)
     }
 
     private fun take(samples: ShortArray, ms: Long) {
+        if (samples.isNotEmpty()) decodedFrames++
         if (keepAudio) keep(samples, ms)
         if (recognizing) queue.offer(samples)
     }
@@ -198,6 +210,10 @@ class GlassesEars(
             putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_AUDIO_SOURCE)
             if (onPartial != null) putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         }
+        if (!startedNoted) {
+            startedNoted = true
+            onProblem("ears started: tag=$tag onDevice=$onDevice")
+        }
         r.startListening(intent)
         val out = FileOutputStream(write.fileDescriptor)
         // The writer of the last pipe would race this one for the queue.
@@ -254,6 +270,9 @@ class GlassesEars(
             r.destroy()
         }
         recognizer = null
+        if (utterances == 0) {
+            onProblem("ears summary: tag=$tag chunks=$micChunks decoded=$decodedFrames noMatch=$noMatchCount")
+        }
         decoder?.close()
         decoder = null
         onDone()
@@ -322,7 +341,10 @@ class GlassesEars(
                 return
             }
             // Silence ends a session and the next one listens on; anything else stops listening for good.
-            if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) return ended()
+            if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                noMatchCount++
+                return ended()
+            }
             // The recognition service dropped its connection: once, a fresh recogniser picks up where it was.
             if (error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED && !reconnected) {
                 reconnected = true
@@ -354,6 +376,7 @@ class GlassesEars(
         if (!text.isNullOrEmpty()) {
             // Recognisers that do not score send no array, or 0 for every result.
             bundle.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)?.firstOrNull()?.takeIf { it > 0f }?.let(onConfidence)
+            utterances++
             onUtterance(text, speechFrom.takeIf { it > 0 } ?: clockMs, clockMs)
         }
         speechFrom = 0

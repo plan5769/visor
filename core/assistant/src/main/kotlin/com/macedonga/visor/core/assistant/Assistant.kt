@@ -499,14 +499,15 @@ class Assistant(
         val heard = CompletableDeferred<Unit>().also { l.recognitionDone = it }
         l.listening = micInteraction
         if (micInteraction.isEmpty() || !store.config.value.enabled) return
-        say("Listening to the microphone for $micInteraction")
+        val listenLocale = spoken(l)
+        say("Listening to the microphone for $micInteraction (locale=${listenLocale.toLanguageTag()}, voice=${glassesVoice() ?: "-"})")
         // The question as the phone hears it, every utterance before the answer: the recogniser can split it, and its
         // first piece can be the wake word heard as words of the wearer's language.
         val words = CopyOnWriteArrayList<String>().also { l.words[micInteraction] = it }
         val asked = { words.joinToString(" ").trim() }
         lateinit var turnEars: GlassesEars
         turnEars = GlassesEars(
-            context, spoken(l),
+            context, listenLocale,
             onUtterance = utterance@ { text, startMs, endMs ->
                 val partner = l.partnerSessions[micInteraction]
                 if (partner != null) {
