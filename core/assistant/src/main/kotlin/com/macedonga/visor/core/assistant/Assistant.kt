@@ -204,7 +204,7 @@ class Assistant(
             startLiveModelSession(locale, onFailed)
 
         override fun cameraOn() {
-            camera.on()
+            if (!_translateMode.value) camera.on()
         }
 
         override fun cameraOff() {

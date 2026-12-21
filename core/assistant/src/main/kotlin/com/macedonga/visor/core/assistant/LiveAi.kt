@@ -175,31 +175,56 @@ internal class LiveAi(
         }
     }
 
+    private val pipelineLock = Any()
+    @Volatile private var pipelineEpoch = 0L
+
     private fun startAudioPipeline(locale: Locale, id: String) {
+        val myEpoch = synchronized(pipelineLock) { ++pipelineEpoch }
         stopAudioInputs()
         if (host.useLiveModel) {
-            val decoder = runCatching { MicOpusDecoder { host.note("Live AI: $it") } }.getOrElse {
-                host.note("Live AI: no Opus decoder (${it.message}); falling back to speech recognition")
+            val ok = synchronized(pipelineLock) {
+                if (!active || interaction != id || pipelineEpoch != myEpoch) {
+                    false
+                } else {
+                    startingLive = true
+                    true
+                }
+            }
+            if (!ok) return
+            val decoder = runCatching {
+                MicOpusDecoder { host.note("Live AI: $it") }
+            }.getOrElse {
+                if (pipelineEpoch == myEpoch) startingLive = false
+                host.note("Live AI: no Opus decoder (${it.message}); fallback")
                 startEars(locale)
-                if (active && interaction == id) _phase.value = LiveAiPhase.LISTENING
+                if (active && interaction == id && pipelineEpoch == myEpoch) {
+                    _phase.value = LiveAiPhase.LISTENING
+                }
+                return
+            }
+            if (!active || interaction != id || pipelineEpoch != myEpoch) {
+                if (pipelineEpoch == myEpoch) startingLive = false
+                decoder.close()
                 return
             }
             micDecoder = decoder
-            startingLive = true
             liveStartJob = scope.launch {
                 val opened = try {
                     host.openLiveSession(locale) {
-                        if (active && interaction == id) {
-                            scope.launch { fallbackToEars(locale, "live audio connection dropped") }
+                        val same = active && interaction == id && pipelineEpoch == myEpoch
+                        if (same) {
+                            scope.launch { fallbackToEars(locale, "live audio dropped") }
                         }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    if (active && interaction == id) fallbackToEars(locale, "could not start live model (${e.message})")
+                    if (active && interaction == id && pipelineEpoch == myEpoch) {
+                        fallbackToEars(locale, "live model failed (${e.message})")
+                    }
                     return@launch
                 }
-                if (!active || interaction != id) {
+                if (!active || interaction != id || pipelineEpoch != myEpoch) {
                     opened?.close()
                     return@launch
                 }
@@ -207,17 +232,35 @@ internal class LiveAi(
                     fallbackToEars(locale, "no live model ready")
                     return@launch
                 }
+                var displaced: LiveModelSession? = null
+                var stale = false
                 val buffered = synchronized(earlyPcm) {
-                    liveSession = opened
-                    startingLive = false
-                    earlyPcm.toList().also { earlyPcm.clear() }
+                    if (!active || interaction != id || pipelineEpoch != myEpoch) {
+                        stale = true
+                        emptyList()
+                    } else {
+                        displaced = liveSession
+                        liveSession = opened
+                        startingLive = false
+                        earlyPcm.toList().also { earlyPcm.clear() }
+                    }
                 }
-                if (active && interaction == id) _phase.value = LiveAiPhase.LISTENING
+                displaced?.close()
+                if (stale) {
+                    opened.close()
+                    return@launch
+                }
+                if (active && interaction == id && pipelineEpoch == myEpoch) {
+                    _phase.value = LiveAiPhase.LISTENING
+                }
                 buffered.forEach(opened::hearPcm16k)
             }
         } else {
+            startingLive = false
             startEars(locale)
-            if (active && interaction == id) _phase.value = LiveAiPhase.LISTENING
+            if (active && interaction == id && pipelineEpoch == myEpoch) {
+                _phase.value = LiveAiPhase.LISTENING
+            }
         }
     }
 
@@ -226,9 +269,18 @@ internal class LiveAi(
      * without sending a fresh START_INTERACTION. Bootstrap the audio pipeline here so Gemini still connects.
      */
     private fun ensurePipelineBootstrapped(streamInteraction: String) {
-        if (!active || micDecoder != null || ears != null || startingLive) return
-        val id = interaction.ifEmpty { streamInteraction.ifEmpty { sessionId.ifEmpty { UUID.randomUUID().toString() } } }
-        interaction = id
+        if (!active || manual) return
+        val id = synchronized(pipelineLock) {
+            if (!active || manual || micDecoder != null || ears != null || startingLive) {
+                return
+            }
+            val nextId = interaction.ifEmpty {
+                streamInteraction.ifEmpty { sessionId.ifEmpty { UUID.randomUUID().toString() } }
+            }
+            interaction = nextId
+            startingLive = true
+            nextId
+        }
         host.note("Live AI: bootstrapping audio pipeline for $id without START_INTERACTION")
         startAudioPipeline(pendingLocale, id)
         if (!manual) {

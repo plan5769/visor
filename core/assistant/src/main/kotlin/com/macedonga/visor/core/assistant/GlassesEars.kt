@@ -118,13 +118,14 @@ class GlassesEars(
         val canRecognize = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             SpeechRecognizer.isRecognitionAvailable(context) &&
             context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (!canRecognize && !keepAudio) {
-            when {
-                Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU -> onProblem("hearing the glasses needs Android 13 or newer")
-                !SpeechRecognizer.isRecognitionAvailable(context) -> onProblem("this phone has no speech recognition")
-                else -> onProblem("speech recognition needs the microphone permission; allow it under Meta AI")
+        if (!canRecognize) {
+            val why = when {
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU -> "hearing the glasses needs Android 13 or newer"
+                !SpeechRecognizer.isRecognitionAvailable(context) -> "this phone has no speech recognition"
+                else -> "speech recognition needs the microphone permission; allow it under Meta AI"
             }
-            return
+            onProblem(if (keepAudio) "ears skipped (keepAudio=true): $why" else why)
+            if (!keepAudio) return
         }
         decoder = runCatching { MicOpusDecoder(onProblem) }.getOrElse {
             onProblem("no Opus decoder: ${it.message}")
