@@ -44,6 +44,10 @@ filament = "1.77.1"
 # :app only: the Display's Maps channel (svc11004) is a zstd stream each way.
 zstdJni = "1.5.7-24"
 
+# :core:assistant only: on-device offline TTS runtime (fetched into third_party/m2) and tar.bz2 extraction.
+sherpaOnnx = "2.0.4"
+commonsCompress = "1.28.0"
+
 # The build only: patched versions of libraries the Android Gradle plugin and lint bring onto the build's own
 # classpaths. gradle/pins.settings.gradle.kts holds every configuration to the pin-* libraries below.
 jose4j = "0.9.6"
@@ -98,6 +102,8 @@ visor-kit = { module = "com.macedonga.visor:kit", version.ref = "visorKit" }
 ktor-server-cio = { module = "io.ktor:ktor-server-cio", version.ref = "ktor" }
 ktor-server-websockets = { module = "io.ktor:ktor-server-websockets", version.ref = "ktor" }
 androidx-media = { module = "androidx.media:media", version.ref = "androidxMedia" }
+sherpa-onnx = { module = "com.k2fsa.sherpa.onnx:sherpa-onnx", version.ref = "sherpaOnnx" }
+commons-compress = { module = "org.apache.commons:commons-compress", version.ref = "commonsCompress" }
 
 
 # Referenced by the build-logic convention plugins, which need these on their classpath

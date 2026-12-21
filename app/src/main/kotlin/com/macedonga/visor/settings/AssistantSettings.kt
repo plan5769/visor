@@ -1,5 +1,9 @@
 package com.macedonga.visor.settings
 
+import com.macedonga.visor.core.assistant.LocalTtsCatalog
+import com.macedonga.visor.core.assistant.LocalTtsManager
+import com.macedonga.visor.core.assistant.LocalTtsPackState
+
 import android.Manifest
 import android.net.Uri
 import android.os.Build
@@ -331,29 +335,51 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                         )
                     },
                     {
-                        val preset = koreanVoicePreset(config.ttsVoice)
-                        val voiceValue = when {
-                            preset != null -> preset.label
-                            isCustomVoiceId(config.ttsVoice) -> "커스텀 (${config.ttsVoice})"
-                            config.ttsVoice.isNotBlank() -> config.ttsVoice
-                            else -> stringResource(R.string.ai_tts_voice_default)
-                        }
-                        val ttsLabel = when (config.tts) {
-                            TtsPath.CLOUD -> "클라우드 TTS"
-                            TtsPath.PHONE -> "휴대폰 TTS"
-                            TtsPath.GLASSES -> "안경 음성"
-                        }
-                        val voiceSub = if (config.tts == TtsPath.CLOUD) {
-                            "한국어 추천 10종 · 미리듣기 (Live AI '일반 모델 따라가기'와 공유)"
+                        if (config.tts == TtsPath.LOCAL) {
+                            val localStates by LocalTtsManager.states.collectAsStateWithLifecycle()
+                            LaunchedEffect(context) { LocalTtsManager.refresh(context) }
+                            val pack = LocalTtsCatalog.find(config.localTtsModel)
+                                ?.takeIf { localStates[it.id] is LocalTtsPackState.Installed }
+                                ?: LocalTtsCatalog.packs.firstOrNull { localStates[it.id] is LocalTtsPackState.Installed }
+                            val voiceValue = pack?.let { LocalTtsCatalog.voiceLabel(it, config.localTtsVoice) }
+                                ?: "설치된 모델 없음"
+                            val voiceSub = if (pack != null) {
+                                "오프라인(내장) · ${pack.name} · 미리듣기 가능"
+                            } else {
+                                "오프라인(내장) · 모델을 먼저 다운로드하세요"
+                            }
+                            ValueRow(
+                                stringResource(R.string.ai_tts_voice),
+                                voiceValue,
+                                sub = voiceSub,
+                                onClick = { sheet = if (pack != null) "local_tts_voice" else "local_tts_models" },
+                            )
                         } else {
-                            "현재 출력: $ttsLabel · 클라우드 TTS 및 Live AI 따라가기용 선택"
+                            val preset = koreanVoicePreset(config.ttsVoice)
+                            val voiceValue = when {
+                                preset != null -> preset.label
+                                isCustomVoiceId(config.ttsVoice) -> "커스텀 (${config.ttsVoice})"
+                                config.ttsVoice.isNotBlank() -> config.ttsVoice
+                                else -> stringResource(R.string.ai_tts_voice_default)
+                            }
+                            val ttsLabel = when (config.tts) {
+                                TtsPath.CLOUD -> "클라우드 TTS"
+                                TtsPath.PHONE -> "휴대폰 TTS"
+                                TtsPath.GLASSES -> "안경 음성"
+                                TtsPath.LOCAL -> "오프라인(내장)"
+                            }
+                            val voiceSub = if (config.tts == TtsPath.CLOUD) {
+                                "한국어 추천 10종 · 미리듣기 (Live AI '일반 모델 따라가기'와 공유)"
+                            } else {
+                                "현재 출력: $ttsLabel · 클라우드 TTS 및 Live AI 따라가기용 선택"
+                            }
+                            ValueRow(
+                                stringResource(R.string.ai_tts_voice),
+                                voiceValue,
+                                sub = voiceSub,
+                                onClick = { sheet = "tts_voice" },
+                            )
                         }
-                        ValueRow(
-                            stringResource(R.string.ai_tts_voice),
-                            voiceValue,
-                            sub = voiceSub,
-                            onClick = { sheet = "tts_voice" },
-                        )
                     },
                     {
                         ValueRow(
@@ -521,11 +547,68 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                                 TtsPath.GLASSES to stringResource(R.string.ai_voice_glasses),
                                 TtsPath.PHONE to stringResource(R.string.ai_voice_phone),
                                 TtsPath.CLOUD to stringResource(R.string.ai_tts_cloud),
+                                TtsPath.LOCAL to "오프라인",
                             ).filter { (path, _) -> !phoneSpeaks || path != TtsPath.GLASSES },
                             if (phoneSpeaks && config.tts == TtsPath.GLASSES) TtsPath.PHONE else config.tts,
                             onPick = { path -> model.store.update { it.copy(tts = path) } },
                         )
                     },
+                    if (config.tts == TtsPath.LOCAL) row {
+                        val localStates by LocalTtsManager.states.collectAsStateWithLifecycle()
+                        LaunchedEffect(context) { LocalTtsManager.refresh(context) }
+                        val installedCount = LocalTtsCatalog.packs.count { localStates[it.id] is LocalTtsPackState.Installed }
+                        val activePack = LocalTtsCatalog.find(config.localTtsModel)
+                            ?.takeIf { localStates[it.id] is LocalTtsPackState.Installed }
+                            ?: LocalTtsCatalog.packs.firstOrNull { localStates[it.id] is LocalTtsPackState.Installed }
+                        ValueRow(
+                            "오프라인 TTS 모델 관리",
+                            activePack?.name ?: "다운로드 필요",
+                            sub = "설치됨 ${installedCount}/${LocalTtsCatalog.packs.size}종 · Supertonic 3/2, Mimic3 한국어",
+                            onClick = { sheet = "local_tts_models" },
+                        )
+                    } else null,
+                    if (config.tts == TtsPath.LOCAL) row {
+                        val localStates by LocalTtsManager.states.collectAsStateWithLifecycle()
+                        val activePack = LocalTtsCatalog.find(config.localTtsModel)
+                            ?.takeIf { localStates[it.id] is LocalTtsPackState.Installed }
+                            ?: LocalTtsCatalog.packs.firstOrNull { localStates[it.id] is LocalTtsPackState.Installed }
+                        ValueRow(
+                            stringResource(R.string.ai_tts_voice),
+                            activePack?.let { LocalTtsCatalog.voiceLabel(it, config.localTtsVoice) } ?: "모델 설치 필요",
+                            sub = if (activePack != null) "보이스 선택 및 개별 미리듣기" else "먼저 모델을 다운로드하세요",
+                            onClick = { sheet = if (activePack != null) "local_tts_voice" else "local_tts_models" },
+                        )
+                    } else null,
+                    if (config.tts == TtsPath.LOCAL) row {
+                        var localTrying by remember { mutableStateOf(false) }
+                        var localProblem by remember { mutableStateOf<String?>(null) }
+                        RowFrame(
+                            stringResource(R.string.ai_tts_try),
+                            onClick = if (!localTrying) ({
+                                localProblem = null
+                                localTrying = true
+                                scope.launch {
+                                    try {
+                                        LocalTtsManager.preview(
+                                            context,
+                                            config.localTtsModel,
+                                            config.localTtsVoice,
+                                            KOREAN_PREVIEW_SAMPLE,
+                                        )
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        localProblem = e.message ?: e.javaClass.simpleName
+                                    } finally {
+                                        localTrying = false
+                                    }
+                                }
+                            }) else null,
+                            sub = if (localTrying) stringResource(R.string.ai_tts_trying) else "기기 내장 모델로 한국어 샘플 재생 (무료·오프라인)",
+                            problem = localProblem,
+                            busy = localTrying,
+                        )
+                    } else null,
                     if (config.tts == TtsPath.CLOUD) row {
                         ValueRow(stringResource(R.string.ai_tts_url), config.ttsBaseUrl, onClick = { sheet = "tts_url" })
                     } else null,
@@ -752,6 +835,26 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
         "tts_voice" -> VoiceSheet(
             config = config,
             onPick = { name -> model.store.update { it.copy(ttsVoice = name) } },
+            onDismiss = { sheet = null },
+        )
+        "local_tts_models" -> LocalTtsModelsSheet(
+            context = context,
+            selectedModelId = config.localTtsModel,
+            onSelectModel = { id ->
+                model.store.update { it.copy(tts = TtsPath.LOCAL, localTtsModel = id, localTtsVoice = "0") }
+            },
+            onDeletedActive = { fallbackId ->
+                model.store.update { it.copy(localTtsModel = fallbackId, localTtsVoice = "0") }
+            },
+            onDismiss = { sheet = null },
+        )
+        "local_tts_voice" -> LocalTtsVoiceSheet(
+            context = context,
+            config = config,
+            onPick = { packId, voiceId ->
+                model.store.update { it.copy(localTtsModel = packId, localTtsVoice = voiceId) }
+            },
+            onOpenModels = { sheet = "local_tts_models" },
             onDismiss = { sheet = null },
         )
         "model", "lines" -> {

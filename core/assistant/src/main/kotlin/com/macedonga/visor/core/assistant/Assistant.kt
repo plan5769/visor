@@ -2800,6 +2800,18 @@ class Assistant(
     /** The answer as audio: Cloud/Gemini TTS whenever selected or configured, with no silent fallback to phone TTS. */
     private suspend fun synthesise(text: String, locale: Locale): List<OpusPacket> {
         val c = store.config.value
+        if (c.tts == TtsPath.LOCAL) {
+            try {
+                val audio = LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, text)
+                say("Speech: ${text.length} characters from local ${c.localTtsModel.ifBlank { "auto" }} (sid=${c.localTtsVoice.ifBlank { "0" }})")
+                return voice.encode(audio)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                say("Speech: local TTS failed (${error.message}); falling back to phone TTS")
+                return voice.speak(text, locale)
+            }
+        }
         val cloudReady = c.ttsModel.isNotBlank() && (
             if (isGeminiTts(c.ttsBaseUrl, c.ttsModel)) effectiveGeminiTtsKey(c).isNotBlank()
             else c.ttsBaseUrl.isNotBlank()

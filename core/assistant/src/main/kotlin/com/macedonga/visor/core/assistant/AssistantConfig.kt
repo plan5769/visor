@@ -32,6 +32,9 @@ data class AssistantConfig(
     val ttsApiKey: String = "",
     val ttsModel: String = "",
     val ttsVoice: String = "",
+    // On-device offline TTS pack id and speaker id (used when tts == TtsPath.LOCAL).
+    val localTtsModel: String = "",
+    val localTtsVoice: String = "0",
     // No spoken answer when every tool the model used did what was asked, such as music that now plays.
     val quietAfterActions: Boolean = false,
     // The language the wearer speaks, as a BCP 47 tag, when the glasses have no pack for it; empty, the glasses' own.
@@ -123,7 +126,7 @@ data class AssistantConfig(
 }
 
 /** Who says the answer out loud. */
-enum class TtsPath { GLASSES, PHONE, CLOUD }
+enum class TtsPath { GLASSES, PHONE, CLOUD, LOCAL }
 
 /** Home one-tap routing mode: switching this never drops the glasses svc15 channel. */
 enum class RoutingMode(val label: String, val subtitle: String) {
@@ -354,6 +357,8 @@ class AssistantConfigStore(context: Context) {
             .putString("tts_api_key", next.ttsApiKey)
             .putString("tts_model", next.ttsModel)
             .putString("tts_voice", next.ttsVoice)
+            .putString("local_tts_model", next.localTtsModel)
+            .putString("local_tts_voice", next.localTtsVoice)
             .putString("phrase_base_url", next.phraseBaseUrl)
             .putString("phrase_api_key", next.phraseApiKey)
             .putString("phrase_model", next.phraseModel)
@@ -404,6 +409,8 @@ class AssistantConfigStore(context: Context) {
             ttsApiKey = prefs.getString("tts_api_key", d.ttsApiKey).orEmpty(),
             ttsModel = prefs.getString("tts_model", d.ttsModel).orEmpty(),
             ttsVoice = prefs.getString("tts_voice", d.ttsVoice).orEmpty(),
+            localTtsModel = prefs.getString("local_tts_model", d.localTtsModel).orEmpty(),
+            localTtsVoice = prefs.getString("local_tts_voice", d.localTtsVoice).orEmpty(),
             phraseBaseUrl = prefs.getString("phrase_base_url", d.phraseBaseUrl).orEmpty(),
             phraseApiKey = prefs.getString("phrase_api_key", d.phraseApiKey).orEmpty(),
             phraseModel = prefs.getString("phrase_model", d.phraseModel).orEmpty(),

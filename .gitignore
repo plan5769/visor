@@ -48,3 +48,6 @@ memory/
 
 # Editor build output (the Kotlin and Java extensions compile into bin/)
 bin/
+
+# Fetched sherpa-onnx AAR local Maven repository
+/third_party/m2/
