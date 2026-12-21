@@ -362,9 +362,12 @@ internal class LiveModelSession(
             genConfig.put("thinkingConfig", JSONObject().put("thinkingLevel", "low"))
         }
         val tools = JSONArray()
-        if (webSearch) tools.put(JSONObject().put("googleSearch", JSONObject()))
-        if (toolset.geminiDeclarations.length() > 0) {
-            tools.put(JSONObject().put("functionDeclarations", toolset.geminiDeclarations))
+        val isLiveTranslate = "translate" in modelId.lowercase()
+        if (!isLiveTranslate) {
+            if (webSearch) tools.put(JSONObject().put("googleSearch", JSONObject()))
+            if (toolset.geminiDeclarations.length() > 0) {
+                tools.put(JSONObject().put("functionDeclarations", toolset.geminiDeclarations))
+            }
         }
         val setup = JSONObject()
             .put("model", modelId)
@@ -373,7 +376,9 @@ internal class LiveModelSession(
             .put("inputAudioTranscription", JSONObject())
             .put("outputAudioTranscription", JSONObject())
             .put("contextWindowCompression", JSONObject().put("slidingWindow", JSONObject()))
-            .put("sessionResumption", JSONObject().apply { resumptionHandle?.let { put("handle", it) } })
+        if (!isLiveTranslate) {
+            setup.put("sessionResumption", JSONObject().apply { resumptionHandle?.let { put("handle", it) } })
+        }
         if (tools.length() > 0) setup.put("tools", tools)
         socket.send(JSONObject().put("setup", setup).toString())
     }
