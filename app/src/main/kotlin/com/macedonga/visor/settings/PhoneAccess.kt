@@ -157,7 +157,13 @@ fun PhoneAccessScreen(model: PhoneAccessModel = hiltViewModel()) {
                         val restricted = remember(tick) { !granted && need.restricted(context) }
                         val why = stringResource(need.why)
                         val steps = stringResource(R.string.access_restricted)
-                        RowFrame(stringResource(need.title), onClick = null, sub = if (granted) null else if (restricted) "$why\n$steps" else why) {
+                        val openSettingsAction: (() -> Unit)? = when {
+                            need == Need.LISTENER -> ({ openListenerPage(context) })
+                            need == Need.LOCATION_ALWAYS && !granted -> ({ openAppPage(context) })
+                            restricted -> ({ openAppPage(context) })
+                            else -> null
+                        }
+                        RowFrame(stringResource(need.title), onClick = openSettingsAction, sub = if (granted) null else if (restricted) "$why\n$steps" else why) {
                             if (granted) {
                                 Icon(VisorIcons.Check, stringResource(R.string.access_allowed), Modifier.padding(start = 12.dp).size(20.dp), tint = Visor.colors.textSecondary)
                             } else {
