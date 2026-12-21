@@ -47,6 +47,7 @@ class GlassesEars(
     private var tag = speechTag(locale)
     private var recognizer: SpeechRecognizer? = null
     private var pipe: Array<ParcelFileDescriptor>? = null
+    private var readEnd: ParcelFileDescriptor? = null
     private var writer: Thread? = null
     private val queue = LinkedBlockingQueue<ShortArray>(800)
     private var decoder: MicOpusDecoder? = null
@@ -88,6 +89,28 @@ class GlassesEars(
     private var readyCount = 0
     @Volatile
     private var lastErrorCode = -1
+    @Volatile
+    private var peakAbs = 0
+    @Volatile
+    private var queueDrops = 0
+    @Volatile
+    private var writtenChunks = 0
+    @Volatile
+    private var writtenBytes = 0L
+    @Volatile
+    private var writerDone = 0
+    @Volatile
+    private var eofSent = false
+    @Volatile
+    private var beginCount = 0
+    @Volatile
+    private var endCount = 0
+    @Volatile
+    private var rmsCount = 0
+    @Volatile
+    private var partialCount = 0
+    @Volatile
+    private var segEndCount = 0
 
     /** From now on audio is taken; the recogniser starts on the main thread and reads what was queued meanwhile. */
     fun start() {
@@ -120,9 +143,17 @@ class GlassesEars(
     }
 
     private fun take(samples: ShortArray, ms: Long) {
-        if (samples.isNotEmpty()) decodedFrames++
+        if (samples.isNotEmpty()) {
+            decodedFrames++
+            var p = peakAbs
+            for (s in samples) {
+                val a = kotlin.math.abs(s.toInt())
+                if (a > p) p = a
+            }
+            if (p > peakAbs) peakAbs = p
+        }
         if (keepAudio) keep(samples, ms)
-        if (recognizing) queue.offer(samples)
+        if (recognizing && !queue.offer(samples)) queueDrops++
     }
 
     /** 16 kHz 16-bit mono PCM, from the glasses' microphone as a headset rather than from s0. */
@@ -138,7 +169,11 @@ class GlassesEars(
         accepting = false
         decoder?.drain(::take)
         decoder?.reportOdd()
-        if (recognizing) queue.offer(END) else main.post { close() }
+        if (recognizing) {
+            if (!queue.offer(END)) onProblem("ears finish END dropped (queue full, drops=$queueDrops)")
+        } else {
+            main.post { close() }
+        }
     }
 
     /** Everything stops now, results or not. */
@@ -197,7 +232,7 @@ class GlassesEars(
         if (closed) return
         // The glasses' language, or a held model of the same language while its own downloads (SpeechModels, at launch).
         tag = SpeechModels.pick(locale)
-        val (read, write) = ParcelFileDescriptor.createPipe().also { pipe = it }
+        val (read, write) = ParcelFileDescriptor.createPipe().also { pipe = it; readEnd = it[0] }
         // On the phone if it holds the language, else the phone's usual recogniser.
         val onDevice = tag !in notOnDevice && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
         val r = recognizer ?: (
@@ -218,7 +253,7 @@ class GlassesEars(
         }
         if (!startedNoted) {
             startedNoted = true
-            onProblem("ears started: tag=$tag onDevice=$onDevice")
+            onProblem("ears started: tag=$tag onDevice=$onDevice keepAudio=$keepAudio partial=${onPartial != null}")
         }
         r.startListening(intent)
         val out = FileOutputStream(write.fileDescriptor)
@@ -228,19 +263,25 @@ class GlassesEars(
             try {
                 while (true) {
                     val chunk = queue.take()
-                    if (chunk === END) break
+                    if (chunk === END) {
+                        eofSent = true
+                        break
+                    }
                     val bytes = ByteArray(chunk.size * 2)
                     for (i in chunk.indices) {
                         bytes[i * 2] = chunk[i].toByte()
                         bytes[i * 2 + 1] = (chunk[i].toInt() shr 8).toByte()
                     }
                     out.write(bytes)
+                    writtenChunks++
+                    writtenBytes += bytes.size.toLong()
                 }
             } catch (e: IOException) {
                 writerErrors++
                 if (writerErrors <= 2) onProblem("ears pipe write IOException: ${e.message}")
             } catch (_: InterruptedException) {
             } finally {
+                writerDone++
                 // The end of the pipe is the end of the session to the recogniser.
                 runCatching { write.close() }
             }
@@ -256,6 +297,7 @@ class GlassesEars(
         writer?.interrupt()
         pipe?.forEach { runCatching { it.close() } }
         pipe = null
+        readEnd = null
         recognizer?.let { r ->
             runCatching { r.stopListening() }
             r.destroy()
@@ -273,13 +315,14 @@ class GlassesEars(
         writer?.interrupt()
         pipe?.forEach { runCatching { it.close() } }
         pipe = null
+        readEnd = null
         recognizer?.let { r ->
             runCatching { r.stopListening() }
             r.destroy()
         }
         recognizer = null
         if (utterances == 0) {
-            onProblem("ears summary: tag=$tag chunks=$micChunks decoded=$decodedFrames noMatch=$noMatchCount ready=$readyCount lastErr=$lastErrorCode writeErr=$writerErrors")
+            onProblem("ears summary: tag=$tag onDev=$usingOnDevice chunks=$micChunks decoded=$decodedFrames peak=$peakAbs qDrop=$queueDrops wrChunks=$writtenChunks wrBytes=$writtenBytes wrDone=$writerDone eof=$eofSent noMatch=$noMatchCount ready=$readyCount begin=$beginCount end=$endCount rms=$rmsCount partial=$partialCount segEnd=$segEndCount lastErr=$lastErrorCode writeErr=$writerErrors")
         }
         decoder?.close()
         decoder = null
@@ -312,6 +355,7 @@ class GlassesEars(
         }
         if (!closed) {
             pipe?.forEach { runCatching { it.close() } }
+            readEnd = null
             listen()
         }
     }
@@ -319,16 +363,28 @@ class GlassesEars(
     private inner class Listener : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
             readyCount++
+            readEnd?.let {
+                runCatching { it.close() }
+                readEnd = null
+            }
         }
         override fun onBeginningOfSpeech() {
+            beginCount++
             speechFrom = clockMs
         }
-        override fun onRmsChanged(rmsdB: Float) = Unit
+        override fun onRmsChanged(rmsdB: Float) {
+            rmsCount++
+        }
         override fun onBufferReceived(buffer: ByteArray?) = Unit
-        override fun onEndOfSpeech() = Unit
+        override fun onEndOfSpeech() {
+            endCount++
+        }
         override fun onPartialResults(partialResults: Bundle?) {
             val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
-            if (!text.isNullOrEmpty()) onPartial?.invoke(text)
+            if (!text.isNullOrEmpty()) {
+                partialCount++
+                onPartial?.invoke(text)
+            }
         }
         override fun onEvent(eventType: Int, params: Bundle?) = Unit
 
@@ -384,6 +440,7 @@ class GlassesEars(
         override fun onSegmentResults(segmentResults: Bundle) = heard(segmentResults)
 
         override fun onEndOfSegmentedSession() {
+            segEndCount++
             ended()
         }
     }
