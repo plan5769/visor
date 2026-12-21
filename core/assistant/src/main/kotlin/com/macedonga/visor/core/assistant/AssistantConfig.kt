@@ -106,7 +106,13 @@ data class AssistantConfig(
 
     val effectiveLiveModel: String get() = liveModel.ifBlank { liveProvider?.liveDefaultModel.orEmpty() }
 
-    val effectiveLiveVoice: String get() = liveVoice.ifBlank { liveProvider?.liveDefaultVoice.orEmpty() }
+    val effectiveLiveVoice: String get() = when (val p = liveProvider) {
+        Provider.GEMINI -> normalizeGeminiVoiceId(liveVoice).ifBlank {
+            normalizeGeminiVoiceId(ttsVoice).ifBlank { DEFAULT_GEMINI_TTS_VOICE }
+        }
+        null -> ""
+        else -> liveVoice.trim().ifBlank { p.liveDefaultVoice }
+    }
 
     /** A live audio-to-audio model is chosen and ready to open a session. */
     val hasLiveModel: Boolean get() = when (liveProvider) {
@@ -432,3 +438,16 @@ class AssistantConfigStore(context: Context) {
         fun modelKey(c: AssistantConfig) = "${c.provider.name} ${c.answerModel}"
     }
 }
+
+/** Normalizes a Gemini TTS / Live voice ID to canonical casing, or empty if unrecognized. */
+fun normalizeGeminiVoiceId(id: String): String {
+    val clean = id.trim()
+    if (clean.isEmpty()) return ""
+    return KOREAN_TTS_PRESETS.firstOrNull { it.id.equals(clean, ignoreCase = true) }?.id
+        ?: GEMINI_TTS_VOICES.firstOrNull { it.equals(clean, ignoreCase = true) }
+        ?: ""
+}
+
+/** All selectable Gemini voices, with Korean-friendly presets first. */
+fun geminiLiveVoiceIds(): List<String> =
+    (KOREAN_TTS_PRESETS.map { it.id } + GEMINI_TTS_VOICES).distinct()
