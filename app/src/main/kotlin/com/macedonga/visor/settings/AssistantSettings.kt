@@ -331,6 +331,31 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                         )
                     },
                     {
+                        val preset = koreanVoicePreset(config.ttsVoice)
+                        val voiceValue = when {
+                            preset != null -> preset.label
+                            isCustomVoiceId(config.ttsVoice) -> "커스텀 (${config.ttsVoice})"
+                            config.ttsVoice.isNotBlank() -> config.ttsVoice
+                            else -> stringResource(R.string.ai_tts_voice_default)
+                        }
+                        val ttsLabel = when (config.tts) {
+                            TtsPath.CLOUD -> "클라우드 TTS"
+                            TtsPath.PHONE -> "휴대폰 TTS"
+                            TtsPath.GLASSES -> "안경 음성"
+                        }
+                        val voiceSub = if (config.tts == TtsPath.CLOUD) {
+                            "한국어 추천 10종 · 미리듣기 (Live AI '일반 모델 따라가기'와 공유)"
+                        } else {
+                            "현재 출력: $ttsLabel · 클라우드 TTS 및 Live AI 따라가기용 선택"
+                        }
+                        ValueRow(
+                            stringResource(R.string.ai_tts_voice),
+                            voiceValue,
+                            sub = voiceSub,
+                            onClick = { sheet = "tts_voice" },
+                        )
+                    },
+                    {
                         ValueRow(
                             stringResource(R.string.ai_lines_model),
                             if (config.linesModel.isBlank()) stringResource(R.string.ai_same_model) else modelWords(config.linesModel),
