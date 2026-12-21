@@ -43,6 +43,12 @@ internal interface LiveAiHost {
     fun cameraOn()
     fun cameraOff()
     fun note(text: String)
+
+    /** Handles voice mode-switch / exit commands during an active session; true if consumed. */
+    fun onUserSpeech(text: String): Boolean = false
+
+    /** Called after Live AI ends and should return to normal conversation mode. */
+    fun onReturnedToConversation(why: String) {}
 }
 
 /** The camera stream Live AI sees through, on 51350 as the glasses' MMAI_LIVE app. */
@@ -108,6 +114,11 @@ internal class LiveAi(
     fun onModeLiveAi(session: String, fields: Map<Int, Any?>, locale: Locale = pendingLocale) {
         host.note("Live AI: session mode LIVE_AI for $session (${deep(fields)})")
         pendingLocale = locale
+        // Protect manual Live AI / Translate session from glasses mode events.
+        if (active && manual) {
+            host.note("Live AI: ignoring glasses mode LIVE_AI while manual session is active")
+            return
+        }
         // Ignore duplicate ev289 only when this exact session already has an active or connecting audio pipeline.
         if (active && !manual && session == sessionId && (liveSession != null || startingLive || ears != null)) return
         keepalive?.cancel()
@@ -128,6 +139,10 @@ internal class LiveAi(
     suspend fun onStartInteraction(fields: Map<Int, Any?>, locale: Locale) {
         val rawId = fields[1].asText()
         val id = rawId.ifEmpty { sessionId.ifEmpty { UUID.randomUUID().toString() } }
+        if (active && manual) {
+            host.note("Live AI: ignoring glasses StartInteraction ($id) while manual session is active")
+            return
+        }
         host.note("Live AI: start interaction $id, use case ${fields[5]}, method ${fields[3]} (${deep(fields)})")
         manual = false
         pendingLocale = locale
@@ -152,7 +167,7 @@ internal class LiveAi(
      * Opens the camera stream and connects directly to the live audio model without waiting for glasses mode 2.
      */
     fun startManual(locale: Locale, reason: String) {
-        if (active) end("restarting Live AI ($reason)")
+        if (active) end("restarting Live AI ($reason)", returnToConversation = false)
         manual = true
         pendingLocale = locale
         val id = "manual-${UUID.randomUUID()}"
@@ -376,19 +391,9 @@ internal class LiveAi(
         }
 
     private fun fallbackToEars(locale: Locale, why: String) {
-        if (!active || ears != null) return
-        host.note("Live AI: $why; using speech recognition instead")
-        liveSession?.close()
-        liveSession = null
-        micDecoder?.close()
-        micDecoder = null
-        val buffered = synchronized(earlyPcm) {
-            startingLive = false
-            earlyPcm.toList().also { earlyPcm.clear() }
-        }
-        val started = startEars(locale)
-        buffered.forEach(started::hearPcm)
-        if (active) _phase.value = LiveAiPhase.LISTENING
+        if (!active) return
+        host.note("Live AI: $why; returning to conversation mode")
+        end("$why; returning to conversation mode", returnToConversation = true)
     }
 
     private fun stopAudioInputs() {
@@ -456,6 +461,7 @@ internal class LiveAi(
     /** An utterance the ears finished: a sub-interaction opens with its speech, then the answer follows. */
     private fun heard(text: String, startMs: Long, endMs: Long) {
         if (!active) return
+        if (host.onUserSpeech(text)) return
         if (LIVE_AI_STOP_PHRASE.matches(text.trim())) {
             end("stopped by voice: $text")
             return
@@ -497,7 +503,7 @@ internal class LiveAi(
     }
 
     /** The glasses ended it, or the link went: stop listening and close the camera. */
-    fun end(why: String) {
+    fun end(why: String, returnToConversation: Boolean = true) {
         if (!active) return
         host.note("Live AI: ended ($why)")
         _phase.value = LiveAiPhase.OFF
@@ -512,6 +518,7 @@ internal class LiveAi(
         manual = false
         startedAtMs = 0L
         host.cameraOff()
+        if (returnToConversation) host.onReturnedToConversation(why)
     }
 
     private companion object {

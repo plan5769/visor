@@ -608,10 +608,12 @@ fun AiQuickSwitchCard(
         phase == AssistantPhase.REGISTERING -> "연결 중"
         else -> "연결 대기"
     }
-    val activeDetail = when (config.routingMode) {
-        RoutingMode.GEMINI_DIRECT -> "${config.answerModel} · $phaseText"
-        RoutingMode.OCI_EXTERNAL -> "${config.externalAiSlot.label} · $phaseText"
-        RoutingMode.MULTI_AI_SYNTHESIS -> "취합 (${config.answerModel}) · $phaseText"
+    val activeDetail = when {
+        translateActive -> "실시간 통역 (한↔영) · 실행 중"
+        liveActive -> "Live AI · 실행 중"
+        config.routingMode == RoutingMode.GEMINI_DIRECT -> "${config.answerModel} · $phaseText"
+        config.routingMode == RoutingMode.OCI_EXTERNAL -> "${config.externalAiSlot.label} · $phaseText"
+        else -> "${config.answerModel} · $phaseText"
     }
     Column(
         modifier
@@ -642,7 +644,7 @@ fun AiQuickSwitchCard(
         // Row 1: Primary routing mode selector (2 modes)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (mode in listOf(RoutingMode.GEMINI_DIRECT, RoutingMode.OCI_EXTERNAL)) {
-                val chosen = config.routingMode == mode
+                val chosen = !liveActive && !translateActive && config.routingMode == mode
                 Box(
                     Modifier
                         .weight(1f)
@@ -664,7 +666,7 @@ fun AiQuickSwitchCard(
         }
 
         // Row 2: External AI provider slots (visible only in OCI 외부 AI mode)
-        AnimatedVisibility(visible = config.routingMode == RoutingMode.OCI_EXTERNAL) {
+        AnimatedVisibility(visible = !liveActive && !translateActive && config.routingMode == RoutingMode.OCI_EXTERNAL) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     Modifier

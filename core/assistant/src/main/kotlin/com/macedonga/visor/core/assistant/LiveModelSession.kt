@@ -87,7 +87,9 @@ internal class LiveModelSession(
     private val wsUrlOverride: String? = null,
     httpClient: OkHttpClient = defaultWsClient,
     private val systemPromptOverride: String? = null,
+    private val onUserTranscript: (String) -> Boolean = { false },
 ) {
+    @Volatile private var lastCommandTurn: Any? = null
     private val provider = checkNotNull(config.liveProvider) { "no live provider set" }
     private val model = config.effectiveLiveModel
     private val voice = config.effectiveLiveVoice
@@ -792,27 +794,34 @@ internal class LiveModelSession(
         }
     }
 
-    private fun appendUserTranscript(text: String, replace: Boolean, itemId: String = "") = synchronized(stateLock) {
-        val cur = currentTurn
-        val turn = when {
-            cur == null -> TurnState(photo = if (vision) latestFrame else null).also { currentTurn = it }
-            // An async completed transcript arriving right after a fast answer fills that turn's question.
-            replace && cur.question.isEmpty() -> cur
-            cur.done -> TurnState(photo = if (vision) latestFrame else null).also { currentTurn = it }
-            else -> cur
+    private fun appendUserTranscript(text: String, replace: Boolean, itemId: String = "") {
+        val snapshot: Pair<Any, String> = synchronized(stateLock) {
+            val cur = currentTurn
+            val turn = when {
+                cur == null -> TurnState(photo = if (vision) latestFrame else null).also { currentTurn = it }
+                // An async completed transcript arriving right after a fast answer fills that turn's question.
+                replace && cur.question.isEmpty() -> cur
+                cur.done -> TurnState(photo = if (vision) latestFrame else null).also { currentTurn = it }
+                else -> cur
+            }
+            if (itemId.isNotEmpty() && itemId != turn.lastItemId) {
+                if (turn.question.isNotEmpty() && !turn.question.endsWith(' ')) turn.question.append(' ')
+                turn.lastItemId = itemId
+                turn.itemStart = turn.question.length
+            }
+            if (replace) {
+                turn.question.setLength(turn.itemStart)
+                turn.question.append(text)
+            } else {
+                turn.question.append(text)
+            }
+            syncTurnLocked(turn)
+            turn to turn.question.toString()
         }
-        if (itemId.isNotEmpty() && itemId != turn.lastItemId) {
-            if (turn.question.isNotEmpty() && !turn.question.endsWith(' ')) turn.question.append(' ')
-            turn.lastItemId = itemId
-            turn.itemStart = turn.question.length
+        if (lastCommandTurn !== snapshot.first && onUserTranscript(snapshot.second)) {
+            lastCommandTurn = snapshot.first
+            interruptTurn()
         }
-        if (replace) {
-            turn.question.setLength(turn.itemStart)
-            turn.question.append(text)
-        } else {
-            turn.question.append(text)
-        }
-        syncTurnLocked(turn)
     }
 
     private fun appendAssistantTranscript(text: String, replace: Boolean) = synchronized(stateLock) {
