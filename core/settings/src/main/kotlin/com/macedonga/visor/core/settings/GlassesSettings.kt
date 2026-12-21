@@ -114,6 +114,7 @@ class GlassesSettings(private val connection: GlassesConnection, drive: RlDriveR
 
     @Volatile
     private var sync: Sync? = null
+    private var debounceReadJob: kotlinx.coroutines.Job? = null
     private val writtenAt = ConcurrentHashMap<String, Long>()
 
     // Keys already sent again over RLDrive after svc31 left them as they were.
@@ -172,7 +173,7 @@ class GlassesSettings(private val connection: GlassesConnection, drive: RlDriveR
             }
         }
         scope.launch {
-            connection.serviceData.collect { if (it.serviceId == SVC_SETTINGS && it.messageType == MT_ACK) read() }
+            connection.serviceData.collect { if (it.serviceId == SVC_SETTINGS && it.messageType == MT_ACK) scheduleDebouncedRead() }
         }
         // Glasses without RLDrive (audio-only ones, #80) refuse it: the read ends then, not at its timeout.
         scope.launch {
@@ -193,6 +194,14 @@ class GlassesSettings(private val connection: GlassesConnection, drive: RlDriveR
 
     fun read(full: Boolean = false) {
         scope.launch { reads.withLock { readNow(full) } }
+    }
+
+    private fun scheduleDebouncedRead(delayMs: Long = 1_200L) {
+        debounceReadJob?.cancel()
+        debounceReadJob = scope.launch {
+            delay(delayMs)
+            reads.withLock { readNow(full = false) }
+        }
     }
 
     /** Write [value] as text: "true"/"false", a number, or a string. False when it cannot be sent. */

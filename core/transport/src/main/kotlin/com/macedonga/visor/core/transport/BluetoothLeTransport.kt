@@ -77,7 +77,7 @@ class BluetoothLeTransport(
         try {
             open(device, first, before)
         } catch (refused: TransportConnectException) {
-            if (known != null || refused.failure == ConnectFailure.PERMISSION_REFUSED) throw refused
+            if (refused.failure == ConnectFailure.PERMISSION_REFUSED) throw refused
             val read = withTimeoutOrNull(GATT_MS) { readPsm(device) }
             if (read == null || read == first) throw refused
             keeper?.note("opening L2CAP psm $read, as the glasses name it")

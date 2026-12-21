@@ -530,7 +530,7 @@ class GlassesSession(
         const val WATCH_MILLIS = 4_000L
         const val SILENT_MILLIS = 10_000L
 
-        private val BACKOFF_MILLIS = longArrayOf(1_000, 2_000, 4_000, 8_000)
+        private val BACKOFF_MILLIS = longArrayOf(1_500, 3_000, 6_000, 15_000, 30_000)
 
         /** 0x1000 is the success status svc36 answers with; DataX's own is [OK]. */
         private const val SUCCESS = 0x1000

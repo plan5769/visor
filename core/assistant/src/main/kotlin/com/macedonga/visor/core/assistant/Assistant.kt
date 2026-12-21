@@ -352,6 +352,8 @@ class Assistant(
         l.claimed.add(interaction)
         l.closed.add(interaction)
         l.partnerSession(interaction)?.let(l::end)
+        ears?.stop()
+        ears = null
         cancelActiveTurn(l, "local stop: $rawWords")
         if (diary.turn(interaction) == null) {
             record(TurnRecord(interaction, System.currentTimeMillis(), rawWords, answer = "", problem = STOPPED_LOCALLY))
@@ -375,6 +377,8 @@ class Assistant(
         l.claimed.add(interaction)
         l.closed.add(interaction)
         l.partnerSession(interaction)?.let(l::end)
+        ears?.stop()
+        ears = null
         cancelActiveTurn(l, "Live AI voice trigger: $rawWords", resetPhase = false)
         if (diary.turn(interaction) == null) {
             record(TurnRecord(interaction, System.currentTimeMillis(), rawWords, answer = "Live AI 시작"))
@@ -384,6 +388,7 @@ class Assistant(
             l.m0?.let { m0 ->
                 runCatching { sendNetEvent(l, m0, voiceComplete(interaction, "", listen = false, card = null)) }
             }
+            kotlinx.coroutines.delay(150)
             liveAi.startManual(spoken(l), "voice: $rawWords")
         }
     }
@@ -391,6 +396,8 @@ class Assistant(
     /** Manually start Live AI from the app UI (e.g. Home Live AI button) without waiting for glasses mode 2. */
     fun startManualLiveAi(reason: String = "manual") {
         val l = link
+        ears?.stop()
+        ears = null
         cancelActiveTurn(l, "manual Live AI ($reason)", resetPhase = false)
         l?.partnerSessions?.values?.forEach(l::end)
         l?.currentPartner = null
@@ -1228,10 +1235,13 @@ class Assistant(
                 val completedId = fields[1].asText()
                 completedId.takeIf { it.isNotEmpty() }?.let {
                     val interaction = l.partnerInteraction(it)
-                    l.closed.add(interaction)
+                    val activePlayback = l.isTtsStreaming && activeTurnId == interaction
+                    if (!activePlayback) {
+                        l.closed.add(interaction)
+                    }
                     // A completed turn is closed, which with its answer lets the session take the next; a failed one ends it.
                     l.partnerSession(it)?.let { session ->
-                        if (it == session.id || (interaction == session.interaction && fields[2] != REMOTE_SUCCESS)) l.end(session)
+                        if (!activePlayback && (it == session.id || (interaction == session.interaction && fields[2] != REMOTE_SUCCESS))) l.end(session)
                     }
                 }
                 say("Remote interaction complete ${deep(fields)}")
@@ -2568,7 +2578,7 @@ class Assistant(
     private suspend fun synthesise(text: String, locale: Locale): List<OpusPacket> {
         val c = store.config.value
         val cloudReady = c.ttsModel.isNotBlank() && (
-            if (isGeminiTts(c.ttsBaseUrl, c.ttsModel)) c.ttsApiKey.isNotBlank()
+            if (isGeminiTts(c.ttsBaseUrl, c.ttsModel)) effectiveGeminiTtsKey(c).isNotBlank()
             else c.ttsBaseUrl.isNotBlank()
             )
         if (c.tts == TtsPath.CLOUD || cloudReady) {

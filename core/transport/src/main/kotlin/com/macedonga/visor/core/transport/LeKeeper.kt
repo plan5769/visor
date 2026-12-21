@@ -87,7 +87,14 @@ class LeKeeper(private val context: Context) {
             val up = newState == BluetoothProfile.STATE_CONNECTED
             _connected.value = up
             note("connection ${if (up) "up" else "down"} (status $status)")
-            if (!up) return
+            if (!up) {
+                psm = null
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    runCatching { g.close() }
+                    if (gatt === g) gatt = null
+                }
+                return
+            }
             // The faster radio: twice the throughput of 1M where both ends have it.
             g.setPreferredPhy(BluetoothDevice.PHY_LE_2M_MASK, BluetoothDevice.PHY_LE_2M_MASK, BluetoothDevice.PHY_OPTION_NO_PREFERRED)
             prioritise(g)

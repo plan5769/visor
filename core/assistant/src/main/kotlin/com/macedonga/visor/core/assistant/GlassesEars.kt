@@ -648,7 +648,8 @@ internal fun recognizeIntent(tag: String): Intent = Intent(RecognizerIntent.ACTI
 
 /** One Opus packet through [opusDecoder], out as 16 kHz mono. A packet with no free input buffer is dropped: [onDropped]. */
 internal fun MediaCodec.decode16k(packet: ByteArray, ptsUs: Long, info: MediaCodec.BufferInfo, onDropped: () -> Unit = {}): List<ShortArray> {
-    val i = dequeueInputBuffer(5_000)
+    var i = dequeueInputBuffer(5_000)
+    if (i < 0) i = dequeueInputBuffer(15_000)
     if (i >= 0) {
         getInputBuffer(i)!!.apply { clear(); put(packet) }
         queueInputBuffer(i, 0, packet.size, ptsUs, 0)

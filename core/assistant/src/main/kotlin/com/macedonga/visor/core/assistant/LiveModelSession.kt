@@ -273,6 +273,10 @@ internal class LiveModelSession(
                 readyDeferred.completeExceptionally(IllegalStateException("connection closed ($detail)"))
                 return
             }
+            val lower = detail.lowercase()
+            if ("inactivity" in lower || "not found" in lower || "expired" in lower) {
+                resumptionHandle = null
+            }
             if (protocol == LiveProtocol.GEMINI && resumptionHandle != null) {
                 playout.note("Live AI: reconnecting Gemini session ($detail)")
                 connect(resuming = true)
