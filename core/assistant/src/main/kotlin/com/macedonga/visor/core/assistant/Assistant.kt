@@ -2212,8 +2212,8 @@ class Assistant(
                 return null
             }
             val translateModel = c.effectiveLiveModel.takeIf {
-                c.liveProvider == Provider.GEMINI && "live" in it.lowercase() && "translate" in it.lowercase()
-            } ?: "gemini-4-live-translate"
+                c.liveProvider == Provider.GEMINI && it.isNotBlank()
+            } ?: "gemini-2.5-flash-native-audio-latest"
             val translateConfig = c.copy(
                 liveProvider = Provider.GEMINI,
                 liveApiKey = geminiKey,
