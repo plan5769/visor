@@ -388,7 +388,7 @@ class GlassesEars(
         speechFrom = 0
     }
 
-    private companion object {
+    companion object {
         @Volatile
         var defaultMaxNoMatchRestarts = 2
         const val RATE = 16_000
@@ -401,7 +401,7 @@ class GlassesEars(
         const val SILENCE_FLOOR = 150
         val END = ShortArray(0)
         /** Languages the on-device recogniser turned out not to hold, for the life of the process. */
-        val notOnDevice: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+        private val notOnDevice: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     }
 }
 
