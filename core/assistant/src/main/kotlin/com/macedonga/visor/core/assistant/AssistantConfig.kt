@@ -420,6 +420,7 @@ class AssistantConfigStore(context: Context) {
             liveVoice = prefs.getString("live_voice", d.liveVoice).orEmpty(),
             routingMode = prefs.getString("routing_mode", null)
                 ?.let { runCatching { RoutingMode.valueOf(it) }.getOrNull() }
+                ?.takeUnless { it == RoutingMode.MULTI_AI_SYNTHESIS }
                 ?: d.routingMode,
             externalAiSlot = prefs.getString("external_ai_slot", null)
                 ?.let { runCatching { ExternalAiSlot.valueOf(it) }.getOrNull() }

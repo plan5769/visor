@@ -52,7 +52,7 @@ enum class Provider(
     GEMINI(
         "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "https://aistudio.google.com/apikey", WebSearch.GEMINI,
         billing = "https://aistudio.google.com/apikey", limits = "https://aistudio.google.com/rate-limit",
-        liveDefaultModel = "gemini-3.8-live",
+        liveDefaultModel = "gemini-2.5-flash-native-audio-latest",
         knownLiveModels = listOf("gemini-3.8-live", "gemini-3.8-live-extended-thinking"),
     ),
     GROK(

@@ -639,9 +639,9 @@ fun AiQuickSwitchCard(
             )
         }
 
-        // Row 1: Primary routing mode selector (3 modes)
+        // Row 1: Primary routing mode selector (2 modes)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (mode in RoutingMode.entries) {
+            for (mode in listOf(RoutingMode.GEMINI_DIRECT, RoutingMode.OCI_EXTERNAL)) {
                 val chosen = config.routingMode == mode
                 Box(
                     Modifier

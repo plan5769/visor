@@ -189,7 +189,7 @@ class Brain(
         }
         val useOci = byPhrase || baseCfg.routingMode == RoutingMode.OCI_EXTERNAL
         val c = (if (useOci) baseCfg.ociConfig else null) ?: ready()
-        val isSynthesis = !byPhrase && baseCfg.routingMode == RoutingMode.MULTI_AI_SYNTHESIS
+        val isSynthesis = false
         // The tools never stand in the way of an answer: without them the model still answers.
         val box = try {
             hub.toolbox()
