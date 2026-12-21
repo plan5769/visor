@@ -75,7 +75,9 @@ import com.macedonga.visor.core.assistant.RoutingMode
 import com.macedonga.visor.core.assistant.describeActiveModel
 import com.macedonga.visor.core.assistant.effectiveGeminiTtsKey
 import com.macedonga.visor.core.assistant.isCustomVoiceId
+import com.macedonga.visor.core.assistant.geminiLiveVoiceIds
 import com.macedonga.visor.core.assistant.koreanVoicePreset
+import com.macedonga.visor.core.assistant.normalizeGeminiVoiceId
 import com.macedonga.visor.core.assistant.previewVoice
 import com.macedonga.visor.core.assistant.searchAvailableModels
 import com.macedonga.visor.core.assistant.speechVoices
@@ -408,12 +410,38 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                         )
                     } else null,
                     if (liveProvider != null) row {
-                        ValueRow(
-                            stringResource(R.string.ai_tts_voice),
-                            config.liveVoice.ifEmpty {
+                        val liveVoiceValue = if (liveProvider == Provider.GEMINI) {
+                            val normalized = normalizeGeminiVoiceId(config.liveVoice)
+                            if (normalized.isEmpty()) {
+                                val followId = normalizeGeminiVoiceId(config.ttsVoice).ifBlank { "Kore" }
+                                "일반 모델 따라가기 ($followId)"
+                            } else {
+                                koreanVoicePreset(normalized)?.label ?: normalized
+                            }
+                        } else {
+                            config.liveVoice.trim().ifEmpty {
                                 liveProvider.liveDefaultVoice.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_default_model, it) }
                                     ?: stringResource(R.string.ai_tts_voice_default)
-                            },
+                            }
+                        }
+                        val liveVoiceSub = if (liveProvider == Provider.GEMINI) {
+                            val normalized = normalizeGeminiVoiceId(config.liveVoice)
+                            val rawTrim = config.liveVoice.trim()
+                            when {
+                                rawTrim.isNotEmpty() && normalized.isEmpty() ->
+                                    "기존 값($rawTrim) 대신 일반 모델 음성 자동 적용 · 선택형 · 미리듣기"
+                                rawTrim.isNotEmpty() && rawTrim != normalized ->
+                                    "자동 보정: $rawTrim → $normalized · 선택형 · 미리듣기"
+                                else ->
+                                    "일반 모델 따라가기 · 한국어 추천 10종 · 전체 Gemini 선택 및 미리듣기"
+                            }
+                        } else {
+                            "선택형 보이스 목록"
+                        }
+                        ValueRow(
+                            stringResource(R.string.ai_tts_voice),
+                            liveVoiceValue,
+                            sub = liveVoiceSub,
                             onClick = { sheet = "live_voice" },
                         )
                     } else null,
@@ -515,7 +543,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                         ValueRow(
                             stringResource(R.string.ai_tts_voice),
                             voiceValue,
-                            sub = preset?.tone ?: "한국어 프리셋 10종 · 항목별 미리듣기 · voice_ 커스텀 지원",
+                            sub = preset?.tone ?: "한국어 프리셋 10종 · 항목별 미리듣기 · 선택형",
                             onClick = { sheet = "tts_voice" },
                         )
                     } else null,
@@ -775,13 +803,17 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                 )
             }
         }
-        "live_voice" -> TextSheet(
-            stringResource(R.string.meta_ai_live_ai) + " · " + stringResource(R.string.ai_tts_voice),
-            config.liveVoice,
-            onSave = { name -> model.store.update { it.copy(liveVoice = name.trim()) } },
-            onDismiss = { sheet = null },
-            hint = config.liveProvider?.liveDefaultVoice?.takeIf { it.isNotEmpty() } ?: "voice-id",
-        )
+        "live_voice" -> {
+            val liveProvider = config.liveProvider
+            if (liveProvider != null) {
+                LiveVoiceSheet(
+                    config = config,
+                    provider = liveProvider,
+                    onPick = { name -> model.store.update { it.copy(liveVoice = name) } },
+                    onDismiss = { sheet = null },
+                )
+            }
+        }
     }
 }
 
@@ -936,7 +968,6 @@ private fun VoiceSheet(config: AssistantConfig, onPick: (String) -> Unit, onDism
     val current = config.ttsVoice
     val scope = rememberCoroutineScope()
     var voices by remember { mutableStateOf<List<String>?>(null) }
-    var typing by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var previewing by remember { mutableStateOf<String?>(null) }
     var previewError by remember { mutableStateOf<String?>(null) }
@@ -976,18 +1007,6 @@ private fun VoiceSheet(config: AssistantConfig, onPick: (String) -> Unit, onDism
     val looksLikeGemini = "googleapis.com" in lowerUrl ||
         ("gemini" in lowerModel && "tts" in lowerModel) ||
         voices.orEmpty().any { it.equals("Kore", ignoreCase = true) }
-
-    if (typing || (!looksLikeGemini && voices?.isEmpty() == true)) {
-        TextSheet(
-            title,
-            current,
-            onSave = { onPick(it.trim()) },
-            onDismiss = onDismiss,
-            hint = "voice_... 또는 보이스 ID (예: Kore)",
-            sub = "AI Studio 커스텀 보이스(voice_...)나 Gemini 보이스 이름을 직접 입력할 수 있습니다.",
-        )
-        return
-    }
 
     VisorSheet(onDismiss) {
         SheetTitle(title, "항목 오른쪽 ▶ 미리듣기로 한국어 음성을 바로 비교할 수 있습니다.")
@@ -1084,18 +1103,225 @@ private fun VoiceSheet(config: AssistantConfig, onPick: (String) -> Unit, onDism
                     )
                 }
             }
-            item(key = "custom") {
-                ModelRow(
-                    name = "커스텀 보이스 ID 직접 입력 (voice_...)",
-                    id = if (isCustomVoiceId(current)) current else null,
-                    on = isCustomVoiceId(current),
-                ) {
-                    previewJob?.cancel()
-                    typing = true
+            if (presetList.isEmpty() && otherVoices.isEmpty()) {
+                item(key = "empty_voices") {
+                    Text(
+                        if (needle.isNotEmpty()) "검색 조건에 맞는 보이스가 없습니다."
+                        else "목록에서 불러온 보이스가 없습니다. 기본 보이스가 적용됩니다.",
+                        style = Visor.type.label,
+                        color = Visor.colors.textSecondary,
+                        modifier = Modifier.padding(horizontal = SIDE, vertical = 12.dp),
+                    )
                 }
             }
         }
     }
+}
+
+@Composable
+private fun LiveVoiceSheet(
+    config: AssistantConfig,
+    provider: Provider,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val title = stringResource(R.string.meta_ai_live_ai) + " · " + stringResource(R.string.ai_tts_voice)
+    val isGemini = provider == Provider.GEMINI
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("") }
+    var previewing by remember { mutableStateOf<String?>(null) }
+    var previewError by remember { mutableStateOf<String?>(null) }
+    var previewJob by remember { mutableStateOf<Job?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose { previewJob?.cancel() }
+    }
+
+    fun playGeminiItem(key: String, voiceId: String) {
+        previewJob?.cancel()
+        if (previewing == key) {
+            previewing = null
+            return
+        }
+        previewError = null
+        previewing = key
+        val geminiModel = config.ttsModel.trim().takeIf {
+            "gemini" in it.lowercase() && "tts" in it.lowercase()
+        } ?: "gemini-2.5-flash-preview-tts"
+        val geminiKey = config.effectiveLiveKey.trim().ifBlank { effectiveGeminiTtsKey(config) }
+        val previewCfg = config.copy(
+            tts = TtsPath.CLOUD,
+            ttsBaseUrl = "https://generativelanguage.googleapis.com",
+            ttsModel = geminiModel,
+            ttsApiKey = geminiKey,
+            ttsVoice = voiceId,
+        )
+        previewJob = scope.launch {
+            try {
+                previewVoice(previewCfg, voiceId, KOREAN_PREVIEW_SAMPLE)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                previewError = e.message ?: e.javaClass.simpleName
+            } finally {
+                if (previewing == key) previewing = null
+            }
+        }
+    }
+
+    val normalizedCurrent = if (isGemini) normalizeGeminiVoiceId(config.liveVoice) else config.liveVoice.trim()
+    val followVoiceId = normalizeGeminiVoiceId(config.ttsVoice).ifBlank { "Kore" }
+    val followLabel = koreanVoicePreset(followVoiceId)?.label ?: followVoiceId
+    val needle = query.trim().lowercase()
+
+    VisorSheet(onDismiss) {
+        SheetTitle(
+            title,
+            if (isGemini) {
+                "일반 모델 따라가기 또는 원하는 보이스를 선택하세요. 오른쪽 ▶ 미리듣기로 비교할 수 있습니다."
+            } else {
+                "제공업체 기본값 또는 지원 보이스를 선택하세요."
+            },
+        )
+        if (previewError != null) {
+            Text(
+                "미리듣기 실패: $previewError",
+                style = Visor.type.label,
+                color = Visor.colors.signal,
+                modifier = Modifier.padding(horizontal = SIDE).padding(bottom = 8.dp),
+            )
+        }
+        if (isGemini) {
+            SearchField(query, { query = it }, stringResource(R.string.settings_filter), Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp))
+            val presetList = KOREAN_TTS_PRESETS.filter {
+                needle.isEmpty() || needle in it.id.lowercase() || needle in it.label.lowercase() || needle in it.tone.lowercase()
+            }
+            val presetIds = KOREAN_TTS_PRESETS.mapTo(HashSet()) { it.id.lowercase() }
+            val otherIds = geminiLiveVoiceIds().filter { v ->
+                v.lowercase() !in presetIds && (needle.isEmpty() || needle in v.lowercase())
+            }
+            LazyColumn(Modifier.heightIn(max = 560.dp)) {
+                if (needle.isEmpty()) {
+                    item(key = "live_follow") {
+                        VoicePreviewRow(
+                            name = "일반 모델(TTS) 따라가기",
+                            detail = "현재 적용: $followLabel",
+                            selected = normalizedCurrent.isEmpty(),
+                            playing = previewing == "follow",
+                            onPreview = { playGeminiItem("follow", followVoiceId) },
+                            onPick = {
+                                previewJob?.cancel()
+                                onPick("")
+                                onDismiss()
+                            },
+                        )
+                    }
+                }
+                if (presetList.isNotEmpty()) {
+                    item(key = "live_ko_header") {
+                        Text(
+                            "한국어 추천 보이스",
+                            style = Visor.type.label,
+                            color = Visor.colors.textSecondary,
+                            modifier = Modifier.padding(horizontal = SIDE, vertical = 6.dp),
+                        )
+                    }
+                    items(presetList.size, key = { "live_ko_${presetList[it].id}" }) { i ->
+                        val p = presetList[i]
+                        VoicePreviewRow(
+                            name = p.label,
+                            detail = p.tone,
+                            selected = normalizedCurrent.equals(p.id, ignoreCase = true),
+                            playing = previewing == p.id,
+                            onPreview = { playGeminiItem(p.id, p.id) },
+                            onPick = {
+                                previewJob?.cancel()
+                                onPick(p.id)
+                                onDismiss()
+                            },
+                        )
+                    }
+                }
+                if (otherIds.isNotEmpty()) {
+                    item(key = "live_other_header") {
+                        Text(
+                            "기타 Gemini 보이스",
+                            style = Visor.type.label,
+                            color = Visor.colors.textSecondary,
+                            modifier = Modifier.padding(horizontal = SIDE, vertical = 6.dp),
+                        )
+                    }
+                    items(otherIds.size, key = { "live_v_${otherIds[it]}" }) { i ->
+                        val v = otherIds[i]
+                        VoicePreviewRow(
+                            name = v,
+                            detail = null,
+                            selected = normalizedCurrent.equals(v, ignoreCase = true),
+                            playing = previewing == v,
+                            onPreview = { playGeminiItem(v, v) },
+                            onPick = {
+                                previewJob?.cancel()
+                                onPick(v)
+                                onDismiss()
+                            },
+                        )
+                    }
+                }
+                if (needle.isNotEmpty() && presetList.isEmpty() && otherIds.isEmpty()) {
+                    item(key = "live_empty") {
+                        Text(
+                            "검색 조건에 맞는 보이스가 없습니다.",
+                            style = Visor.type.label,
+                            color = Visor.colors.textSecondary,
+                            modifier = Modifier.padding(horizontal = SIDE, vertical = 12.dp),
+                        )
+                    }
+                }
+            }
+        } else {
+            val defaultVoice = provider.liveDefaultVoice
+            val options = selectableLiveVoicesFor(provider, normalizedCurrent)
+            LazyColumn(Modifier.heightIn(max = 560.dp)) {
+                item(key = "live_default") {
+                    ModelRow(
+                        name = defaultVoice.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_default_model, it) }
+                            ?: stringResource(R.string.ai_tts_voice_default),
+                        id = null,
+                        on = normalizedCurrent.isEmpty(),
+                    ) {
+                        previewJob?.cancel()
+                        onPick("")
+                        onDismiss()
+                    }
+                }
+                items(options.size, key = { "live_opt_${options[it]}" }) { i ->
+                    val v = options[i]
+                    ModelRow(
+                        name = v,
+                        id = if (v == defaultVoice) "기본" else null,
+                        on = normalizedCurrent.equals(v, ignoreCase = true),
+                    ) {
+                        previewJob?.cancel()
+                        onPick(v)
+                        onDismiss()
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun selectableLiveVoicesFor(provider: Provider, current: String): List<String> {
+    val base = when (provider) {
+        Provider.GEMINI -> geminiLiveVoiceIds()
+        Provider.OPENAI, Provider.OPENAI_COMPATIBLE -> listOf(
+            provider.liveDefaultVoice.ifBlank { "marin" },
+            "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse",
+        )
+        Provider.GROK -> listOf(provider.liveDefaultVoice.ifBlank { "eve" })
+        else -> listOfNotNull(provider.liveDefaultVoice.takeIf { it.isNotBlank() })
+    }
+    return if (current.isNotBlank()) (base + current).distinct() else base.distinct()
 }
 
 @Composable
