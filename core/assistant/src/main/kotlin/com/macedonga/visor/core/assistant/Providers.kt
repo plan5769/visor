@@ -87,6 +87,6 @@ enum class Provider(
 /** Whether [id] names a conversational live audio model rather than a text, speech-only or transcription model. */
 fun isLiveModelId(id: String): Boolean {
     val s = id.removePrefix("models/").lowercase()
-    if ("transcribe" in s || "whisper" in s || "tts" in s || "embedding" in s || "translate" in s) return false
+    if ("transcribe" in s || "whisper" in s || "tts" in s || "embedding" in s || ("translate" in s && "live" !in s)) return false
     return "live" in s || "realtime" in s || "grok-voice" in s || "native-audio" in s || "audio-preview" in s || "omni" in s
 }

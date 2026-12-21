@@ -188,7 +188,13 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
         }
         ttsCheck = KeyCheck.Checking
         delay(350)
-        val probe = config.copy(provider = Provider.OPENAI_COMPATIBLE, baseUrl = config.ttsBaseUrl, apiKey = key)
+        val probe = if (config.ttsBaseUrl.contains("generativelanguage.googleapis.com", ignoreCase = true) ||
+            (config.ttsBaseUrl.isBlank() && config.provider == Provider.GEMINI)
+        ) {
+            config.copy(provider = Provider.GEMINI, baseUrl = Provider.GEMINI.api, apiKey = key)
+        } else {
+            config.copy(provider = Provider.OPENAI_COMPATIBLE, baseUrl = config.ttsBaseUrl, apiKey = key)
+        }
         ttsCheck = try {
             KeyCheck.Works(listModels(probe))
         } catch (e: CancellationException) {
