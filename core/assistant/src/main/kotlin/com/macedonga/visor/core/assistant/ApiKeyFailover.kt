@@ -1,0 +1,280 @@
+package com.macedonga.visor.core.assistant
+
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+enum class FailoverReason {
+    CREDIT,
+    LIMIT,
+}
+
+data class KeyFailoverStatus(
+    val activeSlot: String = "",
+    val primaryKeyFingerprint: String = "",
+    val usingBackup: Boolean = false,
+    val reason: FailoverReason? = null,
+    val nextRetryAtMs: Long = 0L,
+    val limitRetryCount: Int = 0,
+    val lastPrimaryError: String = "",
+    val probing: Boolean = false,
+)
+
+fun KeyFailoverStatus.isActiveBackupFor(config: AssistantConfig): Boolean =
+    usingBackup &&
+        activeSlot == config.provider.name &&
+        primaryKeyFingerprint == keyFingerprint(config.apiKey)
+
+fun failoverReasonFor(error: ModelRefused): FailoverReason? {
+    val detail = error.detail.lowercase(Locale.US)
+    return when {
+        error.why == Refusal.CREDIT ||
+            error.code == 402 ||
+            "prepayment" in detail ||
+            "credits are depleted" in detail ||
+            "insufficient_quota" in detail ||
+            "credit balance" in detail ||
+            "insufficient credits" in detail ||
+            "any credits" in detail -> FailoverReason.CREDIT
+        error.why == Refusal.LIMIT || error.code == 429 -> FailoverReason.LIMIT
+        else -> null
+    }
+}
+
+fun creditCooldownMs(baseMinutes: Int): Long =
+    baseMinutes.coerceIn(1, 240) * 60_000L
+
+fun limitCooldownMs(failureCount: Int): Long = when {
+    failureCount <= 1 -> 60_000L
+    failureCount == 2 -> 2 * 60_000L
+    else -> 5 * 60_000L
+}
+
+fun formatRetryTime(epochMs: Long): String {
+    if (epochMs <= 0L) return ""
+    return SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(epochMs))
+}
+
+fun keyFingerprint(key: String): String {
+    val trimmed = key.trim()
+    if (trimmed.isEmpty()) return ""
+    return "${trimmed.length}:${trimmed.hashCode()}"
+}
+
+enum class KeyAttemptKind {
+    PRIMARY,
+    BACKUP,
+    PRIMARY_PROBE,
+}
+
+data class KeyAttempt(
+    val key: String,
+    val kind: KeyAttemptKind,
+)
+
+class ApiKeyFailoverController(
+    private val clock: () -> Long = { System.currentTimeMillis() },
+) {
+    private val lock = Any()
+    private val _status = MutableStateFlow(KeyFailoverStatus())
+    val status: StateFlow<KeyFailoverStatus> = _status.asStateFlow()
+
+    private fun canFailover(primaryKey: String, backupKey: String, enabled: Boolean): Boolean {
+        val primary = primaryKey.trim()
+        val backup = backupKey.trim()
+        return enabled && primary.isNotEmpty() && backup.isNotEmpty() && backup != primary
+    }
+
+    fun syncConfig(slotId: String, primaryKey: String, backupKey: String, enabled: Boolean) {
+        synchronized(lock) {
+            val fp = keyFingerprint(primaryKey)
+            val cur = _status.value
+            if (cur.activeSlot != slotId ||
+                cur.primaryKeyFingerprint != fp ||
+                !canFailover(primaryKey, backupKey, enabled)
+            ) {
+                _status.value = KeyFailoverStatus(
+                    activeSlot = slotId,
+                    primaryKeyFingerprint = fp,
+                )
+            }
+        }
+    }
+
+    fun resetToPrimary(slotId: String = _status.value.activeSlot, primaryKey: String? = null) {
+        synchronized(lock) {
+            val fp = primaryKey?.let(::keyFingerprint) ?: _status.value.primaryKeyFingerprint
+            _status.value = KeyFailoverStatus(
+                activeSlot = slotId,
+                primaryKeyFingerprint = fp,
+            )
+        }
+    }
+
+    fun chooseAttempt(
+        slotId: String,
+        primaryKey: String,
+        backupKey: String,
+        enabled: Boolean,
+    ): KeyAttempt {
+        val primary = primaryKey.trim()
+        val backup = backupKey.trim()
+        if (!canFailover(primary, backup, enabled)) {
+            syncConfig(slotId, primary, backup, enabled)
+            return KeyAttempt(primary, KeyAttemptKind.PRIMARY)
+        }
+        synchronized(lock) {
+            val now = clock()
+            val fp = keyFingerprint(primary)
+            val cur = _status.value
+            if (cur.activeSlot != slotId || cur.primaryKeyFingerprint != fp) {
+                _status.value = KeyFailoverStatus(activeSlot = slotId, primaryKeyFingerprint = fp)
+                return KeyAttempt(primary, KeyAttemptKind.PRIMARY)
+            }
+            if (!cur.usingBackup) {
+                return KeyAttempt(primary, KeyAttemptKind.PRIMARY)
+            }
+            if (now >= cur.nextRetryAtMs && !cur.probing) {
+                _status.value = cur.copy(probing = true)
+                return KeyAttempt(primary, KeyAttemptKind.PRIMARY_PROBE)
+            }
+            return KeyAttempt(backup, KeyAttemptKind.BACKUP)
+        }
+    }
+
+    fun onPrimarySuccess(slotId: String, primaryKey: String) {
+        synchronized(lock) {
+            val fp = keyFingerprint(primaryKey)
+            val cur = _status.value
+            if (cur.activeSlot == slotId && cur.primaryKeyFingerprint == fp) {
+                if (cur.usingBackup || cur.probing || cur.limitRetryCount > 0 || cur.lastPrimaryError.isNotEmpty()) {
+                    _status.value = KeyFailoverStatus(activeSlot = slotId, primaryKeyFingerprint = fp)
+                }
+            }
+        }
+    }
+
+    fun onPrimaryNonFailoverFinish(slotId: String, primaryKey: String) {
+        synchronized(lock) {
+            val fp = keyFingerprint(primaryKey)
+            val cur = _status.value
+            if (cur.activeSlot == slotId && cur.primaryKeyFingerprint == fp && cur.probing) {
+                _status.value = cur.copy(probing = false)
+            }
+        }
+    }
+
+    fun onPrimaryFailoverRefusal(
+        slotId: String,
+        primaryKey: String,
+        reason: FailoverReason,
+        baseCreditMinutes: Int,
+        detail: String,
+    ) {
+        synchronized(lock) {
+            val now = clock()
+            val fp = keyFingerprint(primaryKey)
+            val cur = _status.value
+            val sameKey = cur.activeSlot == slotId && cur.primaryKeyFingerprint == fp
+            val nextLimit = when {
+                reason == FailoverReason.LIMIT && sameKey -> cur.limitRetryCount + 1
+                reason == FailoverReason.LIMIT -> 1
+                else -> 0
+            }
+            val waitMs = when (reason) {
+                FailoverReason.CREDIT -> creditCooldownMs(baseCreditMinutes)
+                FailoverReason.LIMIT -> limitCooldownMs(nextLimit)
+            }
+            _status.value = KeyFailoverStatus(
+                activeSlot = slotId,
+                primaryKeyFingerprint = fp,
+                usingBackup = true,
+                reason = reason,
+                nextRetryAtMs = now + waitMs,
+                limitRetryCount = nextLimit,
+                lastPrimaryError = detail.take(120),
+                probing = false,
+            )
+        }
+    }
+
+    suspend fun <T> execute(
+        slotId: String,
+        primaryKey: String,
+        backupKey: String,
+        enabled: Boolean,
+        baseCreditMinutes: Int,
+        call: suspend (apiKey: String) -> T,
+    ): T {
+        val primary = primaryKey.trim()
+        val backup = backupKey.trim()
+        if (!canFailover(primary, backup, enabled)) {
+            syncConfig(slotId, primary, backup, enabled)
+            return call(primary)
+        }
+        val attempt = chooseAttempt(slotId, primary, backup, true)
+        return when (attempt.kind) {
+            KeyAttemptKind.BACKUP -> call(attempt.key)
+            KeyAttemptKind.PRIMARY, KeyAttemptKind.PRIMARY_PROBE -> {
+                try {
+                    val result = call(attempt.key)
+                    onPrimarySuccess(slotId, primary)
+                    result
+                } catch (e: ModelRefused) {
+                    val reason = failoverReasonFor(e)
+                    if (reason == null) {
+                        onPrimaryNonFailoverFinish(slotId, primary)
+                        throw e
+                    }
+                    onPrimaryFailoverRefusal(
+                        slotId = slotId,
+                        primaryKey = primary,
+                        reason = reason,
+                        baseCreditMinutes = baseCreditMinutes,
+                        detail = e.detail,
+                    )
+                    call(backup)
+                } catch (e: Throwable) {
+                    onPrimaryNonFailoverFinish(slotId, primary)
+                    throw e
+                }
+            }
+        }
+    }
+}
+
+object ApiKeyFailover {
+    val controller = ApiKeyFailoverController()
+    val status: StateFlow<KeyFailoverStatus> = controller.status
+
+    fun syncConfig(config: AssistantConfig) {
+        controller.syncConfig(
+            slotId = config.provider.name,
+            primaryKey = config.apiKey,
+            backupKey = config.backupApiKey,
+            enabled = config.autoKeySwitch,
+        )
+    }
+
+    fun retryPrimaryNow(config: AssistantConfig) {
+        controller.resetToPrimary(
+            slotId = config.provider.name,
+            primaryKey = config.apiKey,
+        )
+    }
+
+    suspend fun <T> execute(
+        config: AssistantConfig,
+        call: suspend (apiKey: String) -> T,
+    ): T = controller.execute(
+        slotId = config.provider.name,
+        primaryKey = config.apiKey,
+        backupKey = config.backupApiKey,
+        enabled = config.autoKeySwitch,
+        baseCreditMinutes = config.keyRetryMinutes,
+        call = call,
+    )
+}
