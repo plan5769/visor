@@ -169,6 +169,8 @@ fun formatLocalBytes(bytes: Long): String {
     return String.format(Locale.US, "%.1f MB", mb)
 }
 
+typealias LocalTtsStateMap = Map<String, LocalTtsPackState>
+
 object LocalTtsManager {
     private const val DIR_NAME = "local_tts"
     private const val INSTALLED_MARKER = ".installed"
@@ -181,10 +183,10 @@ object LocalTtsManager {
     private var loadedPackId: String? = null
     private var loadedEngine: OfflineTts? = null
 
-    private val _states = MutableStateFlow>(
-        LocalTtsCatalog.packs.associate { it.id to LocalTtsPackState.NotInstalled },
+    private val _states = MutableStateFlow<LocalTtsStateMap>(
+        LocalTtsCatalog.packs.associate { it.id to LocalTtsPackState.NotInstalled }
     )
-    val states: StateFlow> = _states.asStateFlow()
+    val states: StateFlow<LocalTtsStateMap> = _states.asStateFlow()
 
     private fun rootDir(context: Context): File = File(context.applicationContext.filesDir, DIR_NAME)
 
