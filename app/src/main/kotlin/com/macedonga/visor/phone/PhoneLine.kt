@@ -5,8 +5,10 @@ import android.annotation.SuppressLint
 import android.app.NotificationManager
 import android.content.ContentUris
 import android.content.Context
+import android.content.Intent
 import android.media.AudioManager
 import android.net.ConnectivityManager
+import android.net.Uri
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.location.Address
@@ -62,18 +64,36 @@ class PhoneLine @Inject constructor(
 ) : Handset {
 
     override suspend fun call(who: String, kind: String, whatsApp: Boolean): HandsetDone = withContext(Dispatchers.IO) {
-        if (!whatsApp && !context.allows(Manifest.permission.CALL_PHONE)) {
-            return@withContext HandsetDone(
-                "Visor may not place calls. Tell the wearer to allow Place and answer calls in Visor, Settings > Phone access.", failed = true,
-            )
-        }
+        val canPlaceCall = whatsApp || context.allows(Manifest.permission.CALL_PHONE)
         if (inCall()) return@withContext HandsetDone("A call is already under way on the phone.", failed = true)
         val number = when (val pick = contacts.pick(who, kind)) {
-            is Pick.Not -> return@withContext HandsetDone(pick.text, failed = !pick.ask, asked = pick.ask)
+            is Pick.Not -> return@withContext if (!canPlaceCall) {
+                HandsetDone(
+                    "Visor may not place calls. Tell the wearer to allow Place and answer calls in Visor, Settings > Phone access.", failed = true,
+                )
+            } else {
+                HandsetDone(pick.text, failed = !pick.ask, asked = pick.ask)
+            }
             is Pick.One -> pick.number
         }
         confirm.ask(context.getString(R.string.confirm_call_title, number.name.ifEmpty { number.number }), number.number,
             context.getString(R.string.confirm_call), number.name)?.let { return@withContext it }
+        if (!canPlaceCall) {
+            val dialIntent = Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number.number, null))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (runCatching { context.startActivity(dialIntent) }.isSuccess) {
+                log.add("Phone: opened dialer for ${number.label} (no CALL_PHONE permission)")
+                return@withContext HandsetDone(
+                    "Opened the phone dialer for ${number.label}. Tell the wearer to tap Call on the phone.",
+                    subject = number.name,
+                )
+            }
+            return@withContext HandsetDone(
+                "Visor may not place calls. Tell the wearer to allow Place and answer calls in Visor, Settings > Phone access.",
+                failed = true,
+                subject = number.name,
+            )
+        }
         val why = if (whatsApp) calls.whatsAppCall(number.number) else calls.call(number.number)
         log.add("Phone: ${if (why == null) "calling" else "could not call"} ${number.label}${if (whatsApp) " on WhatsApp" else ""}${why?.let { ": $it" }.orEmpty()}")
         if (why != null) HandsetDone("The call to ${number.label} did not start: $why.", failed = true, subject = number.name)
