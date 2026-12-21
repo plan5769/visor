@@ -63,10 +63,6 @@ class PhoneLine @Inject constructor(
 
     override suspend fun call(who: String, kind: String, whatsApp: Boolean): HandsetDone = withContext(Dispatchers.IO) {
         if (!whatsApp && !context.allows(Manifest.permission.CALL_PHONE)) {
-            val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (runCatching { context.startActivity(dialIntent) }.isSuccess) {
-                return "Opened dialer for $number"
-            }
             return@withContext HandsetDone(
                 "Visor may not place calls. Tell the wearer to allow Place and answer calls in Visor, Settings > Phone access.", failed = true,
             )

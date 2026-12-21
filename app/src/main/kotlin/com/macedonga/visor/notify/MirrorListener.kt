@@ -49,14 +49,6 @@ import kotlinx.coroutines.launch
  */
 @AndroidEntryPoint
 class MirrorListener : NotificationListenerService(), Messaging {
-    companion object {
-        fun requestRebindSafe(context: android.content.Context) {
-            runCatching {
-                val cn = android.content.ComponentName(context, MirrorListener::class.java)
-                requestRebind(cn)
-            }
-        }
-    }
 
     @Inject
     lateinit var connection: GlassesConnection
