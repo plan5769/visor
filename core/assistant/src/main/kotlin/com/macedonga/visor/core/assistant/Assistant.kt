@@ -499,8 +499,11 @@ class Assistant(
         val heard = CompletableDeferred<Unit>().also { l.recognitionDone = it }
         l.listening = micInteraction
         if (micInteraction.isEmpty() || !store.config.value.enabled) return
+        syncRemotePatchIfNeeded()
         val listenLocale = spoken(l)
-        say("Listening to the microphone for $micInteraction (locale=${listenLocale.toLanguageTag()}, voice=${glassesVoice() ?: "-"})")
+        val curPatch = remotePatch.patch.value
+        GlassesEars.defaultMaxNoMatchRestarts = curPatch.timing.maxNoMatchRestarts
+        say("Listening to the microphone for $micInteraction (locale=${listenLocale.toLanguageTag()}, voice=${glassesVoice() ?: "-"}, patch=v${curPatch.version})")
         // The question as the phone hears it, every utterance before the answer: the recogniser can split it, and its
         // first piece can be the wake word heard as words of the wearer's language.
         val words = CopyOnWriteArrayList<String>().also { l.words[micInteraction] = it }
@@ -620,6 +623,34 @@ class Assistant(
 
     /** Live AI, while the glasses run a session with this phone as its server. */
     val liveAiPhase: StateFlow<LiveAiPhase> = liveAi.phase
+
+    private val remotePatch = RemotePatchStore(context)
+    private val patchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lastPatchSyncMs = AtomicLong(0L)
+
+    private fun remotePatchEndpoint(baseUrl: String): String {
+        val raw = baseUrl.trim().removeSuffix("/")
+        if (raw.isEmpty() || raw.contains("api.openai.com")) return ""
+        val root = raw.removeSuffix("/v1").removeSuffix("/chat/completions")
+        return "$root/api/client/patch"
+    }
+
+    private fun syncRemotePatchIfNeeded(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastPatchSyncMs.get() < 300_000L) return
+        val cfg = store.config.value
+        val url = remotePatchEndpoint(cfg.baseUrl)
+        if (url.isEmpty()) return
+        lastPatchSyncMs.set(now)
+        patchScope.launch {
+            val prev = remotePatch.patch.value.version
+            val updated = remotePatch.sync(url, cfg.apiKey)
+            GlassesEars.defaultMaxNoMatchRestarts = updated.timing.maxNoMatchRestarts
+            if (updated.version > 0 && (updated.version != prev || prev == 0)) {
+                say("RemotePatch synced: v${updated.version} (${updated.updatedAt.take(19)})")
+            }
+        }
+    }
 
     private fun spoken(l: Link): Locale =
         chosenLocale() ?: store.config.value.speechLanguage.takeIf { it.isNotEmpty() }?.let(Locale::forLanguageTag) ?: l.locale

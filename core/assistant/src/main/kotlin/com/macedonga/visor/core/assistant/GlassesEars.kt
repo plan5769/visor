@@ -343,6 +343,12 @@ class GlassesEars(
             // Silence ends a session and the next one listens on; anything else stops listening for good.
             if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                 noMatchCount++
+                val limit = defaultMaxNoMatchRestarts
+                if (noMatchCount > limit) {
+                    onProblem("ears stopped after $noMatchCount no-match/timeout for $tag (beep guard)")
+                    main.post { close() }
+                    return
+                }
                 return ended()
             }
             // The recognition service dropped its connection: once, a fresh recogniser picks up where it was.
@@ -383,6 +389,8 @@ class GlassesEars(
     }
 
     private companion object {
+        @Volatile
+        var defaultMaxNoMatchRestarts = 2
         const val RATE = 16_000
         const val RESTARTS = 5
         const val RESTART_WINDOW_MS = 5_000L
