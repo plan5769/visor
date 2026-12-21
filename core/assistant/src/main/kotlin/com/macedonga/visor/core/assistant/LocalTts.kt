@@ -156,6 +156,7 @@ internal fun safeExtractRelativePath(entryName: String): String? {
     val normalized = entryName.replace('\\', '/').removePrefix("./").trimStart('/')
     if (normalized.isEmpty() || normalized == ".") return null
     if (normalized.split('/').any { it == ".." }) return null
+    if (normalized.split('/').any { it == ".." }) return null
     val slash = normalized.indexOf('/')
     val rel = if (slash >= 0) normalized.substring(slash + 1) else normalized
     if (rel.isEmpty() || rel == ".") return null
