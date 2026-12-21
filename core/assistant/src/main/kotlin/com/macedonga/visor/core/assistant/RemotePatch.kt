@@ -22,6 +22,7 @@ data class RemoteTiming(
     val liveAiSwitchDelayMs: Long = 150L,
     val followUpStopWindowMs: Long = 25_000L,
     val cloudSpeechWaitMs: Long = 35_000L,
+    val maxNoMatchRestarts: Int = 2,
 )
 
 data class RemoteApkInfo(
@@ -32,6 +33,7 @@ data class RemoteApkInfo(
 
 data class RemotePatch(
     val version: Int = 0,
+    val updatedAt: String = "",
     val flags: RemoteFlags = RemoteFlags(),
     val timing: RemoteTiming = RemoteTiming(),
     val apk: RemoteApkInfo = RemoteApkInfo(),
@@ -39,6 +41,9 @@ data class RemotePatch(
 
 class RemotePatchStore(context: Context) {
     private val prefs = context.getSharedPreferences("remote_patch", Context.MODE_PRIVATE)
+    private val appVersion: String = runCatching {
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
+    }.getOrDefault("")
     private val _patch = MutableStateFlow(loadCached())
     val patch: StateFlow<RemotePatch> = _patch.asStateFlow()
 
@@ -51,6 +56,8 @@ class RemotePatchStore(context: Context) {
             readTimeout = 8_000
             requestMethod = "GET"
             if (bearerToken.isNotBlank()) setRequestProperty("Authorization", "Bearer $bearerToken")
+            if (appVersion.isNotBlank()) setRequestProperty("X-Visor-App-Version", appVersion)
+            setRequestProperty("X-Visor-Patch-Version", "v${_patch.value.version}")
         }
         try {
             if (conn.responseCode !in 200..299) return@withContext _patch.value
@@ -74,6 +81,7 @@ class RemotePatchStore(context: Context) {
         val a = root.optJSONObject("apk") ?: JSONObject()
         return RemotePatch(
             version = root.optInt("version", 0).coerceAtLeast(0),
+            updatedAt = root.optString("updated_at", ""),
             flags = RemoteFlags(
                 stopEarsOnLocalStop = f.optBoolean("stop_ears_on_local_stop", true),
                 protect3pDuringPlayback = f.optBoolean("protect_3p_during_playback", true),
@@ -85,6 +93,7 @@ class RemotePatchStore(context: Context) {
                 liveAiSwitchDelayMs = t.optLong("live_ai_switch_delay_ms", 150L).coerceIn(0L, 2_000L),
                 followUpStopWindowMs = t.optLong("follow_up_stop_window_ms", 25_000L).coerceIn(5_000L, 120_000L),
                 cloudSpeechWaitMs = t.optLong("cloud_speech_wait_ms", 35_000L).coerceIn(10_000L, 90_000L),
+                maxNoMatchRestarts = t.optInt("max_no_match_restarts", 2).coerceIn(0, 10),
             ),
             apk = RemoteApkInfo(
                 latestVersionCode = a.optInt("latest_version_code", 0).coerceAtLeast(0),
