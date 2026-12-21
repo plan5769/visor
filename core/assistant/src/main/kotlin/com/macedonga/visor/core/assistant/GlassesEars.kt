@@ -82,6 +82,12 @@ class GlassesEars(
     private var noMatchCount = 0
     @Volatile
     private var startedNoted = false
+    @Volatile
+    private var writerErrors = 0
+    @Volatile
+    private var readyCount = 0
+    @Volatile
+    private var lastErrorCode = -1
 
     /** From now on audio is taken; the recogniser starts on the main thread and reads what was queued meanwhile. */
     fun start() {
@@ -230,7 +236,9 @@ class GlassesEars(
                     }
                     out.write(bytes)
                 }
-            } catch (_: IOException) {
+            } catch (e: IOException) {
+                writerErrors++
+                if (writerErrors <= 2) onProblem("ears pipe write IOException: ${e.message}")
             } catch (_: InterruptedException) {
             } finally {
                 // The end of the pipe is the end of the session to the recogniser.
@@ -271,7 +279,7 @@ class GlassesEars(
         }
         recognizer = null
         if (utterances == 0) {
-            onProblem("ears summary: tag=$tag chunks=$micChunks decoded=$decodedFrames noMatch=$noMatchCount")
+            onProblem("ears summary: tag=$tag chunks=$micChunks decoded=$decodedFrames noMatch=$noMatchCount ready=$readyCount lastErr=$lastErrorCode writeErr=$writerErrors")
         }
         decoder?.close()
         decoder = null
@@ -309,7 +317,9 @@ class GlassesEars(
     }
 
     private inner class Listener : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) = Unit
+        override fun onReadyForSpeech(params: Bundle?) {
+            readyCount++
+        }
         override fun onBeginningOfSpeech() {
             speechFrom = clockMs
         }
@@ -323,6 +333,7 @@ class GlassesEars(
         override fun onEvent(eventType: Int, params: Bundle?) = Unit
 
         override fun onError(error: Int) {
+            lastErrorCode = error
             // The phone has no model for this language yet: ask it to fetch one, and hear on its usual recogniser.
             if (usingOnDevice && (error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE)) {
                 notOnDevice += tag
