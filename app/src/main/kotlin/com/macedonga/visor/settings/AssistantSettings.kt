@@ -137,6 +137,24 @@ private class Fix(val words: String, val action: String?, val run: () -> Unit)
 fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = hiltViewModel()) {
     val context = LocalContext.current
     val config by model.store.config.collectAsStateWithLifecycle()
+    val isFreeProfile = config.keySwitchMode == KeySwitchMode.MANUAL_FREE
+    val tierLabel = if (isFreeProfile) "무료" else "유료"
+    val activeChatKey = if (isFreeProfile) config.freeApiKey.ifBlank { config.backupApiKey } else config.apiKey
+    val activeChatBaseUrl = if (isFreeProfile) config.freeBaseUrl.ifBlank { config.baseUrl } else config.baseUrl
+    val activeChatModel = if (isFreeProfile) config.freeModel else config.model
+    val activeChatLinesModel = if (isFreeProfile) config.freeLinesModel else config.linesModel
+    val activeLiveProvider = if (isFreeProfile) config.freeLiveProvider else config.liveProvider
+    val activeLiveSameProvider = activeLiveProvider == null || activeLiveProvider == config.provider
+    val activeLiveApiKey = if (isFreeProfile) config.freeLiveApiKey else config.liveApiKey
+    val activeLiveBaseUrl = if (isFreeProfile) config.freeLiveBaseUrl else config.liveBaseUrl
+    val activeLiveModel = if (isFreeProfile) config.freeLiveModel else config.liveModel
+    val activeLiveVoice = if (isFreeProfile) config.freeLiveVoice else config.liveVoice
+    val activeTranslateProvider = if (isFreeProfile) config.freeTranslateProvider else config.translateProvider
+    val activeTranslateSameProvider = activeTranslateProvider == null || activeTranslateProvider == config.provider
+    val activeTranslateApiKey = if (isFreeProfile) config.freeTranslateApiKey else config.translateApiKey
+    val activeTranslateBaseUrl = if (isFreeProfile) config.freeTranslateBaseUrl else config.translateBaseUrl
+    val activeTranslateModel = if (isFreeProfile) config.freeTranslateModel else config.translateModel
+    val activeTranslateVoice = if (isFreeProfile) config.freeTranslateVoice else config.translateVoice
     val settingsState by model.settings.state.collectAsStateWithLifecycle()
     val voice = settingsState.stored[VOICE_KEY] ?: model.settings.value(VOICE_KEY)
     val partner = isPhoneVoice(voice)
@@ -156,22 +174,30 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
     }
     val lanUrls = listOfNotNull(
         config.baseUrl.takeIf { config.provider == Provider.OPENAI_COMPATIBLE },
+        config.freeBaseUrl.takeIf { config.provider == Provider.OPENAI_COMPATIBLE && it.isNotBlank() },
         config.liveBaseUrl.takeIf { config.liveProvider == Provider.OPENAI_COMPATIBLE && !config.liveSameProvider },
+        config.freeLiveBaseUrl.takeIf { config.freeLiveProvider == Provider.OPENAI_COMPATIBLE && it.isNotBlank() },
+        config.translateBaseUrl.takeIf { config.translateProvider == Provider.OPENAI_COMPATIBLE && it.isNotBlank() },
+        config.freeTranslateBaseUrl.takeIf { config.freeTranslateProvider == Provider.OPENAI_COMPATIBLE && it.isNotBlank() },
         config.phraseBaseUrl.takeIf { it.isNotBlank() },
         config.ttsBaseUrl.takeIf { config.tts == TtsPath.CLOUD },
     )
     val needsLan by produceState(false, lanAllowed, lanUrls) { value = !lanAllowed && lanUrls.any { reachesLocalNetwork(it) } }
 
     var check by remember { mutableStateOf<KeyCheck>(KeyCheck.None) }
-    LaunchedEffect(config.provider, config.apiKey, config.baseUrl, config.chatGpt, lanAllowed) {
-        if (!config.hasModel) {
+    LaunchedEffect(
+        config.provider, isFreeProfile, config.apiKey, config.freeApiKey,
+        config.backupApiKey, config.baseUrl, config.freeBaseUrl, config.chatGpt, lanAllowed,
+    ) {
+        val chatProbe = config.activeChatConfig
+        if (!chatProbe.hasModel) {
             check = KeyCheck.None
             return@LaunchedEffect
         }
         check = KeyCheck.Checking
         delay(350)
         check = try {
-            val models = listModels(config, model.chatGpt)
+            val models = listModels(chatProbe, model.chatGpt)
             // The plan lists only models it answers with, in its own order: the first is the one to start from.
             if (config.provider == Provider.CHATGPT && config.model.isBlank()) {
                 models.firstOrNull()?.let { m -> model.store.update { it.copy(model = m.id) } }
@@ -233,17 +259,21 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
     }
 
     var liveCheck by remember { mutableStateOf<KeyCheck>(KeyCheck.None) }
-    LaunchedEffect(config.liveProvider, config.liveSameProvider, config.liveApiKey, config.liveBaseUrl, lanAllowed) {
-        val p = config.liveProvider
-        if (p == null || config.liveSameProvider || (p != Provider.OPENAI_COMPATIBLE && config.liveApiKey.isBlank()) ||
-            (p == Provider.OPENAI_COMPATIBLE && config.liveBaseUrl.isBlank())
+    LaunchedEffect(
+        isFreeProfile, activeLiveProvider, activeLiveSameProvider,
+        activeLiveApiKey, activeLiveBaseUrl, lanAllowed,
+    ) {
+        val p = activeLiveProvider
+        val shareChatCheck = activeLiveSameProvider && activeLiveApiKey.isBlank()
+        if (p == null || shareChatCheck || (p != Provider.OPENAI_COMPATIBLE && activeLiveApiKey.isBlank()) ||
+            (p == Provider.OPENAI_COMPATIBLE && activeLiveBaseUrl.isBlank())
         ) {
             liveCheck = KeyCheck.None
             return@LaunchedEffect
         }
         liveCheck = KeyCheck.Checking
         delay(350)
-        val probe = config.copy(provider = p, apiKey = config.liveApiKey, baseUrl = config.liveBaseUrl)
+        val probe = config.copy(provider = p, apiKey = activeLiveApiKey, baseUrl = activeLiveBaseUrl)
         liveCheck = try {
             KeyCheck.Works(listModels(probe))
         } catch (e: CancellationException) {
@@ -309,7 +339,6 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
             )
         }
         item(key = "tier_segment") {
-            val isFreeProfile = config.keySwitchMode == KeySwitchMode.MANUAL_FREE
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -351,11 +380,11 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
         }
         item(key = "model") {
             Column {
-                SectionLabel(stringResource(R.string.ai_section_model))
+                SectionLabel("모델 ($tierLabel)")
                 Rows(
                     { ValueRow(stringResource(R.string.ai_provider), providerName(config.provider), onClick = { sheet = "provider" }) },
                     if (config.provider == Provider.OPENAI_COMPATIBLE) row {
-                        ValueRow(stringResource(R.string.ai_base_url), config.baseUrl, onClick = { sheet = "url" })
+                        ValueRow(stringResource(R.string.ai_base_url), activeChatBaseUrl, onClick = { sheet = if (isFreeProfile) "free_url" else "url" })
                     } else null,
                     if (plan) row {
                         ChatGptRow(config.chatGpt, signIn, limited, notShared, check, onStart = model.chatGpt::start, onOpen = { sheet = "chatgpt" })
@@ -363,17 +392,20 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                         val (sub, problem) = keyWords(check)
                         val why = (check as? KeyCheck.Refused)?.why ?: (check as? KeyCheck.Failed)?.why
                         val fix = why?.let { fixFor(it, config.provider) { sheet = "model" } }
+                        val keySub = if (isFreeProfile && activeChatKey.isBlank()) "무료 전용 API 키를 입력하세요" else sub
                         RowFrame(
                             stringResource(R.string.ai_key),
                             onClick = { sheet = "key" },
-                            value = masked(config.apiKey) ?: stringResource(R.string.settings_not_set),
-                            sub = sub, problem = fix?.words ?: problem, busy = check == KeyCheck.Checking,
+                            value = masked(activeChatKey) ?: stringResource(R.string.settings_not_set),
+                            sub = keySub,
+                            problem = fix?.words ?: problem,
+                            busy = check == KeyCheck.Checking,
                             below = fix?.action?.let { label -> { ActionPill(label, fix.run, Modifier.padding(top = 8.dp), quiet = true) } },
                         ) {
                             Icon(VisorIcons.Chevron, null, Modifier.padding(start = 8.dp).size(16.dp), tint = Visor.colors.textTertiary)
                         }
                     },
-                    if (!plan) row {
+                    if (!plan && !isFreeProfile) row {
                         val failoverState by ApiKeyFailover.status.collectAsStateWithLifecycle()
                         LaunchedEffect(config.provider, config.apiKey, config.backupApiKey, config.autoKeySwitch) {
                             ApiKeyFailover.syncConfig(config)
@@ -408,7 +440,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                             Icon(VisorIcons.Chevron, null, Modifier.padding(start = 8.dp).size(16.dp), tint = Visor.colors.textTertiary)
                         }
                     } else null,
-                    if (!plan) row {
+                    if (!plan && !isFreeProfile) row {
                         ToggleRow(
                             "무료 키 자동 스위칭 (유료 복구 시 우선)",
                             config.autoKeySwitch,
@@ -418,7 +450,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                             },
                         )
                     } else null,
-                    if (!plan && config.autoKeySwitch) row {
+                    if (!plan && !isFreeProfile && config.autoKeySwitch) row {
                         ValueRow(
                             "유료 키 재확인 주기",
                             "${config.keyRetryMinutes}분",
@@ -428,7 +460,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                     {
                         ValueRow(
                             stringResource(R.string.ai_model),
-                            modelWords(config.answerModel).ifEmpty { stringResource(R.string.settings_not_set) },
+                            modelWords(if (isFreeProfile) config.freeModel.ifBlank { config.answerModel } else config.answerModel).ifEmpty { stringResource(R.string.settings_not_set) },
                             onClick = { sheet = "model" },
                         )
                     },
@@ -482,7 +514,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                     {
                         ValueRow(
                             stringResource(R.string.ai_lines_model),
-                            if (config.linesModel.isBlank()) stringResource(R.string.ai_same_model) else modelWords(config.linesModel),
+                            if (activeChatLinesModel.isBlank()) stringResource(R.string.ai_same_model) else modelWords(activeChatLinesModel),
                             onClick = { sheet = "lines" },
                         )
                     },
@@ -515,9 +547,9 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
             }
         }
         item(key = "live_ai") {
-            val liveProvider = config.liveProvider
+            val liveProvider = activeLiveProvider
             Column {
-                SectionLabel(stringResource(R.string.meta_ai_live_ai))
+                SectionLabel("Live ($tierLabel)")
                 Rows(
                     {
                         ValueRow(
@@ -527,33 +559,44 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                             onClick = { sheet = "live_provider" },
                         )
                     },
-                    if (liveProvider == Provider.OPENAI_COMPATIBLE && !config.liveSameProvider) row {
-                        ValueRow(stringResource(R.string.ai_base_url), config.liveBaseUrl, onClick = { sheet = "live_url" })
+                    if (liveProvider == Provider.OPENAI_COMPATIBLE && !activeLiveSameProvider) row {
+                        ValueRow(stringResource(R.string.ai_base_url), activeLiveBaseUrl, onClick = { sheet = "live_url" })
                     } else null,
-                    if (liveProvider != null && !config.liveSameProvider) row {
+                    if (liveProvider != null) row {
                         val (sub, problem) = keyWords(liveCheck)
                         val why = (liveCheck as? KeyCheck.Refused)?.why ?: (liveCheck as? KeyCheck.Failed)?.why
                         val fix = why?.let { fixFor(it, liveProvider) { sheet = "live_model" } }
+                        val liveKeySub = when {
+                            isFreeProfile && activeLiveApiKey.isNotBlank() -> "무료 Live 전용 키 저장됨"
+                            isFreeProfile -> "비우면 무료 일반 키 사용"
+                            activeLiveApiKey.isBlank() && activeLiveSameProvider -> "비우면 일반 모델 키 공유"
+                            activeLiveSameProvider -> "유료 Live 전용 키 저장됨"
+                            else -> sub
+                        }
+                        val showLiveCheck = !isFreeProfile && !activeLiveSameProvider
                         RowFrame(
                             stringResource(R.string.ai_key),
                             onClick = { sheet = "live_key" },
-                            value = masked(config.liveApiKey) ?: stringResource(R.string.settings_not_set),
-                            sub = sub, problem = fix?.words ?: problem, busy = liveCheck == KeyCheck.Checking,
-                            below = fix?.action?.let { label -> { ActionPill(label, fix.run, Modifier.padding(top = 8.dp), quiet = true) } },
+                            value = masked(activeLiveApiKey) ?: stringResource(R.string.settings_not_set),
+                            sub = liveKeySub,
+                            problem = if (showLiveCheck) fix?.words ?: problem else null,
+                            busy = showLiveCheck && liveCheck == KeyCheck.Checking,
+                            below = if (showLiveCheck) fix?.action?.let { label -> { ActionPill(label, fix.run, Modifier.padding(top = 8.dp), quiet = true) } } else null,
                         ) {
                             Icon(VisorIcons.Chevron, null, Modifier.padding(start = 8.dp).size(16.dp), tint = Visor.colors.textTertiary)
                         }
                     } else null,
                     if (liveProvider != null) row {
+                        val liveModelShown = activeLiveModel.ifBlank { liveProvider.liveDefaultModel }.removePrefix("models/")
                         ValueRow(
                             stringResource(R.string.ai_model),
-                            modelWords(config.effectiveLiveModel.removePrefix("models/")).ifEmpty { stringResource(R.string.settings_not_set) },
+                            modelWords(liveModelShown).ifEmpty { stringResource(R.string.settings_not_set) },
                             onClick = { sheet = "live_model" },
                         )
                     } else null,
                     if (liveProvider != null) row {
                         val liveVoiceValue = if (liveProvider == Provider.GEMINI) {
-                            val normalized = normalizeGeminiVoiceId(config.liveVoice)
+                            val normalized = normalizeGeminiVoiceId(activeLiveVoice)
                             if (normalized.isEmpty()) {
                                 val followId = normalizeGeminiVoiceId(config.ttsVoice).ifBlank { "Kore" }
                                 "일반 모델 따라가기 ($followId)"
@@ -561,14 +604,14 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                                 koreanVoicePreset(normalized)?.label ?: normalized
                             }
                         } else {
-                            config.liveVoice.trim().ifEmpty {
+                            activeLiveVoice.trim().ifEmpty {
                                 liveProvider.liveDefaultVoice.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_default_model, it) }
                                     ?: stringResource(R.string.ai_tts_voice_default)
                             }
                         }
                         val liveVoiceSub = if (liveProvider == Provider.GEMINI) {
-                            val normalized = normalizeGeminiVoiceId(config.liveVoice)
-                            val rawTrim = config.liveVoice.trim()
+                            val normalized = normalizeGeminiVoiceId(activeLiveVoice)
+                            val rawTrim = activeLiveVoice.trim()
                             when {
                                 rawTrim.isNotEmpty() && normalized.isEmpty() ->
                                     "기존 값($rawTrim) 대신 일반 모델 음성 자동 적용 · 선택형 · 미리듣기"
@@ -585,6 +628,70 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                             liveVoiceValue,
                             sub = liveVoiceSub,
                             onClick = { sheet = "live_voice" },
+                        )
+                    } else null,
+                )
+            }
+        }
+        item(key = "translate_ai") {
+            val trProvider = activeTranslateProvider
+            Column {
+                SectionLabel("번역 모델 ($tierLabel)")
+                Rows(
+                    {
+                        ValueRow(
+                            stringResource(R.string.ai_provider),
+                            trProvider?.let { providerName(it) } ?: stringResource(R.string.ai_same_model),
+                            sub = if (trProvider == null) "탭해서 전용 번역 제공업체·API 키·모델·음성 설정" else null,
+                            onClick = { sheet = "translate_provider" },
+                        )
+                    },
+                    if (trProvider == Provider.OPENAI_COMPATIBLE) row {
+                        ValueRow(stringResource(R.string.ai_base_url), activeTranslateBaseUrl, onClick = { sheet = "translate_url" })
+                    } else null,
+                    if (trProvider != null) row {
+                        val trKeySub = if (activeTranslateApiKey.isNotBlank()) {
+                            "번역($tierLabel) 전용 키 저장됨"
+                        } else {
+                            "비우면 Live/일반($tierLabel) 키 공유"
+                        }
+                        RowFrame(
+                            stringResource(R.string.ai_key),
+                            onClick = { sheet = "translate_key" },
+                            value = masked(activeTranslateApiKey) ?: stringResource(R.string.settings_not_set),
+                            sub = trKeySub,
+                        ) {
+                            Icon(VisorIcons.Chevron, null, Modifier.padding(start = 8.dp).size(16.dp), tint = Visor.colors.textTertiary)
+                        }
+                    } else null,
+                    if (trProvider != null) row {
+                        val trModelShown = activeTranslateModel.ifBlank { trProvider.liveDefaultModel }.removePrefix("models/")
+                        ValueRow(
+                            stringResource(R.string.ai_model),
+                            modelWords(trModelShown).ifEmpty { stringResource(R.string.settings_not_set) },
+                            onClick = { sheet = "translate_model" },
+                        )
+                    } else null,
+                    if (trProvider != null) row {
+                        val trVoiceValue = if (trProvider == Provider.GEMINI) {
+                            val normalized = normalizeGeminiVoiceId(activeTranslateVoice)
+                            if (normalized.isEmpty()) {
+                                val followId = normalizeGeminiVoiceId(config.ttsVoice).ifBlank { "Kore" }
+                                "일반 모델 따라가기 ($followId)"
+                            } else {
+                                koreanVoicePreset(normalized)?.label ?: normalized
+                            }
+                        } else {
+                            activeTranslateVoice.trim().ifEmpty {
+                                trProvider.liveDefaultVoice.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_default_model, it) }
+                                    ?: stringResource(R.string.ai_tts_voice_default)
+                            }
+                        }
+                        ValueRow(
+                            stringResource(R.string.ai_tts_voice),
+                            trVoiceValue,
+                            sub = "일반 모델 따라가기 · 한국어 추천 10종 · 미리듣기",
+                            onClick = { sheet = "translate_voice" },
                         )
                     } else null,
                 )
@@ -837,11 +944,17 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
             onDismiss = { sheet = null },
         )
         "key" -> TextSheet(
-            providerName(config.provider) + " · " + stringResource(R.string.ai_key), config.apiKey,
+            providerName(config.provider) + " · " + stringResource(R.string.ai_key) + " ($tierLabel)",
+            activeChatKey,
             onSave = { key ->
                 val cleaned = key.trim()
-                model.store.update { it.copy(apiKey = cleaned) }
-                ApiKeyFailover.retryPrimaryNow(config.copy(apiKey = cleaned))
+                if (isFreeProfile) {
+                    model.store.update { it.copy(freeApiKey = cleaned, backupApiKey = cleaned) }
+                    ApiKeyFailover.syncConfig(config.copy(freeApiKey = cleaned, backupApiKey = cleaned))
+                } else {
+                    model.store.update { it.copy(apiKey = cleaned) }
+                    ApiKeyFailover.retryPrimaryNow(config.copy(apiKey = cleaned))
+                }
             },
             onDismiss = { sheet = null }, secret = true, keyboard = KeyboardType.Password,
             sub = config.provider.keys.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_key_where, Uri.parse(it).host.orEmpty()) },
@@ -856,8 +969,8 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
             providerName(config.provider) + " · 보조(무료) API 키", config.backupApiKey,
             onSave = { key ->
                 val cleaned = key.trim()
-                model.store.update { it.copy(backupApiKey = cleaned) }
-                ApiKeyFailover.syncConfig(config.copy(backupApiKey = cleaned))
+                model.store.update { it.copy(backupApiKey = cleaned, freeApiKey = cleaned) }
+                ApiKeyFailover.syncConfig(config.copy(backupApiKey = cleaned, freeApiKey = cleaned))
             },
             onDismiss = { sheet = null }, secret = true, keyboard = KeyboardType.Password,
             sub = "기본(유료) 키의 크레딧 소진(402)·한도 초과(429) 시 전환되며, 크레딧 복구 후 자동으로 유료 키를 우선 사용합니다.",
@@ -994,38 +1107,62 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
         "model", "lines" -> {
             val lines = sheet == "lines"
             ModelSheet(
-                title = stringResource(if (lines) R.string.ai_lines_model else R.string.ai_model),
+                title = stringResource(if (lines) R.string.ai_lines_model else R.string.ai_model) + " ($tierLabel)",
                 check = check,
-                current = if (lines) config.linesModel else config.model,
+                current = if (lines) activeChatLinesModel else activeChatModel,
                 emptyLabel = if (lines) stringResource(R.string.ai_same_model)
                     else config.provider.defaultModel.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_default_model, modelWords(it)) },
-                onPick = { id -> model.store.update { if (lines) it.copy(linesModel = id) else it.copy(model = id) } },
+                onPick = { id ->
+                    model.store.update {
+                        if (isFreeProfile) {
+                            if (lines) it.copy(freeLinesModel = id) else it.copy(freeModel = id)
+                        } else {
+                            if (lines) it.copy(linesModel = id) else it.copy(model = id)
+                        }
+                    }
+                },
                 onDismiss = { sheet = null },
             )
         }
+        "free_url" -> TextSheet(
+            "모델 (무료) · " + stringResource(R.string.ai_base_url),
+            activeChatBaseUrl,
+            onSave = { url -> model.store.update { it.copy(freeBaseUrl = url.trim()) } },
+            onDismiss = { sheet = null }, keyboard = KeyboardType.Uri, valid = ::isWebAddress,
+        )
         "live_provider" -> ChoiceSheet<Provider?>(
-            stringResource(R.string.meta_ai_live_ai) + " · " + stringResource(R.string.ai_provider),
+            "Live ($tierLabel) · " + stringResource(R.string.ai_provider),
             listOf(Triple<Provider?, String, String?>(null, stringResource(R.string.ai_same_model), stringResource(R.string.ai_live_same_sub))) +
                 Provider.liveProviders.map { p ->
                     val detail = if (p == Provider.OPENAI_COMPATIBLE) stringResource(R.string.ai_openai_compatible) else stringResource(R.string.ai_live_audio_sub)
                     Triple(p as Provider?, providerName(p), detail)
                 },
-            config.liveProvider,
-            onPick = model.store::switchLiveProvider,
+            activeLiveProvider,
+            onPick = { p ->
+                if (isFreeProfile) model.store.switchFreeLiveProvider(p)
+                else model.store.switchLiveProvider(p)
+            },
             onDismiss = { sheet = null },
         )
         "live_url" -> TextSheet(
-            stringResource(R.string.meta_ai_live_ai) + " · " + stringResource(R.string.ai_base_url),
-            config.liveBaseUrl,
-            onSave = { url -> model.store.update { it.copy(liveBaseUrl = url.trim()) } },
+            "Live ($tierLabel) · " + stringResource(R.string.ai_base_url),
+            activeLiveBaseUrl,
+            onSave = { url ->
+                val u = url.trim()
+                model.store.update { if (isFreeProfile) it.copy(freeLiveBaseUrl = u) else it.copy(liveBaseUrl = u) }
+            },
             onDismiss = { sheet = null }, keyboard = KeyboardType.Uri, valid = ::isWebAddress,
         )
         "live_key" -> {
-            val liveProvider = config.liveProvider
+            val liveProvider = activeLiveProvider
             if (liveProvider != null) {
                 TextSheet(
-                    providerName(liveProvider) + " · " + stringResource(R.string.ai_key), config.liveApiKey,
-                    onSave = { key -> model.store.update { it.copy(liveApiKey = key.trim()) } },
+                    "Live ($tierLabel) · " + providerName(liveProvider) + " · " + stringResource(R.string.ai_key),
+                    activeLiveApiKey,
+                    onSave = { key ->
+                        val k = key.trim()
+                        model.store.update { if (isFreeProfile) it.copy(freeLiveApiKey = k) else it.copy(liveApiKey = k) }
+                    },
                     onDismiss = { sheet = null }, secret = true, keyboard = KeyboardType.Password,
                     sub = liveProvider.keys.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_key_where, Uri.parse(it).host.orEmpty()) },
                     extra = { set ->
@@ -1038,25 +1175,121 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
             }
         }
         "live_model" -> {
-            val liveProvider = config.liveProvider
+            val liveProvider = activeLiveProvider
             if (liveProvider != null) {
                 ModelSheet(
-                    title = stringResource(R.string.meta_ai_live_ai) + " · " + stringResource(R.string.ai_model),
-                    check = liveModelCheck(if (config.liveSameProvider) check else liveCheck, liveProvider),
-                    current = config.liveModel.removePrefix("models/"),
+                    title = "Live ($tierLabel) · " + stringResource(R.string.ai_model),
+                    check = liveModelCheck(if (activeLiveSameProvider && activeLiveApiKey.isBlank()) check else liveCheck, liveProvider),
+                    current = activeLiveModel.removePrefix("models/"),
                     emptyLabel = liveProvider.liveDefaultModel.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_default_model, it) },
-                    onPick = { id -> model.store.update { it.copy(liveModel = id.removePrefix("models/")) } },
+                    onPick = { id ->
+                        val m = id.removePrefix("models/")
+                        model.store.update { if (isFreeProfile) it.copy(freeLiveModel = m) else it.copy(liveModel = m) }
+                    },
                     onDismiss = { sheet = null },
                 )
             }
         }
         "live_voice" -> {
-            val liveProvider = config.liveProvider
+            val liveProvider = activeLiveProvider
             if (liveProvider != null) {
+                val sheetCfg = if (isFreeProfile) {
+                    config.copy(
+                        liveProvider = liveProvider,
+                        liveApiKey = activeLiveApiKey,
+                        liveBaseUrl = activeLiveBaseUrl,
+                        liveModel = activeLiveModel,
+                        liveVoice = activeLiveVoice,
+                    )
+                } else config
                 LiveVoiceSheet(
-                    config = config,
+                    config = sheetCfg,
                     provider = liveProvider,
-                    onPick = { name -> model.store.update { it.copy(liveVoice = name) } },
+                    onPick = { name ->
+                        model.store.update { if (isFreeProfile) it.copy(freeLiveVoice = name) else it.copy(liveVoice = name) }
+                    },
+                    onDismiss = { sheet = null },
+                )
+            }
+        }
+        "translate_provider" -> ChoiceSheet<Provider?>(
+            "번역 모델 ($tierLabel) · " + stringResource(R.string.ai_provider),
+            listOf(Triple<Provider?, String, String?>(null, stringResource(R.string.ai_same_model), "Live/일반 설정을 그대로 따라갑니다")) +
+                Provider.liveProviders.map { p ->
+                    val detail = if (p == Provider.OPENAI_COMPATIBLE) stringResource(R.string.ai_openai_compatible) else stringResource(R.string.ai_live_audio_sub)
+                    Triple(p as Provider?, providerName(p), detail)
+                },
+            activeTranslateProvider,
+            onPick = { p ->
+                model.store.update {
+                    if (isFreeProfile) it.copy(freeTranslateProvider = p) else it.copy(translateProvider = p)
+                }
+            },
+            onDismiss = { sheet = null },
+        )
+        "translate_url" -> TextSheet(
+            "번역 모델 ($tierLabel) · " + stringResource(R.string.ai_base_url),
+            activeTranslateBaseUrl,
+            onSave = { url ->
+                val u = url.trim()
+                model.store.update { if (isFreeProfile) it.copy(freeTranslateBaseUrl = u) else it.copy(translateBaseUrl = u) }
+            },
+            onDismiss = { sheet = null }, keyboard = KeyboardType.Uri, valid = ::isWebAddress,
+        )
+        "translate_key" -> {
+            val trProvider = activeTranslateProvider
+            if (trProvider != null) {
+                TextSheet(
+                    "번역 모델 ($tierLabel) · " + providerName(trProvider) + " · " + stringResource(R.string.ai_key),
+                    activeTranslateApiKey,
+                    onSave = { key ->
+                        val k = key.trim()
+                        model.store.update { if (isFreeProfile) it.copy(freeTranslateApiKey = k) else it.copy(translateApiKey = k) }
+                    },
+                    onDismiss = { sheet = null }, secret = true, keyboard = KeyboardType.Password,
+                    sub = trProvider.keys.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_key_where, Uri.parse(it).host.orEmpty()) },
+                    extra = { set ->
+                        ActionPill(stringResource(R.string.ai_paste), { paste(context)?.let { set(it.trim()) } }, quiet = true)
+                        if (trProvider.keys.isNotEmpty()) {
+                            ActionPill(stringResource(R.string.ai_get_key), { openInBrowser(context, trProvider.keys) }, quiet = true)
+                        }
+                    },
+                )
+            }
+        }
+        "translate_model" -> {
+            val trProvider = activeTranslateProvider
+            if (trProvider != null) {
+                val trCheck = if (trProvider == config.liveProvider && !config.liveSameProvider) liveCheck else check
+                ModelSheet(
+                    title = "번역 모델 ($tierLabel) · " + stringResource(R.string.ai_model),
+                    check = liveModelCheck(trCheck, trProvider),
+                    current = activeTranslateModel.removePrefix("models/"),
+                    emptyLabel = trProvider.liveDefaultModel.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_default_model, it) },
+                    onPick = { id ->
+                        val m = id.removePrefix("models/")
+                        model.store.update { if (isFreeProfile) it.copy(freeTranslateModel = m) else it.copy(translateModel = m) }
+                    },
+                    onDismiss = { sheet = null },
+                )
+            }
+        }
+        "translate_voice" -> {
+            val trProvider = activeTranslateProvider
+            if (trProvider != null) {
+                val trCfg = config.copy(
+                    liveProvider = trProvider,
+                    liveApiKey = activeTranslateApiKey.ifBlank { activeLiveApiKey.ifBlank { activeChatKey } },
+                    liveBaseUrl = activeTranslateBaseUrl,
+                    liveModel = activeTranslateModel,
+                    liveVoice = activeTranslateVoice,
+                )
+                LiveVoiceSheet(
+                    config = trCfg,
+                    provider = trProvider,
+                    onPick = { name ->
+                        model.store.update { if (isFreeProfile) it.copy(freeTranslateVoice = name) else it.copy(translateVoice = name) }
+                    },
                     onDismiss = { sheet = null },
                 )
             }

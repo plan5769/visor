@@ -74,7 +74,11 @@ import com.macedonga.visor.R
 import com.macedonga.visor.core.assistant.AssistantConfig
 import com.macedonga.visor.core.assistant.AssistantPhase
 import com.macedonga.visor.core.assistant.ExternalAiSlot
+import com.macedonga.visor.core.assistant.KeySwitchMode
+import com.macedonga.visor.core.assistant.LocalTtsCatalog
 import com.macedonga.visor.core.assistant.RoutingMode
+import com.macedonga.visor.core.assistant.TtsPath
+import com.macedonga.visor.core.assistant.koreanVoicePreset
 import com.macedonga.visor.core.connection.GlassesLink
 import com.macedonga.visor.core.connection.GlassesState
 import com.macedonga.visor.core.design.Visor
@@ -596,8 +600,42 @@ fun AiQuickSwitchCard(
     onLiveAi: () -> Unit,
     onTranslate: () -> Unit = {},
     modifier: Modifier = Modifier,
+    onSelectTier: (RoutingMode, KeySwitchMode) -> Unit = { mode, _ -> onSelectMode(mode) },
+    onLiveAiTier: (KeySwitchMode) -> Unit = { onLiveAi() },
 ) {
     val colors = Visor.colors
+    val isFreeTier = config.keySwitchMode == KeySwitchMode.MANUAL_FREE
+    val paidTarget = if (config.autoKeySwitch) KeySwitchMode.AUTO_PAID_FIRST else KeySwitchMode.MANUAL_PAID
+    val tierWord = if (isFreeTier) "무료" else "유료"
+    val chatModelLabel = (if (isFreeTier) config.freeModel.ifBlank { config.answerModel } else config.answerModel)
+        .removePrefix("models/")
+    val liveModelLabel = (if (isFreeTier) config.freeLiveModel.ifBlank { config.effectiveLiveModel } else config.effectiveLiveModel)
+        .removePrefix("models/")
+    val trModelLabel = (if (isFreeTier) config.freeTranslateModel else config.translateModel)
+        .ifBlank { liveModelLabel }
+        .removePrefix("models/")
+
+    val modeSummary = when {
+        translateActive -> "Gemini 실시간 통역 / $trModelLabel 적용중"
+        liveActive -> "Live AI $tierWord / $liveModelLabel 적용중"
+        config.routingMode == RoutingMode.OCI_EXTERNAL -> "외부 OCI / ${config.externalAiSlot.label} 적용중"
+        else -> "Gemini $tierWord / $chatModelLabel 적용중"
+    }
+    val voiceSummary = when (config.tts) {
+        TtsPath.LOCAL -> {
+            val pack = LocalTtsCatalog.find(config.localTtsModel)
+            val speaker = pack?.let { LocalTtsCatalog.voiceLabel(it, config.localTtsVoice) }
+                ?: "화자 ${(config.localTtsVoice.toIntOrNull() ?: 0) + 1}"
+            "오프라인 / $speaker"
+        }
+        TtsPath.CLOUD -> {
+            val label = koreanVoicePreset(config.ttsVoice)?.label
+                ?: config.ttsVoice.ifBlank { "기본" }
+            "클라우드 / $label"
+        }
+        TtsPath.PHONE -> "휴대폰 TTS"
+        TtsPath.GLASSES -> "안경 음성"
+    }
     val phaseText = when {
         translateActive -> "실시간 통역 중"
         liveActive -> "Live AI 실행 중"
@@ -608,13 +646,13 @@ fun AiQuickSwitchCard(
         phase == AssistantPhase.REGISTERING -> "연결 중"
         else -> "연결 대기"
     }
-    val activeDetail = when {
-        translateActive -> "실시간 통역 (한↔영) · 실행 중"
-        liveActive -> "Live AI · 실행 중"
-        config.routingMode == RoutingMode.GEMINI_DIRECT -> "${config.answerModel} · $phaseText"
-        config.routingMode == RoutingMode.OCI_EXTERNAL -> "${config.externalAiSlot.label} · $phaseText"
-        else -> "${config.answerModel} · $phaseText"
-    }
+
+    val geminiPaidSelected = !liveActive && !translateActive && config.routingMode == RoutingMode.GEMINI_DIRECT && !isFreeTier
+    val geminiFreeSelected = !liveActive && !translateActive && config.routingMode == RoutingMode.GEMINI_DIRECT && isFreeTier
+    val livePaidSelected = liveActive && !translateActive && !isFreeTier
+    val liveFreeSelected = liveActive && !translateActive && isFreeTier
+    val ociSelected = !liveActive && !translateActive && config.routingMode == RoutingMode.OCI_EXTERNAL
+
     Column(
         modifier
             .fillMaxWidth()
@@ -627,11 +665,12 @@ fun AiQuickSwitchCard(
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            Text("활성 모델", style = Visor.type.heading, color = colors.textPrimary)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("AI 모드 전환", style = Visor.type.heading, color = colors.textPrimary)
-                Text(activeDetail, style = Visor.type.label, color = colors.textSecondary, maxLines = 1)
+                Text("모드: $modeSummary", style = Visor.type.label, color = colors.textSecondary, maxLines = 1)
+                Text("음성: $voiceSummary · $phaseText", style = Visor.type.label, color = colors.textSecondary, maxLines = 1)
             }
             SmallSwitchPill(
                 label = if (checkingModel) "조회 중…" else "모델 확인",
@@ -641,32 +680,118 @@ fun AiQuickSwitchCard(
             )
         }
 
-        // Row 1: Primary routing mode selector (2 modes)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (mode in listOf(RoutingMode.GEMINI_DIRECT, RoutingMode.OCI_EXTERNAL)) {
-                val chosen = !liveActive && !translateActive && config.routingMode == mode
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(
                     Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(if (chosen) colors.textPrimary else colors.control)
-                        .clickable { if (!chosen) onSelectMode(mode) }
-                        .semantics { selected = chosen }
+                        .background(if (geminiPaidSelected) colors.textPrimary else colors.control)
+                        .clickable { if (!geminiPaidSelected) onSelectTier(RoutingMode.GEMINI_DIRECT, paidTarget) }
+                        .semantics { selected = geminiPaidSelected }
                         .padding(horizontal = 8.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        mode.label,
+                        "Gemini 유료",
                         style = Visor.type.label,
-                        color = if (chosen) colors.canvas else colors.textSecondary,
+                        color = if (geminiPaidSelected) colors.canvas else colors.textSecondary,
+                        maxLines = 1,
+                    )
+                }
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (geminiFreeSelected) colors.textPrimary else colors.control)
+                        .clickable { if (!geminiFreeSelected) onSelectTier(RoutingMode.GEMINI_DIRECT, KeySwitchMode.MANUAL_FREE) }
+                        .semantics { selected = geminiFreeSelected }
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "Gemini 무료",
+                        style = Visor.type.label,
+                        color = if (geminiFreeSelected) colors.canvas else colors.textSecondary,
+                        maxLines = 1,
+                    )
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (livePaidSelected) colors.textPrimary else colors.control)
+                        .clickable { onLiveAiTier(paidTarget) }
+                        .semantics { selected = livePaidSelected }
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (livePaidSelected) "● Live AI 유료" else "Live AI 유료",
+                        style = Visor.type.label,
+                        color = if (livePaidSelected) colors.canvas else colors.textPrimary,
+                        maxLines = 1,
+                    )
+                }
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (liveFreeSelected) colors.textPrimary else colors.control)
+                        .clickable { onLiveAiTier(KeySwitchMode.MANUAL_FREE) }
+                        .semantics { selected = liveFreeSelected }
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (liveFreeSelected) "● Live AI 무료" else "Live AI 무료",
+                        style = Visor.type.label,
+                        color = if (liveFreeSelected) colors.canvas else colors.textPrimary,
+                        maxLines = 1,
+                    )
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (translateActive) colors.textPrimary else colors.control)
+                        .clickable(onClick = onTranslate)
+                        .semantics { selected = translateActive }
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (translateActive) "● Gemini 실시간 통역" else "Gemini 실시간 통역",
+                        style = Visor.type.label,
+                        color = if (translateActive) colors.canvas else colors.textPrimary,
+                        maxLines = 1,
+                    )
+                }
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (ociSelected) colors.textPrimary else colors.control)
+                        .clickable { if (!ociSelected) onSelectMode(RoutingMode.OCI_EXTERNAL) }
+                        .semantics { selected = ociSelected }
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "외부 OCI",
+                        style = Visor.type.label,
+                        color = if (ociSelected) colors.canvas else colors.textSecondary,
                         maxLines = 1,
                     )
                 }
             }
         }
 
-        // Row 2: External AI provider slots (visible only in OCI 외부 AI mode)
-        AnimatedVisibility(visible = !liveActive && !translateActive && config.routingMode == RoutingMode.OCI_EXTERNAL) {
+        AnimatedVisibility(visible = ociSelected) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     Modifier
@@ -701,44 +826,6 @@ fun AiQuickSwitchCard(
                         color = colors.signal,
                     )
                 }
-            }
-        }
-
-        // Row 3: Live AI & dedicated Translate Mode
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(
-                Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (liveActive) colors.textPrimary else colors.control)
-                    .clickable(onClick = onLiveAi)
-                    .semantics { selected = liveActive }
-                    .padding(horizontal = 10.dp, vertical = 10.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    if (liveActive) "● Live AI 중" else "Live AI",
-                    style = Visor.type.label,
-                    color = if (liveActive) colors.canvas else colors.textPrimary,
-                    maxLines = 1,
-                )
-            }
-            Box(
-                Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (translateActive) colors.textPrimary else colors.control)
-                    .clickable(onClick = onTranslate)
-                    .semantics { selected = translateActive }
-                    .padding(horizontal = 10.dp, vertical = 10.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    if (translateActive) "● 실시간 통역 중" else "실시간 통역 (한↔영)",
-                    style = Visor.type.label,
-                    color = if (translateActive) colors.canvas else colors.textPrimary,
-                    maxLines = 1,
-                )
             }
         }
         // Inline active model lookup readout

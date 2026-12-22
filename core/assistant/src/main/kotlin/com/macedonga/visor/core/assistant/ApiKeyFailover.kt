@@ -316,12 +316,17 @@ object ApiKeyFailover {
     suspend fun <T> execute(
         config: AssistantConfig,
         call: suspend (apiKey: String) -> T,
-    ): T = controller.execute(
-        slotId = config.provider.name,
-        primaryKey = config.apiKey,
-        backupKey = config.backupApiKey,
-        enabled = config.autoKeySwitch,
-        baseCreditMinutes = config.keyRetryMinutes,
-        call = call,
-    )
+    ): T {
+        if (config.isManualFree) {
+            return call(config.freeApiKey.ifBlank { config.backupApiKey })
+        }
+        return controller.execute(
+            slotId = config.provider.name,
+            primaryKey = config.apiKey,
+            backupKey = config.backupApiKey,
+            enabled = config.autoKeySwitch,
+            baseCreditMinutes = config.keyRetryMinutes,
+            call = call,
+        )
+    }
 }

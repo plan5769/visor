@@ -568,6 +568,35 @@ fun HomeScreen(
                             haptics.toggle()
                             model.assistant.toggleTranslateMode()
                         },
+                        onSelectTier = { mode, target ->
+                            haptics.toggle()
+                            modelReport = null
+                            model.assistant.stopLiveAi("switched to ${mode.label}")
+                            model.assistantConfig.applyKeySwitchMode(target)
+                            model.assistantConfig.setRoutingMode(mode)
+                        },
+                        onLiveAiTier = { target ->
+                            haptics.toggle()
+                            modelReport = null
+                            val cur = model.assistantConfig.config.value
+                            val isLiveOnly = liveAiPhase.name !in setOf("OFF", "IDLE") && !translateMode
+                            val curFree = cur.keySwitchMode == com.macedonga.visor.core.assistant.KeySwitchMode.MANUAL_FREE
+                            val targetFree = target == com.macedonga.visor.core.assistant.KeySwitchMode.MANUAL_FREE
+                            if (isLiveOnly && curFree == targetFree) {
+                                model.assistant.stopLiveAi("toggled off in app")
+                            } else {
+                                model.assistantConfig.applyKeySwitchMode(target)
+                                if (isLiveOnly) {
+                                    model.assistant.stopLiveAi("switching live tier", returnToConversation = false)
+                                    scope.launch {
+                                        kotlinx.coroutines.delay(150)
+                                        model.assistant.startManualLiveAi(if (targetFree) "live free" else "live paid")
+                                    }
+                                } else {
+                                    model.assistant.startManualLiveAi(if (targetFree) "live free" else "live paid")
+                                }
+                            }
+                        },
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).appear(entrance, 4),
                     )
                 }

@@ -73,6 +73,27 @@ data class AssistantConfig(
     val autoKeySwitch: Boolean = false,
     // Minutes to wait after a credit (402) refusal before probing primary apiKey again.
     val keyRetryMinutes: Int = 15,
+    // Free-tier symmetric slots (keeps paid/primary slots untouched)
+    val freeApiKey: String = "",
+    val freeModel: String = "",
+    val freeLinesModel: String = "",
+    val freeBaseUrl: String = "",
+    val freeLiveProvider: Provider? = null,
+    val freeLiveApiKey: String = "",
+    val freeLiveBaseUrl: String = "https://api.openai.com/v1",
+    val freeLiveModel: String = "",
+    val freeLiveVoice: String = "",
+    // Dedicated translation slots (paid & free symmetric)
+    val translateProvider: Provider? = null,
+    val translateApiKey: String = "",
+    val translateBaseUrl: String = "https://api.openai.com/v1",
+    val translateModel: String = "",
+    val translateVoice: String = "",
+    val freeTranslateProvider: Provider? = null,
+    val freeTranslateApiKey: String = "",
+    val freeTranslateBaseUrl: String = "https://api.openai.com/v1",
+    val freeTranslateModel: String = "",
+    val freeTranslateVoice: String = "",
 ) {
     /** True when the auxiliary OCI / custom OpenAI-compatible server URL is configured. */
     val hasOciServer: Boolean get() = phraseBaseUrl.isNotBlank()
@@ -86,9 +107,13 @@ data class AssistantConfig(
     /** Configuration targeting the auxiliary OCI router, or null while no URL is configured. */
     val ociConfig: AssistantConfig? get() = if (phraseBaseUrl.isBlank()) null
         else copy(
+            keySwitchMode = KeySwitchMode.MANUAL_PAID,
             provider = Provider.OPENAI_COMPATIBLE,
             baseUrl = phraseBaseUrl,
             apiKey = phraseApiKey,
+            backupApiKey = "",
+            autoKeySwitch = false,
+            freeApiKey = "",
             model = effectiveOciModel,
             linesModel = "",
         )
@@ -97,10 +122,12 @@ data class AssistantConfig(
     val phraseConfig: AssistantConfig? get() = ociConfig
 
     /** A model can answer: a service needs its key or sign-in, an OpenAI-compatible server may need neither. */
+    val isManualFree: Boolean get() = keySwitchMode == KeySwitchMode.MANUAL_FREE
+
     val hasModel: Boolean get() = (routingMode == RoutingMode.OCI_EXTERNAL && hasOciServer) || when (provider) {
         Provider.OPENAI_COMPATIBLE -> true
         Provider.CHATGPT -> chatGpt.isNotEmpty()
-        else -> apiKey.isNotBlank()
+        else -> if (isManualFree) freeApiKey.ifBlank { backupApiKey }.isNotBlank() else apiKey.isNotBlank()
     }
 
     /** The API address: the service's own, or the one typed in for an OpenAI-compatible server. */
@@ -112,7 +139,7 @@ data class AssistantConfig(
     /** Live AI uses the same provider as the main model, so its key and server address are shared. */
     val liveSameProvider: Boolean get() = liveProvider != null && liveProvider == provider
 
-    val effectiveLiveKey: String get() = if (liveSameProvider) apiKey else liveApiKey
+    val effectiveLiveKey: String get() = if (liveSameProvider) liveApiKey.ifBlank { apiKey } else liveApiKey
 
     val effectiveLiveApi: String get() = when (val p = liveProvider) {
         null -> ""
@@ -135,6 +162,41 @@ data class AssistantConfig(
         null -> false
         Provider.OPENAI_COMPATIBLE -> effectiveLiveApi.isNotBlank() && effectiveLiveModel.isNotBlank()
         else -> effectiveLiveKey.isNotBlank() && effectiveLiveModel.isNotBlank()
+    }
+
+    /** Chat config projected onto the active tier (Paid vs MANUAL_FREE). */
+    val activeChatConfig: AssistantConfig get() {
+        if (!isManualFree) return this
+        val fKey = freeApiKey.ifBlank { backupApiKey }
+        return copy(
+            apiKey = fKey,
+            freeApiKey = fKey,
+            baseUrl = freeBaseUrl.ifBlank { baseUrl },
+            model = freeModel.ifBlank { model },
+            linesModel = freeLinesModel.ifBlank { linesModel },
+        )
+    }
+
+    /** Live AI config projected onto the active tier (Paid vs MANUAL_FREE). */
+    val activeLiveConfig: AssistantConfig get() {
+        if (!isManualFree) return this
+        val p = freeLiveProvider ?: return copy(liveProvider = null)
+        val freeChatKey = freeApiKey.ifBlank { backupApiKey }
+        val resolvedKey = when {
+            freeLiveApiKey.isNotBlank() -> freeLiveApiKey
+            p == provider -> freeChatKey
+            else -> ""
+        }
+        return copy(
+            apiKey = freeChatKey,
+            freeApiKey = freeChatKey,
+            baseUrl = freeBaseUrl.ifBlank { baseUrl },
+            liveProvider = p,
+            liveApiKey = resolvedKey,
+            liveBaseUrl = freeLiveBaseUrl.ifBlank { liveBaseUrl },
+            liveModel = freeLiveModel,
+            liveVoice = freeLiveVoice,
+        )
     }
 }
 
@@ -239,12 +301,26 @@ class AssistantConfigStore(context: Context) {
         val c = _config.value
         if (c.provider == to) return
         val slots = runCatching { JSONObject(prefs.getString(SLOTS, null) ?: "{}") }.getOrDefault(JSONObject())
-        slots.put(c.provider.name, JSONObject().put("key", c.apiKey).put("backupKey", c.backupApiKey).put("model", c.model).put("lines", c.linesModel))
+        slots.put(
+            c.provider.name,
+            JSONObject()
+                .put("key", c.apiKey)
+                .put("backupKey", c.backupApiKey)
+                .put("model", c.model)
+                .put("lines", c.linesModel)
+                .put("freeKey", c.freeApiKey)
+                .put("freeModel", c.freeModel)
+                .put("freeLines", c.freeLinesModel)
+                .put("freeUrl", c.freeBaseUrl),
+        )
         prefs.edit().putString(SLOTS, slots.toString()).apply()
         val slot = slots.optJSONObject(to.name)
         // If Live AI was sharing the old provider's key, keep that key on Live AI now that the main provider moved.
         val carriedLiveKey = if (c.liveProvider == c.provider && c.liveApiKey.isBlank()) c.apiKey else c.liveApiKey
         val carriedLiveUrl = if (c.liveProvider == Provider.OPENAI_COMPATIBLE && c.provider == Provider.OPENAI_COMPATIBLE) c.baseUrl else c.liveBaseUrl
+        val freeChatKey = c.freeApiKey.ifBlank { c.backupApiKey }
+        val carriedFreeLiveKey = if (c.freeLiveProvider == c.provider && c.freeLiveApiKey.isBlank()) freeChatKey else c.freeLiveApiKey
+        val carriedFreeLiveUrl = if (c.freeLiveProvider == Provider.OPENAI_COMPATIBLE && c.provider == Provider.OPENAI_COMPATIBLE) c.freeBaseUrl.ifBlank { c.baseUrl } else c.freeLiveBaseUrl
         update {
             it.copy(
                 provider = to,
@@ -252,8 +328,14 @@ class AssistantConfigStore(context: Context) {
                 backupApiKey = slot?.optString("backupKey").orEmpty(),
                 model = slot?.optString("model").orEmpty(),
                 linesModel = slot?.optString("lines").orEmpty(),
+                freeApiKey = slot?.optString("freeKey").orEmpty(),
+                freeModel = slot?.optString("freeModel").orEmpty(),
+                freeLinesModel = slot?.optString("freeLines").orEmpty(),
+                freeBaseUrl = slot?.optString("freeUrl").orEmpty(),
                 liveApiKey = carriedLiveKey,
                 liveBaseUrl = carriedLiveUrl,
+                freeLiveApiKey = carriedFreeLiveKey,
+                freeLiveBaseUrl = carriedFreeLiveUrl,
             )
         }
     }
@@ -284,6 +366,40 @@ class AssistantConfigStore(context: Context) {
                 liveModel = slot?.optString("model").orEmpty(),
                 liveVoice = slot?.optString("voice").orEmpty(),
                 liveBaseUrl = if (to == Provider.OPENAI_COMPATIBLE) slot?.optString("url")?.takeIf { u -> u.isNotBlank() } ?: it.liveBaseUrl else it.liveBaseUrl,
+            )
+        }
+    }
+
+    /** Another Free-tier Live AI provider, keeping its own key, model, voice and URL separate from paid slots. */
+    fun switchFreeLiveProvider(to: Provider?) {
+        val c = _config.value
+        if (c.freeLiveProvider == to) return
+        val freeLiveSlots = runCatching { JSONObject(prefs.getString("free_live_slots", null) ?: "{}") }.getOrDefault(JSONObject())
+        c.freeLiveProvider?.let { prev ->
+            freeLiveSlots.put(
+                prev.name,
+                JSONObject()
+                    .put("key", c.freeLiveApiKey)
+                    .put("model", c.freeLiveModel)
+                    .put("voice", c.freeLiveVoice)
+                    .put("url", c.freeLiveBaseUrl),
+            )
+            prefs.edit().putString("free_live_slots", freeLiveSlots.toString()).apply()
+        }
+        if (to == null) {
+            update { it.copy(freeLiveProvider = null) }
+            return
+        }
+        val slot = freeLiveSlots.optJSONObject(to.name)
+        update {
+            it.copy(
+                freeLiveProvider = to,
+                freeLiveApiKey = slot?.optString("key").orEmpty(),
+                freeLiveModel = slot?.optString("model").orEmpty(),
+                freeLiveVoice = slot?.optString("voice").orEmpty(),
+                freeLiveBaseUrl = if (to == Provider.OPENAI_COMPATIBLE) {
+                    slot?.optString("url")?.takeIf { u -> u.isNotBlank() } ?: it.freeLiveBaseUrl
+                } else it.freeLiveBaseUrl,
             )
         }
     }
@@ -366,6 +482,25 @@ class AssistantConfigStore(context: Context) {
             .putString("provider", next.provider.name)
             .putString("api_key", next.apiKey)
             .putString("backup_api_key", next.backupApiKey)
+            .putString("free_api_key", next.freeApiKey)
+            .putString("free_model", next.freeModel)
+            .putString("free_lines_model", next.freeLinesModel)
+            .putString("free_base_url", next.freeBaseUrl)
+            .putString("free_live_provider", next.freeLiveProvider?.name.orEmpty())
+            .putString("free_live_api_key", next.freeLiveApiKey)
+            .putString("free_live_base_url", next.freeLiveBaseUrl)
+            .putString("free_live_model", next.freeLiveModel)
+            .putString("free_live_voice", next.freeLiveVoice)
+            .putString("translate_provider", next.translateProvider?.name.orEmpty())
+            .putString("translate_api_key", next.translateApiKey)
+            .putString("translate_base_url", next.translateBaseUrl)
+            .putString("translate_model", next.translateModel)
+            .putString("translate_voice", next.translateVoice)
+            .putString("free_translate_provider", next.freeTranslateProvider?.name.orEmpty())
+            .putString("free_translate_api_key", next.freeTranslateApiKey)
+            .putString("free_translate_base_url", next.freeTranslateBaseUrl)
+            .putString("free_translate_model", next.freeTranslateModel)
+            .putString("free_translate_voice", next.freeTranslateVoice)
             .putBoolean("auto_key_switch", next.autoKeySwitch)
             .putInt("key_retry_minutes", next.keyRetryMinutes)
             .putString("model", next.model)
@@ -420,6 +555,25 @@ class AssistantConfigStore(context: Context) {
             provider = if (provider == Provider.OPENAI_COMPATIBLE) Provider.at(baseUrl) ?: provider else provider,
             apiKey = prefs.getString("api_key", d.apiKey).orEmpty(),
             backupApiKey = prefs.getString("backup_api_key", d.backupApiKey).orEmpty(),
+            freeApiKey = prefs.getString("free_api_key", d.freeApiKey).orEmpty(),
+            freeModel = prefs.getString("free_model", d.freeModel).orEmpty(),
+            freeLinesModel = prefs.getString("free_lines_model", d.freeLinesModel).orEmpty(),
+            freeBaseUrl = prefs.getString("free_base_url", d.freeBaseUrl).orEmpty(),
+            freeLiveProvider = prefs.getString("free_live_provider", "").orEmpty().takeIf { it.isNotBlank() }?.let { runCatching { Provider.valueOf(it) }.getOrNull() },
+            freeLiveApiKey = prefs.getString("free_live_api_key", d.freeLiveApiKey).orEmpty(),
+            freeLiveBaseUrl = prefs.getString("free_live_base_url", d.freeLiveBaseUrl).orEmpty(),
+            freeLiveModel = prefs.getString("free_live_model", d.freeLiveModel).orEmpty(),
+            freeLiveVoice = prefs.getString("free_live_voice", d.freeLiveVoice).orEmpty(),
+            translateProvider = prefs.getString("translate_provider", "").orEmpty().takeIf { it.isNotBlank() }?.let { runCatching { Provider.valueOf(it) }.getOrNull() },
+            translateApiKey = prefs.getString("translate_api_key", d.translateApiKey).orEmpty(),
+            translateBaseUrl = prefs.getString("translate_base_url", d.translateBaseUrl).orEmpty(),
+            translateModel = prefs.getString("translate_model", d.translateModel).orEmpty(),
+            translateVoice = prefs.getString("translate_voice", d.translateVoice).orEmpty(),
+            freeTranslateProvider = prefs.getString("free_translate_provider", "").orEmpty().takeIf { it.isNotBlank() }?.let { runCatching { Provider.valueOf(it) }.getOrNull() },
+            freeTranslateApiKey = prefs.getString("free_translate_api_key", d.freeTranslateApiKey).orEmpty(),
+            freeTranslateBaseUrl = prefs.getString("free_translate_base_url", d.freeTranslateBaseUrl).orEmpty(),
+            freeTranslateModel = prefs.getString("free_translate_model", d.freeTranslateModel).orEmpty(),
+            freeTranslateVoice = prefs.getString("free_translate_voice", d.freeTranslateVoice).orEmpty(),
             autoKeySwitch = prefs.getBoolean("auto_key_switch", d.autoKeySwitch),
             keyRetryMinutes = prefs.getInt("key_retry_minutes", d.keyRetryMinutes).coerceIn(1, 240),
             model = prefs.getString("model", d.model).orEmpty(),

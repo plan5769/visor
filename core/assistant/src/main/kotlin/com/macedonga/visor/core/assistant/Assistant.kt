@@ -510,12 +510,12 @@ class Assistant(
     }
 
     /** Stop an active Live AI or Translate Mode session from the app UI. */
-    fun stopLiveAi(reason: String = "stopped by user") {
+    fun stopLiveAi(reason: String = "stopped by user", returnToConversation: Boolean = true) {
         translateEpoch.incrementAndGet()
         translateTargetLang = null
         activeTranslateLang = null
         _translateMode.value = false
-        liveAi.end(reason)
+        liveAi.end(reason, returnToConversation = returnToConversation)
     }
 
     /** Toggle Live AI on/off from the Home card button. */
@@ -2249,24 +2249,48 @@ class Assistant(
 
     private suspend fun startLiveModelSession(locale: Locale, onFailed: () -> Unit): LiveModelSession? {
         val c = store.config.value
+        val chatCfg = c.activeChatConfig
+        val liveCfg = c.activeLiveConfig
         val targetLang = translateTargetLang
         translateTargetLang = null
         if (targetLang != null) {
             val myEpoch = translateEpoch.get()
-            val liveGeminiKey = if (c.liveProvider == Provider.GEMINI) c.effectiveLiveKey else ""
-            val geminiKey = liveGeminiKey.ifBlank { effectiveGeminiTtsKey(c) }
-            if (geminiKey.isBlank()) {
+            val trProvider = if (c.isManualFree) c.freeTranslateProvider else c.translateProvider
+            val trKeyRaw = if (c.isManualFree) c.freeTranslateApiKey else c.translateApiKey
+            val trBaseUrlRaw = if (c.isManualFree) c.freeTranslateBaseUrl else c.translateBaseUrl
+            val trModelRaw = if (c.isManualFree) c.freeTranslateModel else c.translateModel
+            val trVoiceRaw = if (c.isManualFree) c.freeTranslateVoice else c.translateVoice
+            val chosenProvider = trProvider ?: Provider.GEMINI
+            val liveSameAsChosen = liveCfg.liveProvider == chosenProvider
+            val fallbackKey = (if (liveSameAsChosen) liveCfg.effectiveLiveKey else "").ifBlank {
+                if (chosenProvider == Provider.GEMINI) {
+                    if (c.isManualFree) {
+                        if (chatCfg.provider == Provider.GEMINI) chatCfg.apiKey.trim() else ""
+                    } else {
+                        effectiveGeminiTtsKey(chatCfg)
+                    }
+                } else ""
+            }
+            val translateKey = trKeyRaw.ifBlank { fallbackKey }
+            if (chosenProvider != Provider.OPENAI_COMPATIBLE && translateKey.isBlank()) {
                 if (translateEpoch.get() == myEpoch) _translateMode.value = false
-                say("Translate mode failed: Gemini API key is missing")
+                say("Translate mode failed: ${chosenProvider.title} API key is missing")
                 return null
             }
-            val translateModel = c.effectiveLiveModel.takeIf {
-                c.liveProvider == Provider.GEMINI && it.isNotBlank()
-            } ?: "gemini-2.5-flash-native-audio-latest"
-            val translateConfig = c.copy(
-                liveProvider = Provider.GEMINI,
-                liveApiKey = geminiKey,
+            val translateModel = trModelRaw.ifBlank {
+                if (liveSameAsChosen) liveCfg.effectiveLiveModel else ""
+            }.ifBlank {
+                if (chosenProvider == Provider.GEMINI) "gemini-2.5-flash-native-audio-latest"
+                else chosenProvider.liveDefaultModel
+            }
+            val translateBaseUrl = trBaseUrlRaw.ifBlank { liveCfg.liveBaseUrl }
+            val translateConfig = liveCfg.copy(
+                liveProvider = chosenProvider,
+                liveApiKey = translateKey,
+                liveBaseUrl = translateBaseUrl,
+                baseUrl = if (chosenProvider == Provider.OPENAI_COMPATIBLE) translateBaseUrl else liveCfg.baseUrl,
                 liveModel = translateModel,
+                liveVoice = trVoiceRaw.ifBlank { liveCfg.liveVoice },
                 vision = false,
             )
             val enTarget = when (targetLang) {
@@ -2307,22 +2331,28 @@ class Assistant(
         }
         _translateMode.value = false
         activeTranslateLang = null
-        val provider = c.liveProvider ?: return null
-        if (!c.hasLiveModel) return null
-        val protocol = liveProtocolFor(provider, c.effectiveLiveModel)
+        val provider = liveCfg.liveProvider ?: run {
+            say("Live AI failed: ${if (c.isManualFree) "무료" else "유료"} Live 제공업체가 미설정 상태입니다.")
+            return null
+        }
+        if (!liveCfg.hasLiveModel) {
+            say("Live AI failed: ${if (c.isManualFree) "무료" else "유료"} ${provider.title} API 키 또는 모델이 비어 있습니다.")
+            return null
+        }
+        val protocol = liveProtocolFor(provider, liveCfg.effectiveLiveModel)
         val frameGrabber: suspend () -> ByteArray? = { runCatching { liveFrame() }.getOrNull()?.let(::toModelJpeg) }
-        val hasCamera = c.vision && provider != Provider.GROK
+        val hasCamera = liveCfg.vision && provider != Provider.GROK
         val capturePhoto = if (hasCamera && protocol != LiveProtocol.GEMINI) frameGrabber else null
         val note = when {
-            provider == Provider.GROK && c.vision ->
+            provider == Provider.GROK && liveCfg.vision ->
                 LIVE_AI_BRIEF.trim() + " This voice model cannot see the camera view; if the wearer asks about what they see, say so briefly."
-            !c.vision ->
+            !liveCfg.vision ->
                 "This is Live AI: a continuous spoken conversation. Camera use is turned off." +
                     if (liveAiDetailed()) LIVE_AI_DETAILED else LIVE_AI_BRIEF
             else -> liveAiNote()
         }
         val toolset = brain.liveTools(locale, note, hasCamera = hasCamera, capturePhoto = capturePhoto)
-        val session = LiveModelSession(scope, c, locale, toolset, LiveAudioPlayout(), frameGrabber, onSessionFailed = { onFailed() }, onUserTranscript = ::handleLiveUserSpeech)
+        val session = LiveModelSession(scope, liveCfg, locale, toolset, LiveAudioPlayout(), frameGrabber, onSessionFailed = { onFailed() }, onUserTranscript = ::handleLiveUserSpeech)
         session.start()
         return session
     }

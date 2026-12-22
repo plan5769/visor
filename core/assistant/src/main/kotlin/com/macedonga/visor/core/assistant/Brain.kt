@@ -314,7 +314,9 @@ class Brain(
     }
 
     private fun ready(): AssistantConfig =
-        config().also { check(it.hasModel) { "no API key is set" } }
+        config().activeChatConfig.also {
+            check(it.hasModel) { if (it.isManualFree) "no free API key is set" else "no API key is set" }
+        }
 
     /** One answer from the provider, through the API that can [search] and take [audio] when asked to. */
     private suspend fun ask(
@@ -715,7 +717,7 @@ class Brain(
         val id = model.removePrefix("models/")
         val url = "$GEMINI_API/models/$id:generateContent"
         suspend fun postGemini(b: JSONObject): JSONObject = ApiKeyFailover.execute(c) { k ->
-            val isFreeKey = c.backupApiKey.isNotBlank() && k == c.backupApiKey
+            val isFreeKey = c.isManualFree || (c.freeApiKey.isNotBlank() && k == c.freeApiKey) || (c.backupApiKey.isNotBlank() && k == c.backupApiKey)
             val panelBase = FreeUsageReporter.extractBaseUrl(c.baseUrl)
             try {
                 val res = post(url, mapOf("x-goog-api-key" to k), b)
@@ -1100,12 +1102,15 @@ suspend fun describeActiveModel(
     includeRemoteOci: Boolean = true,
     spoken: Boolean = true,
 ): String = withContext(Dispatchers.IO) {
-    val modeLabel = config.routingMode.label
+    val chatCfg = config.activeChatConfig
+    val liveCfg = config.activeLiveConfig
+    val tierWord = if (config.isManualFree) "무료" else "유료"
+    val modeLabel = if (config.routingMode == RoutingMode.GEMINI_DIRECT) "${config.routingMode.label} ($tierWord)" else config.routingMode.label
     val chatDesc = when (config.routingMode) {
         RoutingMode.OCI_EXTERNAL -> {
             val oci = config.ociConfig
             if (oci == null) {
-                "OCI 서버 주소 미설정 (기본 ${config.answerModel} 사용)"
+                "OCI 서버 주소 미설정 (기본 ${chatCfg.answerModel} 사용)"
             } else {
                 val slotLabel = config.externalAiSlot.label
                 val configuredModel = config.effectiveOciModel.ifBlank { "서버 기본값" }
@@ -1116,12 +1121,12 @@ suspend fun describeActiveModel(
                 "OCI 외부 AI ($slotLabel · $configuredModel$liveHint)"
             }
         }
-        RoutingMode.MULTI_AI_SYNTHESIS -> "${config.answerModel} (AI 취합 모드)"
-        RoutingMode.GEMINI_DIRECT -> config.answerModel
+        RoutingMode.MULTI_AI_SYNTHESIS -> "${chatCfg.answerModel} (AI 취합 모드)"
+        RoutingMode.GEMINI_DIRECT -> chatCfg.answerModel
     }
     val ttsModel = config.ttsModel.ifBlank { "기본 음성" }
     val ttsVoice = config.ttsVoice.ifBlank { DEFAULT_GEMINI_TTS_VOICE }
-    val liveDesc = if (config.hasLiveModel) config.effectiveLiveModel else "미설정"
+    val liveDesc = if (liveCfg.hasLiveModel) liveCfg.effectiveLiveModel else "미설정"
     if (spoken) {
         "현재 $modeLabel 모드이며, 대화 모델은 $chatDesc 입니다. 음성은 $ttsModel $ttsVoice 보이스, 라이브 모델은 $liveDesc 입니다."
     } else {
@@ -1135,16 +1140,17 @@ suspend fun searchAvailableModels(
     query: String = "",
     source: String = "auto",
 ): List<AvailableModel> = withContext(Dispatchers.IO) {
+    val chatCfg = config.activeChatConfig
     val normSource = source.trim().lowercase(Locale.ROOT)
     val results = ArrayList<AvailableModel>()
     val wantGemini = normSource == "gemini" || normSource == "all" ||
-        (normSource == "auto" && config.routingMode != RoutingMode.OCI_EXTERNAL && config.provider.search == WebSearch.GEMINI)
+        (normSource == "auto" && config.routingMode != RoutingMode.OCI_EXTERNAL && chatCfg.provider.search == WebSearch.GEMINI)
     val wantOci = (normSource == "oci" || normSource == "all" ||
         (normSource == "auto" && config.routingMode == RoutingMode.OCI_EXTERNAL)) && config.hasOciServer
 
     if (wantGemini) {
-        val key = (if (config.provider.search == WebSearch.GEMINI) config.apiKey.trim() else "")
-            .ifBlank { effectiveGeminiTtsKey(config) }
+        val key = (if (chatCfg.provider.search == WebSearch.GEMINI) chatCfg.apiKey.trim() else "")
+            .ifBlank { if (config.isManualFree) "" else effectiveGeminiTtsKey(chatCfg) }
         if (key.isNotBlank()) {
             runCatching {
                 val root = httpGetJson(
@@ -1194,11 +1200,11 @@ suspend fun searchAvailableModels(
 
     if (!wantGemini && !wantOci && (normSource == "auto" || normSource == "current")) {
         runCatching {
-            val (url, headers) = when (config.provider) {
-                Provider.CLAUDE -> "$ANTHROPIC_API/models" to anthropicHeaders(config.apiKey)
+            val (url, headers) = when (chatCfg.provider) {
+                Provider.CLAUDE -> "$ANTHROPIC_API/models" to anthropicHeaders(chatCfg.apiKey)
                 Provider.CHATGPT -> "" to emptyMap()
-                else -> (config.api.trimEnd('/') + "/models") to
-                    (if (config.apiKey.isBlank()) emptyMap() else mapOf("Authorization" to "Bearer ${config.apiKey.trim()}"))
+                else -> (chatCfg.api.trimEnd('/') + "/models") to
+                    (if (chatCfg.apiKey.isBlank()) emptyMap() else mapOf("Authorization" to "Bearer ${chatCfg.apiKey.trim()}"))
             }
             if (url.isNotBlank()) {
                 val root = httpGetJson(url, headers)
