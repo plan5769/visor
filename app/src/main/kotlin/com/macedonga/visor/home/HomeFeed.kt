@@ -695,7 +695,7 @@ fun AiQuickSwitchCard(
                     Text(
                         "Gemini 유료",
                         style = Visor.type.label,
-                        color = if (geminiPaidSelected) colors.canvas else colors.textSecondary,
+                        color = if (geminiPaidSelected) colors.canvas else colors.textPrimary.copy(alpha = 0.82f),
                         maxLines = 1,
                     )
                 }
@@ -784,7 +784,7 @@ fun AiQuickSwitchCard(
                     Text(
                         "외부 OCI",
                         style = Visor.type.label,
-                        color = if (ociSelected) colors.canvas else colors.textSecondary,
+                        color = if (ociSelected) colors.canvas else colors.textPrimary.copy(alpha = 0.82f),
                         maxLines = 1,
                     )
                 }
