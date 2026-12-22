@@ -193,6 +193,25 @@ internal class LiveAi(
     private val pipelineLock = Any()
     @Volatile private var pipelineEpoch = 0L
 
+    @Volatile private var quotaBlockedUntilMs = 0L
+    @Volatile private var lastQuotaReason = ""
+
+    private fun isQuotaFailure(reason: String?): Boolean {
+        val r = reason.orEmpty().lowercase()
+        return "quota" in r || "billing" in r || "429" in r || "resource_exhausted" in r
+    }
+
+    private fun handleLiveFailure(locale: Locale, rawReason: String) {
+        if (isQuotaFailure(rawReason)) {
+            quotaBlockedUntilMs = System.currentTimeMillis() + 60_000L
+            lastQuotaReason = rawReason
+            host.note("Live AI: quota exceeded, pausing auto-retry for 60s (no fallback to chat)")
+            end("quota exceeded", returnToConversation = false)
+            return
+        }
+        fallbackToEars(locale, rawReason)
+    }
+
     private fun startAudioPipeline(locale: Locale, id: String) {
         val myEpoch = synchronized(pipelineLock) { ++pipelineEpoch }
         stopAudioInputs()
@@ -225,17 +244,24 @@ internal class LiveAi(
             micDecoder = decoder
             liveStartJob = scope.launch {
                 val opened = try {
+                    val now = System.currentTimeMillis()
+                    if (now < quotaBlockedUntilMs) {
+                        val sec = ((quotaBlockedUntilMs - now) / 1000L).coerceAtLeast(1L)
+                        host.note("Live AI: quota cooldown (${sec}s left) - $lastQuotaReason")
+                        end("quota cooldown", returnToConversation = false)
+                        return@launch
+                    }
                     host.openLiveSession(locale) {
                         val same = active && interaction == id && pipelineEpoch == myEpoch
                         if (same) {
-                            scope.launch { fallbackToEars(locale, "live audio dropped") }
+                            scope.launch { handleLiveFailure(locale, "live audio dropped") }
                         }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     if (active && interaction == id && pipelineEpoch == myEpoch) {
-                        fallbackToEars(locale, "live model failed (${e.message})")
+                        handleLiveFailure(locale, "live model failed (${e.message})")
                     }
                     return@launch
                 }
