@@ -1422,7 +1422,7 @@ class Assistant(
                     completedId == liveAi.interaction ||
                     completedId == liveAi.sessionId
                 if (liveAi.active && !liveAi.manual && matchesLive) {
-                    if (!liveAi.manual) liveAi.end("the glasses completed the interaction")
+                    liveAi.end("the glasses completed the interaction")
                 }
             }
             EV_FRAME_KEEP_ALIVE_RESPONSE, EV_KEEP_MWA_ALIVE -> Unit
