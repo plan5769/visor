@@ -25,6 +25,7 @@ import kotlinx.coroutines.launch
 
 /** What Live AI needs from the assistant around it. */
 internal interface LiveAiHost {
+    fun quotaScopeKey(): String = "default"
     /** A NetEvent on the message channel. */
     suspend fun event(id: Int, body: ByteArray)
 
@@ -199,7 +200,7 @@ internal class LiveAi(
     @Volatile private var activeQuotaKey: String = "default"
 
     private fun currentQuotaKey(): String {
-        val raw = runCatching { host.quotaScopeKey() }.getOrNull()?.trim()
+        val raw = runCatching<String> { host.quotaScopeKey() }.getOrNull()?.trim()
         return if (raw.isNullOrEmpty()) "default" else raw
     }
 
