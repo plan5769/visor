@@ -714,7 +714,23 @@ class Brain(
     ): String {
         val id = model.removePrefix("models/")
         val url = "$GEMINI_API/models/$id:generateContent"
-        suspend fun postGemini(b: JSONObject): JSONObject = ApiKeyFailover.execute(c) { k -> post(url, mapOf("x-goog-api-key" to k), b) }
+        suspend fun postGemini(b: JSONObject): JSONObject = ApiKeyFailover.execute(c) { k ->
+            val isFreeKey = c.backupApiKey.isNotBlank() && k == c.backupApiKey
+            val panelBase = FreeUsageReporter.extractBaseUrl(c.baseUrl)
+            try {
+                val res = post(url, mapOf("x-goog-api-key" to k), b)
+                if (isFreeKey && panelBase.isNotEmpty()) {
+                    val tok = res.optJSONObject("usageMetadata")?.optInt("totalTokenCount", 0) ?: 0
+                    FreeUsageReporter.report(panelBase, tokens = tok, requests = 1, exhausted = false)
+                }
+                res
+            } catch (e: ModelRefused) {
+                if (isFreeKey && panelBase.isNotEmpty() && (e.code == 429 || e.why == Refusal.LIMIT)) {
+                    FreeUsageReporter.report(panelBase, tokens = 0, requests = 1, exhausted = true)
+                }
+                throw e
+            }
+        }
         val contents = JSONArray()
         for (e in past) {
             contents.put(geminiTurn("user", JSONArray().put(JSONObject().put("text", e.asked()))))
