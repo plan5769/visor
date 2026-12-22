@@ -2325,6 +2325,7 @@ class Assistant(
                 },
                 systemPromptOverride = prompt,
                 onUserTranscript = ::handleLiveUserSpeech,
+                localSynthesizer = ::synthesizeLocalLive,
             )
             session.start()
             return session
@@ -2352,7 +2353,7 @@ class Assistant(
             else -> liveAiNote()
         }
         val toolset = brain.liveTools(locale, note, hasCamera = hasCamera, capturePhoto = capturePhoto)
-        val session = LiveModelSession(scope, liveCfg, locale, toolset, LiveAudioPlayout(), frameGrabber, onSessionFailed = { onFailed() }, onUserTranscript = ::handleLiveUserSpeech)
+        val session = LiveModelSession(scope, liveCfg, locale, toolset, LiveAudioPlayout(), frameGrabber, onSessionFailed = { onFailed() }, onUserTranscript = ::handleLiveUserSpeech, localSynthesizer = ::synthesizeLocalLive)
         session.start()
         return session
     }
@@ -2828,6 +2829,11 @@ class Assistant(
     }
 
     /** The answer as audio: Cloud/Gemini TTS whenever selected or configured, with no silent fallback to phone TTS. */
+    private suspend fun synthesizeLocalLive(text: String): SpeechPcm {
+        val c = store.config.value
+        return LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, text)
+    }
+
     private suspend fun synthesise(text: String, locale: Locale): List<OpusPacket> {
         val c = store.config.value
         if (c.tts == TtsPath.LOCAL) {

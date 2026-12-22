@@ -88,11 +88,14 @@ internal class LiveModelSession(
     httpClient: OkHttpClient = defaultWsClient,
     private val systemPromptOverride: String? = null,
     private val onUserTranscript: (String) -> Boolean = { false },
+    private val localSynthesizer: (suspend (String) -> SpeechPcm)? = null,
 ) {
     @Volatile private var lastCommandTurn: Any? = null
     private val provider = checkNotNull(config.liveProvider) { "no live provider set" }
     private val model = config.effectiveLiveModel
     private val voice = config.effectiveLiveVoice
+    private val useLocalTts = isLocalLiveVoice(config.liveVoice) && localSynthesizer != null
+    @Volatile private var localTtsJob: Job? = null
     private val key = config.effectiveLiveKey
     private val api = config.effectiveLiveApi
     private val protocol = liveProtocolFor(provider, model)
@@ -198,6 +201,8 @@ internal class LiveModelSession(
         latestFrame = null
         videoJob?.cancel()
         idleTurnJob?.cancel()
+        localTtsJob?.cancel()
+        localTtsJob = null
         synchronized(micLock) {
             earlyAudio.clear()
             earlyBytes = 0
@@ -838,7 +843,7 @@ internal class LiveModelSession(
     }
 
     private fun emitPcmBytes(raw: ByteArray, rate: Int) {
-        if (raw.isEmpty() || closed.get()) return
+        if (useLocalTts || raw.isEmpty() || closed.get()) return
         val samples: ShortArray
         val turnId: String
         val q: String
@@ -867,18 +872,40 @@ internal class LiveModelSession(
     }
 
     private fun finishModelTurn() {
-        val turnId = synchronized(stateLock) {
+        val (turnId, q, a) = synchronized(stateLock) {
             carryByte = -1
             val turn = currentTurn ?: return
             turn.done = true
             syncTurnLocked(turn)
-            turn.id
+            Triple(turn.id, turn.question.toString().trim(), turn.answer.toString().trim())
+        }
+        if (useLocalTts) {
+            val synth = localSynthesizer
+            if (synth != null && a.isNotEmpty() && !closed.get()) {
+                localTtsJob?.cancel()
+                localTtsJob = scope.launch {
+                    try {
+                        val pcm = synth(a)
+                        if (closed.get() || pcm.samples.isEmpty()) return@launch
+                        playout.note("Live AI: 오프라인 음성 출력 (${a.length}자, ${pcm.rate}Hz)")
+                        playout.pushAudio(turnId, pcm.samples, pcm.rate, q, a)
+                        playout.finishAudio(turnId)
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (e: Exception) {
+                        playout.note("Live AI: 오프라인 TTS 실패 (${e.message})")
+                    }
+                }
+            }
+            return
         }
         playout.finishAudio(turnId)
     }
 
     private fun interruptTurn() {
         idleTurnJob?.cancel()
+        localTtsJob?.cancel()
+        localTtsJob = null
         synchronized(stateLock) {
             carryByte = -1
             val cur = currentTurn

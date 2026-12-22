@@ -149,7 +149,9 @@ data class AssistantConfig(
 
     val effectiveLiveModel: String get() = liveModel.ifBlank { liveProvider?.liveDefaultModel.orEmpty() }
 
-    val effectiveLiveVoice: String get() = when (val p = liveProvider) {
+    val usesLocalLiveVoice: Boolean get() = isLocalLiveVoice(liveVoice)
+
+    val effectiveLiveVoice: String get() = if (usesLocalLiveVoice) "" else when (val p = liveProvider) {
         Provider.GEMINI -> normalizeGeminiVoiceId(liveVoice).ifBlank {
             normalizeGeminiVoiceId(ttsVoice).ifBlank { DEFAULT_GEMINI_TTS_VOICE }
         }
@@ -681,6 +683,11 @@ class AssistantConfigStore(context: Context) {
         fun modelKey(c: AssistantConfig) = "${c.provider.name} ${c.answerModel}"
     }
 }
+
+const val LIVE_VOICE_LOCAL = "local"
+
+/** True when Live AI or Translate voice is set to use the on-device offline TTS engine. */
+fun isLocalLiveVoice(id: String): Boolean = id.trim().equals(LIVE_VOICE_LOCAL, ignoreCase = true)
 
 /** Normalizes a Gemini TTS / Live voice ID to canonical casing, or empty if unrecognized. */
 fun normalizeGeminiVoiceId(id: String): String {

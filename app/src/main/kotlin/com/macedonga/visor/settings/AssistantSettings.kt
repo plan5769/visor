@@ -86,6 +86,8 @@ import com.macedonga.visor.core.assistant.effectiveGeminiTtsKey
 import com.macedonga.visor.core.assistant.isCustomVoiceId
 import com.macedonga.visor.core.assistant.geminiLiveVoiceIds
 import com.macedonga.visor.core.assistant.koreanVoicePreset
+import com.macedonga.visor.core.assistant.LIVE_VOICE_LOCAL
+import com.macedonga.visor.core.assistant.isLocalLiveVoice
 import com.macedonga.visor.core.assistant.normalizeGeminiVoiceId
 import com.macedonga.visor.core.assistant.previewVoice
 import com.macedonga.visor.core.assistant.searchAvailableModels
@@ -645,33 +647,40 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                         )
                     } else null,
                     if (liveProvider != null) row {
-                        val liveVoiceValue = if (liveProvider == Provider.GEMINI) {
-                            val normalized = normalizeGeminiVoiceId(activeLiveVoice)
-                            if (normalized.isEmpty()) {
-                                val followId = normalizeGeminiVoiceId(config.ttsVoice).ifBlank { "Kore" }
-                                "일반 모델 따라가기 ($followId)"
-                            } else {
-                                koreanVoicePreset(normalized)?.label ?: normalized
+                        val liveVoiceValue = when {
+                            isLocalLiveVoice(activeLiveVoice) -> "오프라인(내장) 음성"
+                            liveProvider == Provider.GEMINI -> {
+                                val normalized = normalizeGeminiVoiceId(activeLiveVoice)
+                                if (normalized.isEmpty()) {
+                                    val followId = normalizeGeminiVoiceId(config.ttsVoice).ifBlank { "Kore" }
+                                    "일반 모델 따라가기 ($followId)"
+                                } else {
+                                    koreanVoicePreset(normalized)?.label ?: normalized
+                                }
                             }
-                        } else {
-                            activeLiveVoice.trim().ifEmpty {
-                                liveProvider.liveDefaultVoice.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_default_model, it) }
-                                    ?: stringResource(R.string.ai_tts_voice_default)
+                            else -> {
+                                activeLiveVoice.trim().ifEmpty {
+                                    liveProvider.liveDefaultVoice.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_default_model, it) }
+                                        ?: stringResource(R.string.ai_tts_voice_default)
+                                }
                             }
                         }
-                        val liveVoiceSub = if (liveProvider == Provider.GEMINI) {
-                            val normalized = normalizeGeminiVoiceId(activeLiveVoice)
-                            val rawTrim = activeLiveVoice.trim()
-                            when {
-                                rawTrim.isNotEmpty() && normalized.isEmpty() ->
-                                    "기존 값($rawTrim) 대신 일반 모델 음성 자동 적용 · 선택형 · 미리듣기"
-                                rawTrim.isNotEmpty() && rawTrim != normalized ->
-                                    "자동 보정: $rawTrim → $normalized · 선택형 · 미리듣기"
-                                else ->
-                                    "일반 모델 따라가기 · 한국어 추천 10종 · 전체 Gemini 선택 및 미리듣기"
+                        val liveVoiceSub = when {
+                            isLocalLiveVoice(activeLiveVoice) ->
+                                "기기 내장 오프라인 TTS · 일반 음성 설정 따라감"
+                            liveProvider == Provider.GEMINI -> {
+                                val normalized = normalizeGeminiVoiceId(activeLiveVoice)
+                                val rawTrim = activeLiveVoice.trim()
+                                when {
+                                    rawTrim.isNotEmpty() && normalized.isEmpty() ->
+                                        "기존 값($rawTrim) 대신 일반 모델 음성 자동 적용 · 선택형 · 미리듣기"
+                                    rawTrim.isNotEmpty() && rawTrim != normalized ->
+                                        "자동 보정: $rawTrim → $normalized · 선택형 · 미리듣기"
+                                    else ->
+                                        "오프라인(내장) · 일반 모델 따라가기 · 한국어 추천 10종 · 미리듣기"
+                                }
                             }
-                        } else {
-                            "선택형 보이스 목록"
+                            else -> "오프라인(내장) 또는 선택형 보이스 목록"
                         }
                         ValueRow(
                             stringResource(R.string.ai_tts_voice),
@@ -732,24 +741,36 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                         )
                     } else null,
                     if (trProvider != null) row {
-                        val trVoiceValue = if (trProvider == Provider.GEMINI) {
-                            val normalized = normalizeGeminiVoiceId(activeTranslateVoice)
-                            if (normalized.isEmpty()) {
-                                val followId = normalizeGeminiVoiceId(config.ttsVoice).ifBlank { "Kore" }
-                                "일반 모델 따라가기 ($followId)"
-                            } else {
-                                koreanVoicePreset(normalized)?.label ?: normalized
+                        val trVoiceValue = when {
+                            isLocalLiveVoice(activeTranslateVoice) -> "오프라인(내장) 음성"
+                            trProvider == Provider.GEMINI -> {
+                                val normalized = normalizeGeminiVoiceId(activeTranslateVoice)
+                                if (normalized.isEmpty()) {
+                                    val followId = normalizeGeminiVoiceId(config.ttsVoice).ifBlank { "Kore" }
+                                    "일반 모델 따라가기 ($followId)"
+                                } else {
+                                    koreanVoicePreset(normalized)?.label ?: normalized
+                                }
                             }
-                        } else {
-                            activeTranslateVoice.trim().ifEmpty {
-                                trProvider.liveDefaultVoice.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_default_model, it) }
-                                    ?: stringResource(R.string.ai_tts_voice_default)
+                            else -> {
+                                activeTranslateVoice.trim().ifEmpty {
+                                    trProvider.liveDefaultVoice.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_default_model, it) }
+                                        ?: stringResource(R.string.ai_tts_voice_default)
+                                }
                             }
+                        }
+                        val trVoiceSub = when {
+                            isLocalLiveVoice(activeTranslateVoice) ->
+                                "기기 내장 오프라인 TTS · 일반 음성 설정 따라감"
+                            activeTranslateVoice.trim().isEmpty() ->
+                                "오프라인(내장) · 일반 모델 따라가기 · 미리듣기"
+                            else ->
+                                "직접 지정됨 · 오프라인(내장) 선택 가능 · 미리듣기"
                         }
                         ValueRow(
                             stringResource(R.string.ai_tts_voice),
                             trVoiceValue,
-                            sub = "일반 모델 따라가기 · 한국어 추천 10종 · 미리듣기",
+                            sub = trVoiceSub,
                             onClick = { sheet = "translate_voice" },
                         )
                     } else null,
@@ -1678,8 +1699,72 @@ private fun LiveVoiceSheet(
     var previewError by remember { mutableStateOf<String?>(null) }
     var previewJob by remember { mutableStateOf<Job?>(null) }
 
+    val localContext = androidx.compose.ui.platform.LocalContext.current
+    val localStates by LocalTtsManager.states.collectAsStateWithLifecycle()
+    LaunchedEffect(localContext) { LocalTtsManager.refresh(localContext) }
+    val localPack = LocalTtsCatalog.find(config.localTtsModel)
+        ?.takeIf { localStates[it.id] is LocalTtsPackState.Installed }
+        ?: LocalTtsCatalog.packs.firstOrNull { localStates[it.id] is LocalTtsPackState.Installed }
+    val localVoiceDetail = localPack?.let {
+        "현재 설정: ${it.name} · ${LocalTtsCatalog.voiceLabel(it, config.localTtsVoice)}"
+    } ?: "설치된 오프라인 모델 없음 (음성 설정에서 다운로드)"
+    val isLocalSelected = isLocalLiveVoice(config.liveVoice)
+
     DisposableEffect(Unit) {
         onDispose { previewJob?.cancel() }
+    }
+
+    fun playLocalItem() {
+        previewJob?.cancel()
+        if (previewing == LIVE_VOICE_LOCAL) {
+            previewing = null
+            return
+        }
+        previewError = null
+        previewing = LIVE_VOICE_LOCAL
+        previewJob = scope.launch {
+            var track: android.media.AudioTrack? = null
+            try {
+                val pcm = LocalTtsManager.synthesize(localContext, config.localTtsModel, config.localTtsVoice, KOREAN_PREVIEW_SAMPLE)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val minBuf = android.media.AudioTrack.getMinBufferSize(
+                        pcm.rate,
+                        android.media.AudioFormat.CHANNEL_OUT_MONO,
+                        android.media.AudioFormat.ENCODING_PCM_16BIT,
+                    ).coerceAtLeast(pcm.samples.size * 2)
+                    val t = android.media.AudioTrack.Builder()
+                        .setAudioAttributes(
+                            android.media.AudioAttributes.Builder()
+                                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build(),
+                        )
+                        .setAudioFormat(
+                            android.media.AudioFormat.Builder()
+                                .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                                .setSampleRate(pcm.rate)
+                                .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
+                                .build(),
+                        )
+                        .setBufferSizeInBytes(minBuf)
+                        .setTransferMode(android.media.AudioTrack.MODE_STATIC)
+                        .build()
+                    track = t
+                    t.write(pcm.samples, 0, pcm.samples.size)
+                    t.play()
+                    val waitMs = (pcm.samples.size * 1000L / pcm.rate.coerceAtLeast(1)) + 150L
+                    kotlinx.coroutines.delay(waitMs)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                previewError = e.message ?: e.javaClass.simpleName
+            } finally {
+                runCatching { track?.stop() }
+                runCatching { track?.release() }
+                if (previewing == LIVE_VOICE_LOCAL) previewing = null
+            }
+        }
     }
 
     fun playGeminiItem(key: String, voiceId: String) {
@@ -1723,9 +1808,9 @@ private fun LiveVoiceSheet(
         SheetTitle(
             title,
             if (isGemini) {
-                "일반 모델 따라가기 또는 원하는 보이스를 선택하세요. 오른쪽 ▶ 미리듣기로 비교할 수 있습니다."
+                "오프라인(내장) 음성, 일반 모델 따라가기 또는 원하는 보이스를 선택하세요. 오른쪽 ▶ 미리듣기로 비교할 수 있습니다."
             } else {
-                "제공업체 기본값 또는 지원 보이스를 선택하세요."
+                "오프라인(내장) 음성, 제공업체 기본값 또는 지원 보이스를 선택하세요."
             },
         )
         if (previewError != null) {
@@ -1745,13 +1830,46 @@ private fun LiveVoiceSheet(
             val otherIds = geminiLiveVoiceIds().filter { v ->
                 v.lowercase() !in presetIds && (needle.isEmpty() || needle in v.lowercase())
             }
+            val localMatched = needle.isEmpty() || "오프라인".contains(needle) || "내장".contains(needle) || "local".contains(needle)
             LazyColumn(Modifier.heightIn(max = 560.dp)) {
+                if (localMatched) {
+                    item(key = "live_local") {
+                        VoicePreviewRow(
+                            name = "오프라인(내장) 음성",
+                            detail = localVoiceDetail,
+                            selected = isLocalSelected,
+                            playing = previewing == LIVE_VOICE_LOCAL,
+                            onPreview = { playLocalItem() },
+                            onPick = {
+                                previewJob?.cancel()
+                                onPick(LIVE_VOICE_LOCAL)
+                                onDismiss()
+                            },
+                        )
+                    }
+                }
                 if (needle.isEmpty()) {
+                    val modelDefaultId = normalizeGeminiVoiceId(provider.liveDefaultVoice).ifBlank { "Puck" }
+                    val modelDefaultLabel = koreanVoicePreset(modelDefaultId)?.label ?: modelDefaultId
+                    item(key = "live_model_default") {
+                        VoicePreviewRow(
+                            name = "모델 기본값 ($modelDefaultLabel)",
+                            detail = "모델 자체 기본 음성 · 디폴트",
+                            selected = !isLocalSelected && normalizedCurrent.equals(modelDefaultId, ignoreCase = true),
+                            playing = previewing == "model_default",
+                            onPreview = { playGeminiItem("model_default", modelDefaultId) },
+                            onPick = {
+                                previewJob?.cancel()
+                                onPick(modelDefaultId)
+                                onDismiss()
+                            },
+                        )
+                    }
                     item(key = "live_follow") {
                         VoicePreviewRow(
                             name = "일반 모델(TTS) 따라가기",
                             detail = "현재 적용: $followLabel",
-                            selected = normalizedCurrent.isEmpty(),
+                            selected = !isLocalSelected && normalizedCurrent.isEmpty(),
                             playing = previewing == "follow",
                             onPreview = { playGeminiItem("follow", followVoiceId) },
                             onPick = {
@@ -1776,7 +1894,7 @@ private fun LiveVoiceSheet(
                         VoicePreviewRow(
                             name = p.label,
                             detail = p.tone,
-                            selected = normalizedCurrent.equals(p.id, ignoreCase = true),
+                            selected = !isLocalSelected && normalizedCurrent.equals(p.id, ignoreCase = true),
                             playing = previewing == p.id,
                             onPreview = { playGeminiItem(p.id, p.id) },
                             onPick = {
@@ -1801,7 +1919,7 @@ private fun LiveVoiceSheet(
                         VoicePreviewRow(
                             name = v,
                             detail = null,
-                            selected = normalizedCurrent.equals(v, ignoreCase = true),
+                            selected = !isLocalSelected && normalizedCurrent.equals(v, ignoreCase = true),
                             playing = previewing == v,
                             onPreview = { playGeminiItem(v, v) },
                             onPick = {
@@ -1812,7 +1930,7 @@ private fun LiveVoiceSheet(
                         )
                     }
                 }
-                if (needle.isNotEmpty() && presetList.isEmpty() && otherIds.isEmpty()) {
+                if (needle.isNotEmpty() && !localMatched && presetList.isEmpty() && otherIds.isEmpty()) {
                     item(key = "live_empty") {
                         Text(
                             "검색 조건에 맞는 보이스가 없습니다.",
@@ -1827,6 +1945,20 @@ private fun LiveVoiceSheet(
             val defaultVoice = provider.liveDefaultVoice
             val options = selectableLiveVoicesFor(provider, normalizedCurrent)
             LazyColumn(Modifier.heightIn(max = 560.dp)) {
+                item(key = "live_local_non_gemini") {
+                    VoicePreviewRow(
+                        name = "오프라인(내장) 음성",
+                        detail = localVoiceDetail,
+                        selected = isLocalSelected,
+                        playing = previewing == LIVE_VOICE_LOCAL,
+                        onPreview = { playLocalItem() },
+                        onPick = {
+                            previewJob?.cancel()
+                            onPick(LIVE_VOICE_LOCAL)
+                            onDismiss()
+                        },
+                    )
+                }
                 item(key = "live_default") {
                     ModelRow(
                         name = defaultVoice.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_default_model, it) }
