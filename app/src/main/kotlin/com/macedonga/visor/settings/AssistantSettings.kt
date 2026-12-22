@@ -62,6 +62,7 @@ import com.macedonga.visor.features.featureSection
 import com.macedonga.visor.core.assistant.ANSWER_WAITS
 import com.macedonga.visor.core.assistant.Assistant
 import com.macedonga.visor.core.assistant.AssistantConfig
+import com.macedonga.visor.core.assistant.KeySwitchMode
 import com.macedonga.visor.core.assistant.AssistantConfigStore
 import com.macedonga.visor.core.assistant.AssistantPhase
 import com.macedonga.visor.core.assistant.CHATGPT_USAGE
