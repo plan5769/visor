@@ -8,7 +8,14 @@ import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 
 /** How the assistant answers. The key stays in this app's private storage. */
+enum class KeySwitchMode {
+    AUTO_PAID_FIRST,
+    MANUAL_PAID,
+    MANUAL_FREE,
+}
+
 data class AssistantConfig(
+    val keySwitchMode: KeySwitchMode = KeySwitchMode.AUTO_PAID_FIRST,
     val enabled: Boolean = true,
     val provider: Provider = Provider.CLAUDE,
     val apiKey: String = "",
@@ -165,6 +172,12 @@ class AssistantConfigStore(context: Context) {
 
     private val _config = MutableStateFlow(load())
     val config: StateFlow<AssistantConfig> = _config.asStateFlow()
+
+    fun applyKeySwitchMode(mode: KeySwitchMode) {
+        prefs.edit().putString("key_switch_mode", mode.name).apply()
+        _config.update { it.copy(keySwitchMode = mode) }
+    }
+
 
     private val _sessionVoices = MutableStateFlow(prefs.getStringSet(SESSION_VOICES, null).orEmpty().toSet())
     /** Voices the glasses spoke session turns in, where the phone speaks. */
@@ -401,6 +414,7 @@ class AssistantConfigStore(context: Context) {
             ?.takeIf { it.live }
         val liveProvider = if (rawLiveProvider == Provider.OPENAI_COMPATIBLE) Provider.at(liveBaseUrl)?.takeIf { it.live } ?: rawLiveProvider else rawLiveProvider
         return AssistantConfig(
+        keySwitchMode = runCatching { KeySwitchMode.valueOf(prefs.getString("key_switch_mode", null) ?: "") }.getOrDefault(KeySwitchMode.AUTO_PAID_FIRST),
             enabled = prefs.getBoolean("enabled", d.enabled),
             // A known service's address typed in by hand is that service's preset.
             provider = if (provider == Provider.OPENAI_COMPATIBLE) Provider.at(baseUrl) ?: provider else provider,
