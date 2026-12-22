@@ -197,6 +197,14 @@ class Assistant(
 
         override fun wantAudio(): Boolean = this@Assistant.wantAudio()
 
+        override fun quotaScopeKey(): String {
+            val cfg = store.config.value
+            val tier = if (cfg.isManualFree) "free" else "paid"
+            val mode = if (_translateMode.value || translateTargetLang != null) "translate" else "live"
+            val keySuffix = cfg.activeLiveConfig.apiKey.takeLast(6)
+            return "$tier:$mode:$keySuffix"
+        }
+
         override val useLiveModel: Boolean
             get() = _translateMode.value || translateTargetLang != null || store.config.value.activeLiveConfig.hasLiveModel
 
