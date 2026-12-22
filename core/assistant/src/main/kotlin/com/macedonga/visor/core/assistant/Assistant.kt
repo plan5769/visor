@@ -1128,7 +1128,7 @@ class Assistant(
             ) { ready, enabled -> ready to enabled }.collectLatest { (ready, enabled) ->
                 dropLink()
                 // A pause is the Live view's move to Wi-Fi, which Live AI's own camera causes.
-                if (!ready && !connection.paused) liveAi.end("the glasses disconnected")
+                if (!ready && !connection.paused && !liveAi.manual) liveAi.end("the glasses disconnected")
                 _phase.value = when {
                     !enabled -> AssistantPhase.OFF
                     !ready -> AssistantPhase.WAITING
