@@ -1,6 +1,7 @@
 package com.macedonga.visor.core.assistant
 
 import android.Manifest
+import java.util.concurrent.ConcurrentHashMap
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioFormat
@@ -193,8 +194,24 @@ internal class LiveAi(
     private val pipelineLock = Any()
     @Volatile private var pipelineEpoch = 0L
 
-    @Volatile private var quotaBlockedUntilMs = 0L
-    @Volatile private var lastQuotaReason = ""
+    private data class QuotaLock(val untilMs: Long, val reason: String)
+    private val quotaLocks = ConcurrentHashMap<String, QuotaLock>()
+    @Volatile private var activeQuotaKey: String = "default"
+
+    private fun currentQuotaKey(): String {
+        val raw = runCatching { host.quotaScopeKey() }.getOrNull()?.trim()
+        return if (raw.isNullOrEmpty()) "default" else raw
+    }
+
+    private fun activeQuotaLock(nowMs: Long = System.currentTimeMillis()): QuotaLock? {
+        val key = activeQuotaKey
+        val lock = quotaLocks[key] ?: return null
+        if (nowMs >= lock.untilMs) {
+            quotaLocks.remove(key, lock)
+            return null
+        }
+        return lock
+    }
 
     private fun isQuotaFailure(reason: String?): Boolean {
         val r = reason.orEmpty().lowercase()
@@ -203,9 +220,9 @@ internal class LiveAi(
 
     private fun handleLiveFailure(locale: Locale, rawReason: String) {
         if (isQuotaFailure(rawReason)) {
-            quotaBlockedUntilMs = System.currentTimeMillis() + 60_000L
-            lastQuotaReason = rawReason
-            host.note("Live AI: quota exceeded, pausing auto-retry for 60s (no fallback to chat)")
+            val key = activeQuotaKey
+            quotaLocks[key] = QuotaLock(System.currentTimeMillis() + 60_000L, rawReason)
+            host.note("Live AI: quota exceeded for [$key], pausing auto-retry for 60s (no fallback to chat)")
             end("quota exceeded", returnToConversation = false)
             return
         }
@@ -244,10 +261,12 @@ internal class LiveAi(
             micDecoder = decoder
             liveStartJob = scope.launch {
                 val opened = try {
+                    activeQuotaKey = currentQuotaKey()
                     val now = System.currentTimeMillis()
-                    if (now < quotaBlockedUntilMs) {
-                        val sec = ((quotaBlockedUntilMs - now) / 1000L).coerceAtLeast(1L)
-                        host.note("Live AI: quota cooldown (${sec}s left) - $lastQuotaReason")
+                    val lock = activeQuotaLock(now)
+                    if (lock != null) {
+                        val sec = ((lock.untilMs - now) / 1000L).coerceAtLeast(1L)
+                        host.note("Live AI: quota cooldown for [$activeQuotaKey] (${sec}s left) - ${lock.reason}")
                         end("quota cooldown", returnToConversation = false)
                         return@launch
                     }
@@ -270,7 +289,13 @@ internal class LiveAi(
                     return@launch
                 }
                 if (opened == null) {
-                    fallbackToEars(locale, "no live model ready")
+                    val lock = activeQuotaLock()
+                    if (lock != null) {
+                        host.note("Live AI: quota cooldown active for [$activeQuotaKey]; skipping chat fallback")
+                        end("quota cooldown", returnToConversation = false)
+                    } else {
+                        fallbackToEars(locale, "no live model ready")
+                    }
                     return@launch
                 }
                 var displaced: LiveModelSession? = null
