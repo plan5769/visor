@@ -224,6 +224,7 @@ class Assistant(
         override fun onUserSpeech(text: String): Boolean = handleLiveUserSpeech(text)
 
         override fun onReturnedToConversation(why: String) {
+            if (liveAi.active && liveAi.manual) return
             translateEpoch.incrementAndGet()
             translateTargetLang = null
             activeTranslateLang = null
@@ -254,8 +255,12 @@ class Assistant(
             }
             return false
         }
-        if (LIVE_AI_START_TRIGGER.matches(cleaned) && _translateMode.value) {
-            say("Translate voice switch to Live AI: \"$cleaned\"")
+        if (LIVE_AI_START_TRIGGER.matches(cleaned)) {
+            if (liveAi.active && liveAi.manual && !_translateMode.value) {
+                return true
+            }
+            val switchLabel = if (_translateMode.value) "Translate voice switch to Live AI" else "Conversation voice switch to Live AI"
+            say("$switchLabel: \"$cleaned\"")
             scope.launch { startManualLiveAi("voice switch: $cleaned") }
             return true
         }
@@ -292,9 +297,6 @@ class Assistant(
 
     /** Single cleanup entry point (Rule 3): cancel previous model/OCI call, ev61 keepalive, and TTS stream together. */
     private fun cancelActiveTurn(l: Link?, reason: String, resetPhase: Boolean = true) {
-        // Keep manual Live AI/Translate alive across "Hey Meta" conversation turns.
-        val keepManualLive = liveAi.active && liveAi.manual
-
         val prevJob: Job?
         val prevHold: Job?
         val prevId: String?
