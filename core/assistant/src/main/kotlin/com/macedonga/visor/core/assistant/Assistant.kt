@@ -224,7 +224,6 @@ class Assistant(
         override fun onUserSpeech(text: String): Boolean = handleLiveUserSpeech(text)
 
         override fun onReturnedToConversation(why: String) {
-            if (liveAi.active && liveAi.manual) return
             translateEpoch.incrementAndGet()
             translateTargetLang = null
             activeTranslateLang = null
