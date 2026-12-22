@@ -5,6 +5,25 @@ import java.net.URL
 import kotlin.concurrent.thread
 
 object FreeUsageReporter {
+    private val PUBLIC_LLM_HOSTS = setOf(
+        "api.openai.com",
+        "generativelanguage.googleapis.com",
+        "api.anthropic.com",
+        "openrouter.ai",
+        "api.groq.com",
+        "api.x.ai",
+    )
+
+    fun resolvePanelBase(primaryUrl: String, fallbackUrl: String = ""): String {
+        for (candidate in listOf(primaryUrl, fallbackUrl)) {
+            val base = extractBaseUrl(candidate)
+            if (base.isEmpty()) continue
+            val host = runCatching { URL(base).host.lowercase() }.getOrDefault("")
+            if (host.isNotEmpty() && host !in PUBLIC_LLM_HOSTS) return base
+        }
+        return ""
+    }
+
     fun extractBaseUrl(rawUrl: String): String {
         val u = rawUrl.trim()
         if (u.isEmpty()) return ""

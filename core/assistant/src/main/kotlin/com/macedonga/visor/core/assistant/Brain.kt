@@ -729,7 +729,7 @@ class Brain(
         val url = "$GEMINI_API/models/$id:generateContent"
         suspend fun postGemini(b: JSONObject): JSONObject = ApiKeyFailover.execute(c) { k ->
             val isFreeKey = c.isManualFree || (c.freeApiKey.isNotBlank() && k == c.freeApiKey) || (c.backupApiKey.isNotBlank() && k == c.backupApiKey)
-            val panelBase = FreeUsageReporter.extractBaseUrl(c.baseUrl)
+            val panelBase = FreeUsageReporter.resolvePanelBase(c.baseUrl, c.phraseBaseUrl)
             val hasGoogleSearch = b.optJSONArray("tools")?.let { arr ->
                 (0 until arr.length()).any { arr.optJSONObject(it)?.has("googleSearch") == true }
             } == true

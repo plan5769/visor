@@ -102,6 +102,18 @@ internal class LiveModelSession(
     private val protocol = liveProtocolFor(provider, model)
     private val vision = config.vision && provider != Provider.GROK
     private val webSearch = config.webSearch && (provider == Provider.GEMINI || provider == Provider.OPENAI || provider == Provider.GROK)
+    private val isFreeGeminiKey: Boolean =
+        provider == Provider.GEMINI && (
+            config.isManualFree ||
+                (config.freeApiKey.isNotBlank() && key == config.freeApiKey) ||
+                (config.backupApiKey.isNotBlank() && key == config.backupApiKey)
+            )
+    private val freePanelBase: String = FreeUsageReporter.resolvePanelBase(config.baseUrl, config.phraseBaseUrl)
+
+    private fun reportGeminiLiveFreeUsage(tokens: Int, requests: Int = 1, exhausted: Boolean = false) {
+        if (!isFreeGeminiKey || freePanelBase.isEmpty()) return
+        FreeUsageReporter.report(freePanelBase, tokens = tokens, requests = requests, exhausted = exhausted)
+    }
 
     private val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]))
     private val client = httpClient
@@ -503,6 +515,10 @@ internal class LiveModelSession(
         }
         json.optJSONObject("error")?.let { err ->
             val msg = err.optString("message").ifEmpty { err.toString() }
+            val code = err.optInt("code", 0)
+            if (code == 429 || msg.contains("quota", ignoreCase = true) || msg.contains("RESOURCE_EXHAUSTED", ignoreCase = true) || msg.contains("429")) {
+                reportGeminiLiveFreeUsage(tokens = 0, requests = 1, exhausted = true)
+            }
             if (!readyDeferred.isCompleted) readyDeferred.completeExceptionally(IllegalStateException(msg))
             else playout.note("Live AI: Gemini error: $msg")
             return
@@ -516,6 +532,15 @@ internal class LiveModelSession(
                 runCatching { socket.close(1000, null) }
                 connect(resuming = true)
                 return
+            }
+        }
+        json.optJSONObject("usageMetadata")?.let { usage ->
+            val tok = usage.optInt("totalTokenCount", 0).let { total ->
+                if (total > 0) total
+                else usage.optInt("promptTokenCount", 0) + usage.optInt("responseTokenCount", 0)
+            }
+            if (tok > 0) {
+                reportGeminiLiveFreeUsage(tokens = tok, requests = 1, exhausted = false)
             }
         }
         json.optJSONObject("serverContent")?.let { sc ->
