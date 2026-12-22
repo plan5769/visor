@@ -240,21 +240,22 @@ class Assistant(
     private fun handleLiveUserSpeech(text: String): Boolean {
         val cleaned = withoutWakeWord(text).trim()
         if (cleaned.isEmpty()) return false
-        if (LIVE_EXIT_TRIGGER.matches(cleaned)) {
+        if (isLiveExitCommand(cleaned)) {
             say("Live AI voice exit matched: \"$cleaned\"")
             scope.launch { stopLiveAi("stopped by voice: $cleaned") }
             return true
         }
-        val targetLang = parseTranslateTarget(text)
+        val parsedLang = parseTranslateTarget(text)
+        val targetLang = parsedLang ?: if (isTranslateStartCommand(cleaned)) (activeTranslateLang ?: "영어") else null
         if (targetLang != null) {
-            if (!_translateMode.value || activeTranslateLang != targetLang) {
-                say("Live AI voice switch to translate ($targetLang): \"$cleaned\"")
-                scope.launch { startManualTranslate(targetLang, "voice switch: $cleaned") }
+            if (liveAi.active && liveAi.manual && _translateMode.value && activeTranslateLang == targetLang) {
                 return true
             }
-            return false
+            say("Voice switch to translate ($targetLang): \"$cleaned\"")
+            scope.launch { startManualTranslate(targetLang, "voice switch: $cleaned") }
+            return true
         }
-        if (LIVE_AI_START_TRIGGER.matches(cleaned)) {
+        if (isLiveStartCommand(cleaned)) {
             if (liveAi.active && liveAi.manual && !_translateMode.value) {
                 return true
             }
@@ -435,10 +436,33 @@ class Assistant(
     }
 
     /** Stage 3: Korean & English voice triggers to enter Live AI or Translate Mode. */
+    private val EXTRA_LIVE_START = Regex(
+        ".*(라이브\\s*(모드|에이아이|ai)\\s*(를|을)?\\s*(켜|키|시작|실행|열어|온|홈)|live\\s*(mode|ai)\\s*(on|start)).*",
+        RegexOption.IGNORE_CASE
+    )
+    private val EXTRA_TRANSLATE_START = Regex(
+        ".*((실시간\\s*)?(통역|번역)\\s*(모드)?\\s*(를|을)?\\s*(켜|키|시작|실행|열어|온|해)|translate\\s*mode\\s*(on|start)).*",
+        RegexOption.IGNORE_CASE
+    )
+    private val EXTRA_LIVE_EXIT = Regex(
+        ".*((라이브|통역|번역)\\s*(모드|에이아이|ai)?\\s*(를|을)?\\s*(꺼|끄|종료|중지|그만|오프)).*",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun isLiveExitCommand(cleaned: String): Boolean =
+        LIVE_EXIT_TRIGGER.matches(cleaned) || EXTRA_LIVE_EXIT.matches(cleaned)
+
+    private fun isLiveStartCommand(cleaned: String): Boolean =
+        LIVE_AI_START_TRIGGER.matches(cleaned) || EXTRA_LIVE_START.matches(cleaned)
+
+    private fun isTranslateStartCommand(cleaned: String): Boolean =
+        TRANSLATE_START_TRIGGER.matches(cleaned) || EXTRA_TRANSLATE_START.matches(cleaned)
+
     private fun shouldStartLiveAi(text: String): Boolean {
         val cleaned = withoutWakeWord(text).trim()
         if (cleaned.isEmpty()) return false
-        return LIVE_AI_START_TRIGGER.matches(cleaned) || TRANSLATE_START_TRIGGER.matches(cleaned)
+        if (isLiveExitCommand(cleaned)) return false
+        return isLiveStartCommand(cleaned) || isTranslateStartCommand(cleaned) || parseTranslateTarget(text) != null
     }
 
     private fun handleLiveAiVoiceTrigger(l: Link, interaction: String, rawWords: String) {
@@ -448,7 +472,13 @@ class Assistant(
         l.partnerSession(interaction)?.let(l::end)
         ears?.stop()
         ears = null
+        val cleanedWords = withoutWakeWord(rawWords).trim()
         val translateLang = parseTranslateTarget(rawWords)
+            ?: if (isTranslateStartCommand(cleanedWords)) "영어" else null
+        if (liveAi.active && liveAi.manual) {
+            if (translateLang != null && _translateMode.value && activeTranslateLang == translateLang) return
+            if (translateLang == null && !_translateMode.value) return
+        }
         translateEpoch.incrementAndGet()
         translateTargetLang = translateLang
         activeTranslateLang = translateLang
@@ -475,6 +505,7 @@ class Assistant(
 
     /** Manually start Live AI from the app UI without waiting for glasses mode 2. */
     fun startManualLiveAi(reason: String = "manual") {
+        if (liveAi.active && liveAi.manual && !_translateMode.value && reason.startsWith("voice")) return
         val wasTranslating = _translateMode.value && liveAi.active
         translateEpoch.incrementAndGet()
         translateTargetLang = null
@@ -499,6 +530,7 @@ class Assistant(
 
     /** Start dedicated real-time translate mode without altering saved Live AI model. */
     fun startManualTranslate(targetLang: String = "영어", reason: String = "manual translate") {
+        if (liveAi.active && liveAi.manual && _translateMode.value && activeTranslateLang == targetLang && reason.startsWith("voice")) return
         val wasActive = liveAi.active
         translateEpoch.incrementAndGet()
         translateTargetLang = targetLang
@@ -927,8 +959,21 @@ class Assistant(
                     l.speechStarted.add(interaction)
                 }
                 say("Heard \"$question\" myself in verified 3p session ${session.id}, turn $interaction")
-                runTurn(l, interaction) { token ->
-                    answer(l, interaction, if (audio != null) "" else question, Visual.NONE, audio = audio, fallbackTranscript = question, turnToken = token)
+                val cleaned3p = withoutWakeWord(question).trim()
+                if (isLiveExitCommand(cleaned3p)) {
+                    say("3p voice exit matched: \"$question\"")
+                    l.claimed.add(interaction)
+                    l.closed.add(interaction)
+                    l.m0?.let { m0 ->
+                        runCatching { sendNetEvent(l, m0, voiceComplete(interaction, "", listen = false, card = null)) }
+                    }
+                    stopLiveAi("stopped by 3p voice: $question")
+                } else if (shouldStartLiveAi(question)) {
+                    handleLiveAiVoiceTrigger(l, interaction, question)
+                } else {
+                    runTurn(l, interaction) { token ->
+                        answer(l, interaction, if (audio != null) "" else question, Visual.NONE, audio = audio, fallbackTranscript = question, turnToken = token)
+                    }
                 }
             } catch (cancel: CancellationException) {
                 synchronized(session) { if (session.joining === held) session.joining = null }
