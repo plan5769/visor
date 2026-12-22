@@ -34,9 +34,10 @@ object FreeUsageReporter {
         }.getOrDefault("")
     }
 
-    fun report(baseUrl: String, tokens: Int, requests: Int = 1, exhausted: Boolean = false) {
+    fun report(baseUrl: String, tokens: Int, requests: Int = 1, exhausted: Boolean = false, authToken: String = "") {
         val cleanBase = baseUrl.trim().trimEnd('/')
         if (cleanBase.isEmpty()) return
+        val token = authToken.trim()
         thread(isDaemon = true, name = "visor-free-usage-report") {
             runCatching {
                 val endpoint = "$cleanBase/api/client/free_usage"
@@ -46,6 +47,7 @@ object FreeUsageReporter {
                     readTimeout = 4000
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    if (token.isNotEmpty()) setRequestProperty("Authorization", "Bearer $token")
                 }
                 val payload = """{"tokens":${tokens.coerceAtLeast(0)},"requests":${requests.coerceAtLeast(0)},"exhausted":$exhausted}"""
                 conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }

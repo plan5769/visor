@@ -112,7 +112,7 @@ internal class LiveModelSession(
 
     private fun reportGeminiLiveFreeUsage(tokens: Int, requests: Int = 1, exhausted: Boolean = false) {
         if (!isFreeGeminiKey || freePanelBase.isEmpty()) return
-        FreeUsageReporter.report(freePanelBase, tokens = tokens, requests = requests, exhausted = exhausted)
+        FreeUsageReporter.report(freePanelBase, tokens = tokens, requests = requests, exhausted = exhausted, authToken = config.phraseApiKey)
     }
 
     private val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]))

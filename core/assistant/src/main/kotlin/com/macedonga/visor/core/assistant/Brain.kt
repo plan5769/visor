@@ -737,12 +737,12 @@ class Brain(
                 val res = post(url, mapOf("x-goog-api-key" to k), b)
                 if (isFreeKey && panelBase.isNotEmpty()) {
                     val tok = res.optJSONObject("usageMetadata")?.optInt("totalTokenCount", 0) ?: 0
-                    FreeUsageReporter.report(panelBase, tokens = tok, requests = 1, exhausted = false)
+                    FreeUsageReporter.report(panelBase, tokens = tok, requests = 1, exhausted = false, authToken = c.phraseApiKey)
                 }
                 res
             } catch (e: ModelRefused) {
                 if (isFreeKey && panelBase.isNotEmpty() && !(c.isManualFree && hasGoogleSearch) && (e.code == 429 || e.why == Refusal.LIMIT)) {
-                    FreeUsageReporter.report(panelBase, tokens = 0, requests = 1, exhausted = true)
+                    FreeUsageReporter.report(panelBase, tokens = 0, requests = 1, exhausted = true, authToken = c.phraseApiKey)
                 }
                 throw e
             }
