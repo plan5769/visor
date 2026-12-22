@@ -83,8 +83,8 @@ object LocalTtsCatalog {
             ),
             defaultSpeakerCount = 10,
             defaultLang = "ko",
-            defaultSpeed = 1.05f,
-            defaultNumSteps = 5,
+            defaultSpeed = 1.08f,
+            defaultNumSteps = 3,
         ),
         LocalTtsPack(
             id = "supertonic-2-int8",
@@ -105,8 +105,8 @@ object LocalTtsCatalog {
             ),
             defaultSpeakerCount = 10,
             defaultLang = "ko",
-            defaultSpeed = 1.05f,
-            defaultNumSteps = 5,
+            defaultSpeed = 1.08f,
+            defaultNumSteps = 3,
         ),
         LocalTtsPack(
             id = "vits-mimic3-ko-kss",
@@ -310,6 +310,17 @@ object LocalTtsManager {
         }
     }
 
+    private val pcmCache = object : java.util.LinkedHashMap<String, SpeechPcm>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SpeechPcm>?): Boolean = size > 24
+    }
+
+    fun prewarmAsync(context: Context, modelId: String, voiceId: String, phrases: List<String>) {
+        val app = context.applicationContext
+        ioScope.launch {
+            for (p in phrases) runCatching { synthesize(app, modelId, voiceId, p, allowFallback = true) }
+        }
+    }
+
     suspend fun synthesize(
         context: Context,
         modelId: String,
@@ -327,6 +338,8 @@ object LocalTtsManager {
                 ?: throw SpeechError("설치된 오프라인 TTS 모델이 없습니다. 설정에서 먼저 다운로드하세요.")
             else -> throw SpeechError("선택한 오프라인 TTS 모델이 설치되어 있지 않습니다.")
         }
+        val cacheKey = "${pack.id}:${pack.defaultLang}:${pack.defaultSpeed}:${pack.defaultNumSteps}:${voiceId.trim().ifEmpty { "0" }}:$cleanText"
+        if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] }?.let { return it }
         return withContext(Dispatchers.Default) {
             engineMutex.withLock {
                 coroutineContext.ensureActive()
@@ -344,7 +357,7 @@ object LocalTtsManager {
                                 this.extra = mapOf(
                                     "lang" to pack.defaultLang,
                                     "num_steps" to pack.defaultNumSteps.toString(),
-                                    "silence_duration" to "0.3",
+                                    "silence_duration" to "0.12",
                                 )
                             }
                             engine.generateWithConfig(cleanText, genConfig)
@@ -361,7 +374,9 @@ object LocalTtsManager {
                 val samples = audio.samples
                 if (samples.isEmpty()) throw SpeechError("오프라인 TTS가 빈 오디오를 반환했습니다")
                 val rate = audio.sampleRate.takeIf { it > 0 } ?: 44_100
-                SpeechPcm(floatToPcm16(samples), rate)
+                SpeechPcm(floatToPcm16(samples), rate).also { pcm ->
+                    if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] = pcm }
+                }
             }
         }
     }
@@ -408,7 +423,7 @@ object LocalTtsManager {
         }
         val ttsConfig = OfflineTtsConfig().apply {
             model = modelCfg
-            maxNumSentences = 1
+            maxNumSentences = 2
         }
         val created = try {
             OfflineTts(null, ttsConfig)

@@ -259,7 +259,7 @@ class Brain(
         val c = ready()
         val system = "You write one short sentence that smart glasses speak to their wearer, in " +
             "${locale.getDisplayLanguage(Locale.ENGLISH)}. Answer with that sentence only."
-        write(c, c.model, system, what, 200)
+        write(c, c.answerModel, system, what, 200)
     }
 
     /** A day's lines for the diary, in [locale]'s language, from [exchanges] in order; with the lines' own model if one is set. */
@@ -270,7 +270,7 @@ class Brain(
             "${locale.getDisplayLanguage(Locale.ENGLISH)}, in the second person (\"You asked about...\"), dry and precise, " +
             "naming the actual subjects, places and things looked at, in the order they came. No times, no greeting, no " +
             "judgement, no markdown. Answer with the entry only."
-        write(c, c.linesModel.ifBlank { c.model }, system, exchanges, 300)
+        write(c, c.linesModel.ifBlank { c.answerModel }, system, exchanges, 300)
     }
 
     /** The instructions, tool declarations and runner a live audio-to-audio session shares with text answers. */
@@ -338,15 +338,16 @@ class Brain(
         return when {
             c.provider == Provider.CLAUDE -> claude(c, model, system, past, question, image, tokens, search, turn)
             c.provider == Provider.CHATGPT -> responses(c, model, system, past, question, image, audio, tokens, search, turn)
-            (search || audio != null) && c.provider.search == WebSearch.GEMINI -> gemini(c, model, system, past, question, image, audio, tokens, search, turn)
+            c.provider.search == WebSearch.GEMINI -> gemini(c, model, system, past, question, image, audio, tokens, search, turn)
             search && c.provider.search == WebSearch.RESPONSES -> responses(c, model, system, past, question, image, audio, tokens, true, turn)
             else -> openAi(c, model, system, past, question, image, audio, tokens, turn, if (search) chatSearch(c.provider) else null)
         }
     }
 
-    private suspend fun write(c: AssistantConfig, model: String, system: String, text: String, tokens: Int): String = when (c.provider) {
-        Provider.CLAUDE -> claude(c, model.ifBlank { DEFAULT_CLAUDE_MODEL }, system, emptyList(), text, null, tokens, false, null)
-        Provider.CHATGPT -> responses(c, model.ifBlank { c.answerModel }, system, emptyList(), text, null, null, tokens, false, null)
+    private suspend fun write(c: AssistantConfig, model: String, system: String, text: String, tokens: Int): String = when {
+        c.provider == Provider.CLAUDE -> claude(c, model.ifBlank { DEFAULT_CLAUDE_MODEL }, system, emptyList(), text, null, tokens, false, null)
+        c.provider == Provider.CHATGPT -> responses(c, model.ifBlank { c.answerModel }, system, emptyList(), text, null, null, tokens, false, null)
+        c.provider.search == WebSearch.GEMINI -> gemini(c, model.ifBlank { c.answerModel }, system, emptyList(), text, null, null, tokens, false, null)
         else -> openAi(c, model, system, emptyList(), text, null, null, tokens, null)
     }.trim().also { check(it.isNotEmpty()) { "the model gave an empty answer" } }
 
@@ -448,7 +449,7 @@ class Brain(
             }
             val target = oci.copy(model = targetModel)
             return try {
-                val out = openAi(target, target.answerModel, EXTERNAL_SYNTHESIS_SYSTEM, emptyList(), prompt, null, null, GLASSES_TOKENS, null)
+                val out = openAi(target, target.answerModel, EXTERNAL_SYNTHESIS_SYSTEM, emptyList(), prompt, null, null, GLASSES_TOKENS, null, readTimeoutMs = 15_000)
                 turn.actions += ToolAction("OCI", targetModel.ifBlank { "외부 AI" }, true)
                 ToolResult(out.trim().ifEmpty { "외부 AI가 빈 응답을 반환했습니다." }, false)
             } catch (cancel: CancellationException) {
@@ -555,7 +556,7 @@ class Brain(
 
     private suspend fun openAi(
         c: AssistantConfig, model: String, system: String, past: List<Exchange>, question: String, image: ByteArray?,
-        audio: ByteArray?, tokens: Int, turn: Turn?, searchTool: JSONObject? = null,
+        audio: ByteArray?, tokens: Int, turn: Turn?, searchTool: JSONObject? = null, readTimeoutMs: Int = 45_000,
     ): String {
         val messages = JSONArray().put(JSONObject().put("role", "system").put("content", system)).putPast(past)
         val user: Any = if (image == null && audio == null) question else JSONArray()
@@ -579,7 +580,7 @@ class Brain(
             val body = JSONObject().put("model", model).put("messages", messages).put("max_tokens", tokens)
             tools?.let { body.put("tools", it) }
             val answer = try {
-                ApiKeyFailover.execute(c) { k -> send(url, authHeaders(k), body) }
+                ApiKeyFailover.execute(c) { k -> send(url, authHeaders(k), body, readTimeoutMs) }
             } catch (error: IllegalStateException) {
                 // A server without tools refuses the field; then the conversation goes on without memory. The person's
                 // own tools are never dropped unseen: their refusal is the answer's error.
@@ -590,7 +591,7 @@ class Brain(
                 if (turn?.cameraAction != null) messages.put(JSONObject().put("role", "system").put("content",
                     "Camera commands are unavailable for this answer. If the wearer asked for a camera action, explain " +
                         "that this model cannot use camera tools. Otherwise answer normally. Do not claim a camera action succeeded."))
-                ApiKeyFailover.execute(c) { k -> send(url, authHeaders(k), body.apply { remove("tools") }) }
+                ApiKeyFailover.execute(c) { k -> send(url, authHeaders(k), body.apply { remove("tools") }, readTimeoutMs) }
             }
             val choice = answer.getJSONArray("choices").getJSONObject(0)
             val message = choice.getJSONObject("message")
@@ -726,25 +727,108 @@ class Brain(
         audio: ByteArray?, tokens: Int, search: Boolean, turn: Turn?,
     ): String {
         val id = model.removePrefix("models/")
-        val url = "$GEMINI_API/models/$id:generateContent"
-        suspend fun postGemini(b: JSONObject): JSONObject = ApiKeyFailover.execute(c) { k ->
-            val isFreeKey = c.isManualFree || (c.freeApiKey.isNotBlank() && k == c.freeApiKey) || (c.backupApiKey.isNotBlank() && k == c.backupApiKey)
-            val panelBase = FreeUsageReporter.resolvePanelBase(c.baseUrl, c.phraseBaseUrl)
-            val hasGoogleSearch = b.optJSONArray("tools")?.let { arr ->
-                (0 until arr.length()).any { arr.optJSONObject(it)?.has("googleSearch") == true }
-            } == true
-            try {
-                val res = post(url, mapOf("x-goog-api-key" to k), b)
-                if (isFreeKey && panelBase.isNotEmpty()) {
-                    val tok = res.optJSONObject("usageMetadata")?.optInt("totalTokenCount", 0) ?: 0
-                    FreeUsageReporter.report(panelBase, tokens = tok, requests = 1, exhausted = false, authToken = c.phraseApiKey)
+        val geminiReadTimeoutMs = if (image != null) 25_000 else 12_000
+        fun fastThinkingConfigFor(targetId: String): JSONObject? {
+            val low = targetId.lowercase(Locale.US)
+            if ("gemini $targetId" in refused) return null
+            return when {
+                low.startsWith("gemini-2.5-flash") -> JSONObject().put("thinkingBudget", 0)
+                !low.startsWith("gemini-2") && ("flash" in low || "lite" in low) -> JSONObject().put("thinkingLevel", "minimal")
+                !low.startsWith("gemini-2") -> JSONObject().put("thinkingLevel", "low")
+                else -> null
+            }
+        }
+        fun shallowCopyWithThinking(base: JSONObject, targetId: String?): JSONObject {
+            val copy = JSONObject()
+            val keys = base.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (k != "generationConfig") copy.put(k, base.get(k))
+            }
+            val origGen = base.optJSONObject("generationConfig")
+            val gen = if (origGen != null) JSONObject(origGen.toString()) else JSONObject()
+            gen.remove("thinkingConfig")
+            if (targetId != null) fastThinkingConfigFor(targetId)?.let { gen.put("thinkingConfig", it) }
+            copy.put("generationConfig", gen)
+            return copy
+        }
+        fun withThinkingFor(base: JSONObject, targetId: String): JSONObject = shallowCopyWithThinking(base, targetId)
+        fun withoutThinking(base: JSONObject): JSONObject = shallowCopyWithThinking(base, null)
+        val totalBudgetMs = if (image != null) 34_000L else 22_000L
+        suspend fun postGeminiOnce(targetId: String, b: JSONObject, readTimeoutMs: Int = geminiReadTimeoutMs): JSONObject {
+            val targetUrl = "$GEMINI_API/models/$targetId:generateContent"
+            return ApiKeyFailover.execute(c) { k ->
+                val kt = k.trim()
+                val isFreeKey = c.isManualFree ||
+                    (c.freeApiKey.isNotBlank() && kt == c.freeApiKey.trim()) ||
+                    (c.backupApiKey.isNotBlank() && kt == c.backupApiKey.trim())
+                val panelBase = FreeUsageReporter.resolvePanelBase(c.baseUrl, c.phraseBaseUrl)
+                val hasGoogleSearch = b.optJSONArray("tools")?.let { arr ->
+                    (0 until arr.length()).any { arr.optJSONObject(it)?.has("googleSearch") == true }
+                } == true
+                try {
+                    val res = post(targetUrl, mapOf("x-goog-api-key" to kt), b, readTimeoutMs = readTimeoutMs)
+                    if (isFreeKey && panelBase.isNotEmpty()) {
+                        val tok = res.optJSONObject("usageMetadata")?.optInt("totalTokenCount", 0) ?: 0
+                        FreeUsageReporter.report(panelBase, tokens = tok, requests = 1, exhausted = false, authToken = c.phraseApiKey)
+                    }
+                    res
+                } catch (e: ModelRefused) {
+                    if (isFreeKey && panelBase.isNotEmpty() && !(c.isManualFree && hasGoogleSearch) && (e.code == 429 || e.why == Refusal.LIMIT)) {
+                        FreeUsageReporter.report(panelBase, tokens = 0, requests = 1, exhausted = true, authToken = c.phraseApiKey)
+                    }
+                    throw e
                 }
-                res
-            } catch (e: ModelRefused) {
-                if (isFreeKey && panelBase.isNotEmpty() && !(c.isManualFree && hasGoogleSearch) && (e.code == 429 || e.why == Refusal.LIMIT)) {
-                    FreeUsageReporter.report(panelBase, tokens = 0, requests = 1, exhausted = true, authToken = c.phraseApiKey)
+            }
+        }
+        suspend fun postGeminiWithThinkingFallback(targetId: String, baseBody: JSONObject, deadlineMs: Long): JSONObject {
+            val shapedBody = withThinkingFor(baseBody, targetId)
+            val hadThinking = shapedBody.optJSONObject("generationConfig")?.has("thinkingConfig") == true
+            val firstLeft = (deadlineMs - System.currentTimeMillis()).coerceIn(2_500L, geminiReadTimeoutMs.toLong()).toInt()
+            return try {
+                postGeminiOnce(targetId, shapedBody, readTimeoutMs = firstLeft)
+            } catch (error: Exception) {
+                if (error is kotlin.coroutines.cancellation.CancellationException) throw error
+                val msg = error.message.orEmpty()
+                val badThinking = hadThinking && (
+                    (error is ModelRefused && error.code == 400) ||
+                        REASONING_REFUSED.containsMatchIn(msg) ||
+                        msg.contains("budget", ignoreCase = true) ||
+                        msg.contains("thinking", ignoreCase = true)
+                    )
+                val retryLeft = (deadlineMs - System.currentTimeMillis()).toInt()
+                if (!badThinking || retryLeft < 2_000) throw error
+                refused += "gemini $targetId"
+                postGeminiOnce(targetId, withoutThinking(baseBody), readTimeoutMs = minOf(geminiReadTimeoutMs, retryLeft))
+            }
+        }
+        suspend fun postGemini(b: JSONObject): JSONObject {
+            val deadlineMs = System.currentTimeMillis() + totalBudgetMs
+            fun isTransient(e: Exception): Boolean = when (e) {
+                is ModelRefused -> e.code in setOf(429, 500, 502, 503, 504, 529) ||
+                    e.message.orEmpty().contains("high demand", ignoreCase = true) ||
+                    e.message.orEmpty().contains("UNAVAILABLE", ignoreCase = true)
+                is java.net.SocketTimeoutException -> true
+                else -> false
+            }
+            return try {
+                postGeminiWithThinkingFallback(id, b, deadlineMs)
+            } catch (firstErr: Exception) {
+                if (firstErr is kotlin.coroutines.cancellation.CancellationException || !isTransient(firstErr)) throw firstErr
+                val fallbacks = listOf("gemini-3.1-flash-lite", "gemini-2.5-flash-lite").filter { !it.equals(id, ignoreCase = true) }
+                var lastErr: Exception = firstErr
+                for (fbId in fallbacks) {
+                    if (deadlineMs - System.currentTimeMillis() < 3_000L) break
+                    try {
+                        kotlinx.coroutines.delay(150)
+                        return postGeminiWithThinkingFallback(fbId, b, deadlineMs)
+                    } catch (fbErr: Exception) {
+                        if (fbErr is kotlin.coroutines.cancellation.CancellationException) throw fbErr
+                        lastErr = fbErr
+                        if (!isTransient(fbErr)) break
+                    }
                 }
-                throw e
+                throw lastErr
             }
         }
         val contents = JSONArray()
@@ -764,9 +848,6 @@ class Brain(
             if (search) put(JSONObject().put("googleSearch", JSONObject()))
             if (functions.length() > 0) put(JSONObject().put("functionDeclarations", functions))
         }
-        // Gemini 2 thinks as it sees fit; from Gemini 3 a level keeps a spoken answer quick.
-        val thinkingKey = "gemini $id"
-        val levels = !id.startsWith("gemini-2") && thinkingKey !in refused
         var said = ""
         repeat(MAX_TOOL_ROUNDS) {
             val body = JSONObject()
@@ -780,15 +861,7 @@ class Brain(
                     put("functionCallingConfig", JSONObject().put("mode", "VALIDATED"))
                 })
             }
-            val answer = if (!levels || thinkingKey in refused) postGemini(body) else try {
-                postGemini(JSONObject(body.toString()).apply {
-                    getJSONObject("generationConfig").put("thinkingConfig", JSONObject().put("thinkingLevel", "low"))
-                })
-            } catch (error: IllegalStateException) {
-                if (!REASONING_REFUSED.containsMatchIn(error.message.orEmpty())) throw error
-                refused += thinkingKey
-                postGemini(body)
-            }
+            val answer = postGemini(body)
             val candidate = answer.optJSONArray("candidates")?.optJSONObject(0)
                 ?: error("the model gave no answer" + (answer.optJSONObject("promptFeedback")?.optString("blockReason")?.let { " ($it)" } ?: ""))
             val content = candidate.optJSONObject("content") ?: JSONObject().put("role", "model").put("parts", JSONArray())
@@ -832,14 +905,14 @@ class Brain(
      * models, and servers relaying them (Azure, a proxy), want max_completion_tokens. The first answer finds out which,
      * and that is kept for the address and model.
      */
-    private suspend fun send(url: String, headers: Map<String, String>, body: JSONObject): JSONObject {
+    private suspend fun send(url: String, headers: Map<String, String>, body: JSONObject, readTimeoutMs: Int = 45_000): JSONObject {
         val key = url + " " + body.optString("model")
         val known = store.fields(key)
         // Every OpenAI model takes max_completion_tokens.
         var f = known ?: Fields(reasoningOff = true, completionTokens = "api.openai.com" in url)
         while (true) {
             try {
-                val answer = post(url, headers, shaped(body, f))
+                val answer = post(url, headers, shaped(body, f), readTimeoutMs = readTimeoutMs)
                 // A model that cannot stop thinking (Gemini's Pro models) spends a spoken answer's tokens on it.
                 if (known == null && !f.reasoningOff && !f.thinks && thoughtOnly(answer)) {
                     f = f.copy(thinks = true)
@@ -865,14 +938,19 @@ class Brain(
         return choice.optString("finish_reason") == "length" && text.isBlank() && message.optJSONArray("tool_calls") == null
     }
 
-    private fun shaped(body: JSONObject, f: Fields) = JSONObject(body.toString()).apply {
+    private fun shaped(body: JSONObject, f: Fields) = JSONObject().apply {
+        val keys = body.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            put(k, body.get(k))
+        }
         if (f.reasoningOff) put("reasoning_effort", "none")
         if (f.thinks) put("max_tokens", getInt("max_tokens") + THINKING_TOKENS)
         if (f.completionTokens) put("max_completion_tokens", remove("max_tokens"))
     }
 
     /** Cancelled with its turn: a blocking read ignores cancellation, so the connection is closed under it. */
-    private suspend fun post(url: String, headers: Map<String, String>, body: JSONObject): JSONObject = suspendCancellableCoroutine { call ->
+    private suspend fun post(url: String, headers: Map<String, String>, body: JSONObject, readTimeoutMs: Int = 45_000): JSONObject = suspendCancellableCoroutine { call ->
         val http = URL(url).openConnection() as HttpURLConnection
         // disconnect can wait on the read it ends, so not on the cancelling thread.
         call.invokeOnCancellation { thread { http.disconnect() } }
@@ -880,7 +958,7 @@ class Brain(
             http.requestMethod = "POST"
             http.connectTimeout = 5_000
             // A local model reading a picture can take a while; each turn still has its own budget above.
-            http.readTimeout = 45_000
+            http.readTimeout = readTimeoutMs
             http.doOutput = true
             http.setRequestProperty("content-type", "application/json")
             headers.forEach(http::setRequestProperty)

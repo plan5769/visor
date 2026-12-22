@@ -238,8 +238,9 @@ class McpHub(private val context: Context, val store: McpStore) {
                 else -> age > RETRY_MS
             }
         }
+        val needWait = stale.filter { s -> _status.value[s.id]?.phase != McpStatus.Phase.READY }
         stale.forEach { check(it.id) }
-        if (stale.isNotEmpty()) withTimeoutOrNull(WAIT_MS) { stale.forEach { checks[it.id]?.join() } }
+        if (needWait.isNotEmpty()) withTimeoutOrNull(minOf(WAIT_MS, 600L)) { needWait.forEach { checks[it.id]?.join() } }
         val exposed = ArrayList<ExposedTool>()
         val taken = HashSet<String>()
         val instructions = StringBuilder()

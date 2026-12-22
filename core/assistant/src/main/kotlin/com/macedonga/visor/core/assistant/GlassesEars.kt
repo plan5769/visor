@@ -83,6 +83,14 @@ class GlassesEars(
     private var noMatchCount = 0
     @Volatile
     private var startedNoted = false
+    @Volatile private var lastSpeechActivityMs = 0L
+    @Volatile private var pendingPartialText = ""
+    @Volatile private var lastRescuedAtMs = 0L
+    @Volatile private var noMatchFallbackUsed = false
+    @Volatile private var utteranceStarted = false
+
+    fun hasRecentSpeechActivity(windowMs: Long = 900L): Boolean =
+        accepting && !closed && lastSpeechActivityMs > 0L && (System.currentTimeMillis() - lastSpeechActivityMs) in 0..windowMs
     @Volatile
     private var writerErrors = 0
     @Volatile
@@ -192,12 +200,14 @@ class GlassesEars(
             if (recorded.isEmpty()) return null
             val last = recorded.last()
             val end = toMs ?: (last.atMs + last.samples.size * 1000L / RATE)
+            val hasValidSpan = fromMs != null && fromMs > 0L && fromMs < end
             val start = when {
-                fromMs != null && fromMs < end -> maxOf(takenUntilMs, fromMs - PRE_ROLL_MS)
-                fromMs != null -> maxOf(takenUntilMs, end - MAX_UTTERANCE_MS)
+                fromMs != null && fromMs > 0L && fromMs < end -> maxOf(takenUntilMs, fromMs - PRE_ROLL_MS)
+                fromMs != null -> maxOf(takenUntilMs, end - minOf(MAX_UTTERANCE_MS, 5_000L))
                 else -> takenUntilMs
             }
-            val pieces = recorded.filter { it.atMs + it.samples.size * 1000L / RATE > start && it.atMs <= end }
+            val safeEnd = maxOf(end, start)
+            val pieces = recorded.filter { it.atMs + it.samples.size * 1000L / RATE > start && it.atMs <= safeEnd }
             val total = pieces.sumOf { it.samples.size }
             if (total < minMs * RATE / 1000) return null
             val all = ShortArray(total).also { out ->
@@ -209,10 +219,10 @@ class GlassesEars(
             }
             val firstLoud = all.indexOfFirst { kotlin.math.abs(it.toInt()) >= SILENCE_FLOOR }
             if (firstLoud < 0) return null
-            val trimFrom = if (fromMs == null) (firstLoud - (PRE_ROLL_MS * RATE / 1000).toInt()).coerceAtLeast(0) else 0
+            val trimFrom = if (!hasValidSpan) (firstLoud - (PRE_ROLL_MS * RATE / 1000).toInt()).coerceAtLeast(0) else 0
             val trimmed = if (trimFrom > 0) all.copyOfRange(trimFrom, all.size) else all
             if (trimmed.size < minMs * RATE / 1000) return null
-            takenUntilMs = maxOf(takenUntilMs, end)
+            takenUntilMs = maxOf(takenUntilMs, safeEnd)
             trimmed
         }
         return wav16k(samples)
@@ -235,7 +245,7 @@ class GlassesEars(
         tag = SpeechModels.pick(locale)
         val (read, write) = ParcelFileDescriptor.createPipe().also { pipe = it; readEnd = it[0] }
         // On the phone if it holds the language, else the phone's usual recogniser.
-        val onDevice = tag !in notOnDevice && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+        val onDevice = !noMatchFallbackUsed && tag !in notOnDevice && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
         val r = recognizer ?: (
             if (onDevice) SpeechRecognizer.createOnDeviceSpeechRecognizer(context) else SpeechRecognizer.createSpeechRecognizer(context)
             ).also {
@@ -250,7 +260,7 @@ class GlassesEars(
             putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, RATE)
             // One session for as long as the pipe is open; each utterance comes back as a segment.
             putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_AUDIO_SOURCE)
-            if (onPartial != null) putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         }
         if (!startedNoted) {
             startedNoted = true
@@ -351,6 +361,10 @@ class GlassesEars(
     /** Listening again on a fresh pipe; [fresh] on a new recogniser too. */
     private fun relisten(fresh: Boolean) {
         if (fresh) {
+            pendingPartialText = ""
+            lastSpeechActivityMs = 0L
+            utteranceStarted = false
+            speechFrom = 0L
             recognizer?.destroy()
             recognizer = null
         }
@@ -372,6 +386,9 @@ class GlassesEars(
         override fun onBeginningOfSpeech() {
             beginCount++
             speechFrom = clockMs
+            lastSpeechActivityMs = System.currentTimeMillis()
+            utteranceStarted = true
+            pendingPartialText = ""
         }
         override fun onRmsChanged(rmsdB: Float) {
             rmsCount++
@@ -384,6 +401,8 @@ class GlassesEars(
             val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
             if (!text.isNullOrEmpty()) {
                 partialCount++
+                lastSpeechActivityMs = System.currentTimeMillis()
+                pendingPartialText = text
                 onPartial?.invoke(text)
             }
         }
@@ -410,9 +429,33 @@ class GlassesEars(
             }
             // Silence ends a session and the next one listens on; anything else stops listening for good.
             if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                val wasRecent = hasRecentSpeechActivity(350L)
+                val hadSpeechStart = utteranceStarted
+                val rescued = pendingPartialText.trim()
+                pendingPartialText = ""
+                lastSpeechActivityMs = 0L
+                utteranceStarted = false
+                val nowMs = System.currentTimeMillis()
+                if (hadSpeechStart && rescued.length >= 2 && !wasRecent && (nowMs - lastRescuedAtMs) > 1_200L) {
+                    lastRescuedAtMs = nowMs
+                    noMatchCount = 0
+                    utterances++
+                    val from = speechFrom.takeIf { it > 0 } ?: clockMs
+                    val to = clockMs.coerceAtLeast(from)
+                    onUtterance(rescued, from, to)
+                    ended()
+                    return
+                }
                 noMatchCount++
                 val limit = defaultMaxNoMatchRestarts
                 if (noMatchCount > limit) {
+                    if (usingOnDevice && !noMatchFallbackUsed) {
+                        noMatchFallbackUsed = true
+                        noMatchCount = 0
+                        onProblem("ears switching $tag from on-device to standard recogniser for this session after no-match")
+                        main.post { relisten(fresh = true) }
+                        return
+                    }
                     onProblem("ears stopped after $noMatchCount no-match/timeout for $tag (beep guard)")
                     main.post { close() }
                     return
@@ -434,11 +477,20 @@ class GlassesEars(
         }
 
         override fun onResults(results: Bundle?) {
+            pendingPartialText = ""
+            lastSpeechActivityMs = 0L
+            utteranceStarted = false
             heard(results)
             ended()
         }
 
-        override fun onSegmentResults(segmentResults: Bundle) = heard(segmentResults)
+        override fun onSegmentResults(segmentResults: Bundle) {
+            pendingPartialText = ""
+            lastSpeechActivityMs = 0L
+            utteranceStarted = false
+            heard(segmentResults)
+            speechFrom = 0L
+        }
 
         override fun onEndOfSegmentedSession() {
             segEndCount++
@@ -745,6 +797,9 @@ fun speechTag(locale: Locale): String = when {
 internal fun recognizeIntent(tag: String): Intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
     .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
     .putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
+    .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_100L)
+    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
 
 /** One Opus packet through [opusDecoder], out as 16 kHz mono. A packet with no free input buffer is dropped: [onDropped]. */
 internal fun MediaCodec.decode16k(packet: ByteArray, ptsUs: Long, info: MediaCodec.BufferInfo, onDropped: () -> Unit = {}): List<ShortArray> {

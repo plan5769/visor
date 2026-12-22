@@ -105,10 +105,12 @@ internal class LiveModelSession(
     private val isFreeGeminiKey: Boolean =
         provider == Provider.GEMINI && (
             config.isManualFree ||
-                (config.freeApiKey.isNotBlank() && key == config.freeApiKey) ||
-                (config.backupApiKey.isNotBlank() && key == config.backupApiKey)
+                (config.freeApiKey.isNotBlank() && key.trim() == config.freeApiKey.trim()) ||
+                (config.backupApiKey.isNotBlank() && key.trim() == config.backupApiKey.trim())
             )
     private val freePanelBase: String = FreeUsageReporter.resolvePanelBase(config.baseUrl, config.phraseBaseUrl)
+    @kotlin.jvm.Volatile internal var onSessionReady: (() -> Unit)? = null
+    @kotlin.jvm.Volatile internal var muteInputUntilMs: Long = 0L
 
     private fun reportGeminiLiveFreeUsage(tokens: Int, requests: Int = 1, exhausted: Boolean = false) {
         if (!isFreeGeminiKey || freePanelBase.isEmpty()) return
@@ -330,12 +332,14 @@ internal class LiveModelSession(
         }
         readyDeferred.complete(Unit)
         playout.note("Live AI: $model is listening")
+        onSessionReady?.invoke()
         for (chunk in pending) sendAudioChunk(chunk)
     }
 
     private fun sendAudioChunk(pcmBytes: ByteArray) {
         val socket = ws ?: return
         if (!ready || closed.get() || pcmBytes.isEmpty()) return
+        if (System.currentTimeMillis() < muteInputUntilMs) return
         val b64 = Base64.getEncoder().encodeToString(pcmBytes)
         val msg = when (protocol) {
             LiveProtocol.GEMINI -> JSONObject().put(

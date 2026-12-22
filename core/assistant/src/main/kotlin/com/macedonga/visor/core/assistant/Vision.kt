@@ -57,17 +57,23 @@ private val VISUAL = Regex("(?<!\\p{L})(" + VISUAL_WORDS.joinToString("|") { Reg
  * Whatever the glasses sent, as a JPEG a model takes: the file may be a bare JPEG or HEIC, or
  * packed behind the assistant's event data, so it is searched for an image and re-encoded.
  */
-internal fun toModelJpeg(bytes: ByteArray, maxSide: Int = 1568): ByteArray? {
+internal fun toModelJpeg(bytes: ByteArray, maxSide: Int = 1568, quality: Int = 85): ByteArray? {
     val (decoded, at) = decodeAt(bytes, 0, maxSide)?.let { it to 0 }
         ?: indexOf(bytes, byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte()))?.let { i -> decodeAt(bytes, i, maxSide)?.let { it to i } }
         ?: indexOf(bytes, "ftyp".toByteArray())?.takeIf { it >= 4 }?.let { i -> decodeAt(bytes, i - 4, maxSide)?.let { it to i - 4 } }
         ?: return null
     val bitmap = upright(decoded, bytes, at)
+    if (bitmap !== decoded) decoded.recycle()
     val scale = maxSide.toFloat() / maxOf(bitmap.width, bitmap.height)
     val sized = if (scale < 1f) Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt(), (bitmap.height * scale).toInt(), true) else bitmap
+    if (sized !== bitmap) bitmap.recycle()
     val out = ByteArrayOutputStream()
-    sized.compress(Bitmap.CompressFormat.JPEG, 85, out)
-    return out.toByteArray()
+    return try {
+        sized.compress(Bitmap.CompressFormat.JPEG, quality, out)
+        out.toByteArray()
+    } finally {
+        sized.recycle()
+    }
 }
 
 // The glasses' photos are landscape with Exif orientation 6. The decode ignores it and the JPEG made here drops it,
