@@ -3164,7 +3164,7 @@ class Assistant(
                 return fb.sumOf { it.durationUs } / 1000
             }
             var startedStreaming = false; var headerSent = false; var finished = false
-            var start = 0L; var dueUs = 0L; var sentUs = 0L; var mono = 0L
+            var start = 0L; var dueUs = 0L; var sentUs = 0L; var mono = 0L; var encodedChars = chunks[0].length
             try {
                 if (interaction !in l.partnerTurns) preamble(l, interaction, transcript, text)
                 val answer = netEvent(EV_VOICE_ACTION_RESPONSE, varm(interaction, transcript, text, card = card != null))
@@ -3180,7 +3180,7 @@ class Assistant(
                 if (streamId.isEmpty()) say("No stream id from the glasses for this answer; it may not play")
                 l.isTtsStreaming = true; startedStreaming = true
                 l.lastAnswerAsked = listen && ASKS.containsMatchIn(text)
-                var firstFrameSent = false; var encodedChars = chunks[0].length
+                var firstFrameSent = false
                 val pendingPackets = ArrayDeque<OpusPacket>()
                 val spacer = ShortArray((firstPcm.rate * 90) / 1000)
                 suspend fun flushPairs(flushAll: Boolean) {
