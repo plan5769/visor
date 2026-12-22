@@ -190,9 +190,10 @@ class Brain(
         val useOci = byPhrase || baseCfg.routingMode == RoutingMode.OCI_EXTERNAL
         val c = (if (useOci) baseCfg.ociConfig else null) ?: ready()
         val isSynthesis = false
+        val allowFreeSearchMcp = !useOci && c.isManualFree && c.provider == Provider.GEMINI
         // The tools never stand in the way of an answer: without them the model still answers.
         val box = try {
-            hub.toolbox()
+            hub.toolbox { _, t -> allowFreeSearchMcp || t.name != "web_search" }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -215,7 +216,7 @@ class Brain(
             if (c.instructions.isNotBlank()) " " + c.instructions else ""
         val recent = past.takeLast(MAX_EXCHANGES)
         val tokens = if (audience == Audience.PHONE) PHONE_TOKENS else GLASSES_TOKENS
-        val search = c.webSearch && c.provider.search != null && !store.cannotSearch(c)
+        val search = c.webSearch && c.provider.search != null && !(c.isManualFree && c.provider == Provider.GEMINI) && !store.cannotSearch(c)
         val sentAudio = audio?.takeIf { (c.audioInput || (question.isBlank() && fallbackQuestion.isBlank())) && c.provider.audio && !store.cannotHear(c) }
         var usedAudio = sentAudio != null
         val prompt = if (usedAudio) question.ifBlank { AUDIO_TURN_TEXT } else question.ifBlank { fallbackQuestion }
@@ -282,8 +283,9 @@ class Brain(
         cameraAction: (suspend (CameraAction) -> Boolean)? = null,
     ): LiveToolset = withContext(Dispatchers.IO) {
         val c = config()
+        val allowFreeSearchMcp = c.isManualFree && (c.activeLiveConfig.liveProvider ?: c.provider) == Provider.GEMINI
         val box = try {
-            hub.toolbox()
+            hub.toolbox { _, t -> allowFreeSearchMcp || t.name != "web_search" }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

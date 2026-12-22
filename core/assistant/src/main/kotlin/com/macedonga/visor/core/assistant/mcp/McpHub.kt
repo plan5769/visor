@@ -225,7 +225,7 @@ class McpHub(private val context: Context, val store: McpStore) {
      * The tools for an answer. Lists that are missing or old are asked for again, and the answer waits for them only
      * briefly; a server that cannot be reached is left out rather than holding the wearer up.
      */
-    suspend fun toolbox(): Toolbox {
+    suspend fun toolbox(includeTool: (McpServer, McpTool) -> Boolean = { _, _ -> true }): Toolbox {
         val servers = store.servers.value.filter { it.enabled }
         if (servers.isEmpty()) return Toolbox(emptyList(), "")
         val stale = servers.filter { s ->
@@ -250,7 +250,7 @@ class McpHub(private val context: Context, val store: McpStore) {
                 note("${s.name}: left out of this answer, ${st?.error?.takeIf { it.isNotEmpty() } ?: "still connecting"}")
                 continue
             }
-            val tools = st.tools.filter { it.name !in s.off }
+            val tools = st.tools.filter { it.name !in s.off && includeTool(s, it) }
             if (tools.isEmpty()) continue
             names += s.name
             for (t in tools) exposed += ExposedTool(exposedName(s, t, taken), s, t)
