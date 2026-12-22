@@ -559,9 +559,20 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                     },
                     {
                         // Tests the key and the model: the answer, or why there is none, comes under the row.
+                        LaunchedEffect(isFreeProfile, config.provider, activeChatKey, config.model, config.freeModel, activeChatBaseUrl, config.routingMode) {
+                            trial = ""
+                            trialError = null
+                        }
                         val ready = check !is KeyCheck.Refused && config.hasModel
                         val prompt = stringResource(R.string.ai_try_prompt)
-                        val fix = (trialError as? ModelRefused)?.why?.let { fixFor(it, config.provider) { sheet = "model" } }
+                        val refused = trialError as? ModelRefused
+                        val fix = refused?.why?.let { fixFor(it, config.provider) { sheet = "model" } }
+                        val rawDetail = refused?.let { e -> "[${e.code}] ${e.detail.replace("\n", " ").take(260)}" }
+                        val problemText = when {
+                            fix != null && rawDetail != null -> "${fix.words}\n$rawDetail"
+                            fix != null -> fix.words
+                            else -> trialError?.let { stringResource(R.string.ai_try_failed, it.message.orEmpty()) }
+                        }
                         RowFrame(
                             stringResource(R.string.ai_try),
                             dim = !ready,
@@ -577,7 +588,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                                 }
                             }) else null,
                             sub = trial.ifEmpty { null },
-                            problem = fix?.words ?: trialError?.let { stringResource(R.string.ai_try_failed, it.message.orEmpty()) },
+                            problem = problemText,
                             below = fix?.action?.let { label -> { ActionPill(label, fix.run, Modifier.padding(top = 8.dp), quiet = true) } },
                             busy = trying,
                         )

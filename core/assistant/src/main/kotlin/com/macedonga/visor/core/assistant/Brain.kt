@@ -220,13 +220,22 @@ class Brain(
         var usedAudio = sentAudio != null
         val prompt = if (usedAudio) question.ifBlank { AUDIO_TURN_TEXT } else question.ifBlank { fallbackQuestion }
         check(usedAudio || prompt.isNotBlank()) { "no question was heard" }
+        var searchFellBack = false
         suspend fun tryAsk(sys: String, q: String, wav: ByteArray?, withSearch: Boolean): String = try {
             ask(c, sys, recent, q, image, wav, tokens, withSearch, turn)
         } catch (error: IllegalStateException) {
             // A model that refuses the search still answers without it, and the settings say so. Not after a tool ran:
             // asking again would run it twice.
-            if (!withSearch || turn.toolsRan || (error as? ModelRefused)?.why != null || !SEARCH_REFUSED.containsMatchIn(error.message.orEmpty())) throw error
-            ask(c, sys, recent, q, image, wav, tokens, false, turn).also { store.markCannotSearch(c) }
+            val refused = error as? ModelRefused
+            val freeSearchLimited = withSearch && !turn.toolsRan && c.isManualFree && c.provider == Provider.GEMINI &&
+                refused != null && (refused.code == 429 || refused.why == Refusal.LIMIT)
+            if (freeSearchLimited) {
+                searchFellBack = true
+                ask(c, sys, recent, q, image, wav, tokens, false, turn)
+            } else {
+                if (!withSearch || turn.toolsRan || refused?.why != null || !SEARCH_REFUSED.containsMatchIn(error.message.orEmpty())) throw error
+                ask(c, sys, recent, q, image, wav, tokens, false, turn).also { store.markCannotSearch(c) }
+            }
         }
         val said = try {
             tryAsk(systemFor(usedAudio), prompt, sentAudio, search)
@@ -236,9 +245,9 @@ class Brain(
             usedAudio = false
             val fallback = question.ifBlank { fallbackQuestion }.trim()
             if (fallback.isEmpty()) throw error
-            tryAsk(systemFor(false), fallback, null, search && !store.cannotSearch(c))
+            tryAsk(systemFor(false), fallback, null, search && !searchFellBack && !store.cannotSearch(c))
         }
-        val searched = search && !store.cannotSearch(c)
+        val searched = search && !searchFellBack && !store.cannotSearch(c)
         val text = (if (searched) spoken(said) else said).replace(VISOR_NOTE, "").trim()
         check(text.isNotEmpty()) { "the model gave an empty answer" }
         Reply(text, turn.remembered, turn.actions, turn.ends, heardAudio = usedAudio)
@@ -719,6 +728,9 @@ class Brain(
         suspend fun postGemini(b: JSONObject): JSONObject = ApiKeyFailover.execute(c) { k ->
             val isFreeKey = c.isManualFree || (c.freeApiKey.isNotBlank() && k == c.freeApiKey) || (c.backupApiKey.isNotBlank() && k == c.backupApiKey)
             val panelBase = FreeUsageReporter.extractBaseUrl(c.baseUrl)
+            val hasGoogleSearch = b.optJSONArray("tools")?.let { arr ->
+                (0 until arr.length()).any { arr.optJSONObject(it)?.has("googleSearch") == true }
+            } == true
             try {
                 val res = post(url, mapOf("x-goog-api-key" to k), b)
                 if (isFreeKey && panelBase.isNotEmpty()) {
@@ -727,7 +739,7 @@ class Brain(
                 }
                 res
             } catch (e: ModelRefused) {
-                if (isFreeKey && panelBase.isNotEmpty() && (e.code == 429 || e.why == Refusal.LIMIT)) {
+                if (isFreeKey && panelBase.isNotEmpty() && !(c.isManualFree && hasGoogleSearch) && (e.code == 429 || e.why == Refusal.LIMIT)) {
                     FreeUsageReporter.report(panelBase, tokens = 0, requests = 1, exhausted = true)
                 }
                 throw e
