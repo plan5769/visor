@@ -374,7 +374,7 @@ class AssistantConfigStore(context: Context) {
     fun switchFreeLiveProvider(to: Provider?) {
         val c = _config.value
         if (c.freeLiveProvider == to) return
-        val freeLiveSlots = runCatching { JSONObject(prefs.getString("free_live_slots", null) ?: "{}") }.getOrDefault(JSONObject())
+        val freeLiveSlots = runCatching { JSONObject(prefs.getString(FREE_LIVE_SLOTS, null) ?: "{}") }.getOrDefault(JSONObject())
         c.freeLiveProvider?.let { prev ->
             freeLiveSlots.put(
                 prev.name,
@@ -384,7 +384,7 @@ class AssistantConfigStore(context: Context) {
                     .put("voice", c.freeLiveVoice)
                     .put("url", c.freeLiveBaseUrl),
             )
-            prefs.edit().putString("free_live_slots", freeLiveSlots.toString()).apply()
+            prefs.edit().putString(FREE_LIVE_SLOTS, freeLiveSlots.toString()).apply()
         }
         if (to == null) {
             update { it.copy(freeLiveProvider = null) }
@@ -408,7 +408,18 @@ class AssistantConfigStore(context: Context) {
     fun exportSlots(): JSONObject {
         val slots = runCatching { JSONObject(prefs.getString(SLOTS, null) ?: "{}") }.getOrDefault(JSONObject())
         val c = _config.value
-        slots.put(c.provider.name, JSONObject().put("key", c.apiKey).put("backupKey", c.backupApiKey).put("model", c.model).put("lines", c.linesModel))
+        slots.put(
+            c.provider.name,
+            JSONObject()
+                .put("key", c.apiKey)
+                .put("backupKey", c.backupApiKey)
+                .put("model", c.model)
+                .put("lines", c.linesModel)
+                .put("freeKey", c.freeApiKey)
+                .put("freeModel", c.freeModel)
+                .put("freeLines", c.freeLinesModel)
+                .put("freeUrl", c.freeBaseUrl),
+        )
         return slots
     }
 
@@ -418,13 +429,18 @@ class AssistantConfigStore(context: Context) {
         for (name in incoming.keys()) {
             val o = incoming.optJSONObject(name) ?: continue
             if (Provider.entries.none { it.name == name }) continue
+            val prev = slots.optJSONObject(name)
             slots.put(
                 name,
                 JSONObject()
                     .put("key", o.optString("key"))
                     .put("model", o.optString("model"))
                     .put("lines", o.optString("lines"))
-                    .put("backupKey", o.optString("backupKey")),
+                    .put("backupKey", if (o.has("backupKey")) o.optString("backupKey") else prev?.optString("backupKey").orEmpty())
+                    .put("freeKey", if (o.has("freeKey")) o.optString("freeKey") else prev?.optString("freeKey").orEmpty())
+                    .put("freeModel", if (o.has("freeModel")) o.optString("freeModel") else prev?.optString("freeModel").orEmpty())
+                    .put("freeLines", if (o.has("freeLines")) o.optString("freeLines") else prev?.optString("freeLines").orEmpty())
+                    .put("freeUrl", if (o.has("freeUrl")) o.optString("freeUrl") else prev?.optString("freeUrl").orEmpty()),
             )
         }
         prefs.edit().putString(SLOTS, slots.toString()).apply()
@@ -459,6 +475,41 @@ class AssistantConfigStore(context: Context) {
             )
         }
         prefs.edit().putString(LIVE_SLOTS, slots.toString()).apply()
+    }
+
+    /** Every Free-tier Live AI provider's saved key, model, voice and URL, including the active one, for an encrypted backup. */
+    fun exportFreeLiveSlots(): JSONObject {
+        val slots = runCatching { JSONObject(prefs.getString(FREE_LIVE_SLOTS, null) ?: "{}") }.getOrDefault(JSONObject())
+        val c = _config.value
+        c.freeLiveProvider?.let { p ->
+            slots.put(
+                p.name,
+                JSONObject()
+                    .put("key", c.freeLiveApiKey)
+                    .put("model", c.freeLiveModel)
+                    .put("voice", c.freeLiveVoice)
+                    .put("url", c.freeLiveBaseUrl),
+            )
+        }
+        return slots
+    }
+
+    /** Merges saved Free-tier Live AI provider slots from an encrypted backup. */
+    fun importFreeLiveSlots(incoming: JSONObject) {
+        val slots = runCatching { JSONObject(prefs.getString(FREE_LIVE_SLOTS, null) ?: "{}") }.getOrDefault(JSONObject())
+        for (name in incoming.keys()) {
+            val o = incoming.optJSONObject(name) ?: continue
+            if (Provider.entries.none { it.name == name && it.live }) continue
+            slots.put(
+                name,
+                JSONObject()
+                    .put("key", o.optString("key"))
+                    .put("model", o.optString("model"))
+                    .put("voice", o.optString("voice"))
+                    .put("url", o.optString("url")),
+            )
+        }
+        prefs.edit().putString(FREE_LIVE_SLOTS, slots.toString()).apply()
     }
 
     /** Switch home routing mode without toggling assistant enabled state. */
@@ -501,6 +552,7 @@ class AssistantConfigStore(context: Context) {
             .putString("free_translate_base_url", next.freeTranslateBaseUrl)
             .putString("free_translate_model", next.freeTranslateModel)
             .putString("free_translate_voice", next.freeTranslateVoice)
+            .putString("key_switch_mode", next.keySwitchMode.name)
             .putBoolean("auto_key_switch", next.autoKeySwitch)
             .putInt("key_retry_minutes", next.keyRetryMinutes)
             .putString("model", next.model)
@@ -624,6 +676,7 @@ class AssistantConfigStore(context: Context) {
         const val NO_AUDIO = "no_audio"
         const val SLOTS = "provider_slots"
         const val LIVE_SLOTS = "live_provider_slots"
+        const val FREE_LIVE_SLOTS = "free_live_slots"
 
         fun modelKey(c: AssistantConfig) = "${c.provider.name} ${c.answerModel}"
     }

@@ -34,6 +34,7 @@ import com.macedonga.visor.band.Bands
 import com.macedonga.visor.connection.GlassesService
 import com.macedonga.visor.core.assistant.AssistantConfigStore
 import com.macedonga.visor.core.assistant.ChatGptPlan
+import com.macedonga.visor.core.assistant.KeySwitchMode
 import com.macedonga.visor.core.assistant.Provider
 import com.macedonga.visor.core.assistant.TtsPath
 import com.macedonga.visor.core.assistant.mcp.AuthKind
@@ -173,16 +174,31 @@ class Backups @Inject constructor(
             .put("tts", a.tts.name).put("ttsBaseUrl", a.ttsBaseUrl).put("ttsModel", a.ttsModel).put("ttsVoice", a.ttsVoice)
             .put("liveProvider", a.liveProvider?.name.orEmpty()).put("liveBaseUrl", a.liveBaseUrl)
             .put("liveModel", a.liveModel).put("liveVoice", a.liveVoice)
+            .put("keySwitchMode", a.keySwitchMode.name)
+            .put("autoKeySwitch", a.autoKeySwitch).put("keyRetryMinutes", a.keyRetryMinutes)
+            .put("freeBaseUrl", a.freeBaseUrl).put("freeModel", a.freeModel).put("freeLinesModel", a.freeLinesModel)
+            .put("freeLiveProvider", a.freeLiveProvider?.name.orEmpty()).put("freeLiveBaseUrl", a.freeLiveBaseUrl)
+            .put("freeLiveModel", a.freeLiveModel).put("freeLiveVoice", a.freeLiveVoice)
+            .put("translateProvider", a.translateProvider?.name.orEmpty()).put("translateBaseUrl", a.translateBaseUrl)
+            .put("translateModel", a.translateModel).put("translateVoice", a.translateVoice)
+            .put("freeTranslateProvider", a.freeTranslateProvider?.name.orEmpty()).put("freeTranslateBaseUrl", a.freeTranslateBaseUrl)
+            .put("freeTranslateModel", a.freeTranslateModel).put("freeTranslateVoice", a.freeTranslateVoice)
             .put("phraseBaseUrl", a.phraseBaseUrl).put("phraseModel", a.phraseModel)
         if (includeKeys) {
             assistantJson
                 .put("apiKey", a.apiKey)
+                .put("backupApiKey", a.backupApiKey)
+                .put("freeApiKey", a.freeApiKey)
                 .put("ttsApiKey", a.ttsApiKey)
                 .put("phraseApiKey", a.phraseApiKey)
                 .put("chatGpt", a.chatGpt)
                 .put("slots", assistant.exportSlots())
                 .put("liveApiKey", a.liveApiKey)
                 .put("liveSlots", assistant.exportLiveSlots())
+                .put("freeLiveApiKey", a.freeLiveApiKey)
+                .put("freeLiveSlots", assistant.exportFreeLiveSlots())
+                .put("translateApiKey", a.translateApiKey)
+                .put("freeTranslateApiKey", a.freeTranslateApiKey)
         }
 
         val liveJson = JSONObject()
@@ -410,11 +426,49 @@ class Backups @Inject constructor(
                     liveBaseUrl = o.optString("liveBaseUrl", it.liveBaseUrl),
                     liveModel = o.optString("liveModel", it.liveModel),
                     liveVoice = o.optString("liveVoice", it.liveVoice),
+                    keySwitchMode = if (o.has("keySwitchMode")) {
+                        runCatching { KeySwitchMode.valueOf(o.optString("keySwitchMode")) }.getOrDefault(it.keySwitchMode)
+                    } else it.keySwitchMode,
+                    autoKeySwitch = if (o.has("autoKeySwitch")) o.optBoolean("autoKeySwitch", it.autoKeySwitch) else it.autoKeySwitch,
+                    keyRetryMinutes = if (o.has("keyRetryMinutes")) o.optInt("keyRetryMinutes", it.keyRetryMinutes).coerceAtLeast(1) else it.keyRetryMinutes,
+                    backupApiKey = if (encrypted && o.has("backupApiKey")) o.optString("backupApiKey", it.backupApiKey) else it.backupApiKey,
+                    freeApiKey = if (encrypted && o.has("freeApiKey")) o.optString("freeApiKey", it.freeApiKey) else it.freeApiKey,
+                    freeBaseUrl = o.optString("freeBaseUrl", it.freeBaseUrl),
+                    freeModel = o.optString("freeModel", it.freeModel),
+                    freeLinesModel = o.optString("freeLinesModel", it.freeLinesModel),
+                    freeLiveProvider = if (o.has("freeLiveProvider")) {
+                        o.optString("freeLiveProvider").takeIf { s -> s.isNotEmpty() }
+                            ?.let { s -> runCatching { Provider.valueOf(s) }.getOrNull() }
+                            ?.takeIf { p -> p.live }
+                    } else it.freeLiveProvider,
+                    freeLiveApiKey = if (encrypted && o.has("freeLiveApiKey")) o.optString("freeLiveApiKey", it.freeLiveApiKey) else it.freeLiveApiKey,
+                    freeLiveBaseUrl = o.optString("freeLiveBaseUrl", it.freeLiveBaseUrl),
+                    freeLiveModel = o.optString("freeLiveModel", it.freeLiveModel),
+                    freeLiveVoice = o.optString("freeLiveVoice", it.freeLiveVoice),
+                    translateProvider = if (o.has("translateProvider")) {
+                        o.optString("translateProvider").takeIf { s -> s.isNotEmpty() }
+                            ?.let { s -> runCatching { Provider.valueOf(s) }.getOrNull() }
+                            ?.takeIf { p -> p.live }
+                    } else it.translateProvider,
+                    translateApiKey = if (encrypted && o.has("translateApiKey")) o.optString("translateApiKey", it.translateApiKey) else it.translateApiKey,
+                    translateBaseUrl = o.optString("translateBaseUrl", it.translateBaseUrl),
+                    translateModel = o.optString("translateModel", it.translateModel),
+                    translateVoice = o.optString("translateVoice", it.translateVoice),
+                    freeTranslateProvider = if (o.has("freeTranslateProvider")) {
+                        o.optString("freeTranslateProvider").takeIf { s -> s.isNotEmpty() }
+                            ?.let { s -> runCatching { Provider.valueOf(s) }.getOrNull() }
+                            ?.takeIf { p -> p.live }
+                    } else it.freeTranslateProvider,
+                    freeTranslateApiKey = if (encrypted && o.has("freeTranslateApiKey")) o.optString("freeTranslateApiKey", it.freeTranslateApiKey) else it.freeTranslateApiKey,
+                    freeTranslateBaseUrl = o.optString("freeTranslateBaseUrl", it.freeTranslateBaseUrl),
+                    freeTranslateModel = o.optString("freeTranslateModel", it.freeTranslateModel),
+                    freeTranslateVoice = o.optString("freeTranslateVoice", it.freeTranslateVoice),
                 )
             }
             if (encrypted) {
                 o.optJSONObject("slots")?.let(assistant::importSlots)
                 o.optJSONObject("liveSlots")?.let(assistant::importLiveSlots)
+                o.optJSONObject("freeLiveSlots")?.let(assistant::importFreeLiveSlots)
             }
         }
         backup.optJSONArray("integrations")?.let { a ->
