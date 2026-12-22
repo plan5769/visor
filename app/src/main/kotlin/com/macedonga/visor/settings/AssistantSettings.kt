@@ -258,6 +258,45 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
         }
     }
 
+    var translateCheck by remember { mutableStateOf<KeyCheck>(KeyCheck.None) }
+    LaunchedEffect(
+        isFreeProfile, activeTranslateProvider, activeTranslateApiKey, activeTranslateBaseUrl,
+        activeLiveProvider, activeLiveSameProvider, activeLiveApiKey, activeLiveBaseUrl,
+        config.provider, activeChatKey, activeChatBaseUrl, config.ttsApiKey, lanAllowed,
+    ) {
+        val p = activeTranslateProvider
+        val hasDedicatedKey = activeTranslateApiKey.isNotBlank()
+        val hasDedicatedUrl = p == Provider.OPENAI_COMPATIBLE && activeTranslateBaseUrl.isNotBlank()
+        val shareLive = p != null && !hasDedicatedKey && !hasDedicatedUrl &&
+            p == activeLiveProvider && !(activeLiveSameProvider && activeLiveApiKey.isBlank())
+        val shareChat = p != null && !hasDedicatedKey && !hasDedicatedUrl && p == config.provider
+        val probeKey = activeTranslateApiKey.ifBlank {
+            if (p == Provider.GEMINI && !isFreeProfile) effectiveGeminiTtsKey(config.activeChatConfig) else ""
+        }
+        val probeUrl = if (p == Provider.OPENAI_COMPATIBLE) {
+            activeTranslateBaseUrl.ifBlank { activeLiveBaseUrl }
+        } else p?.api.orEmpty()
+        if (p == null || shareLive || shareChat ||
+            (p != Provider.OPENAI_COMPATIBLE && probeKey.isBlank()) ||
+            (p == Provider.OPENAI_COMPATIBLE && probeUrl.isBlank())
+        ) {
+            translateCheck = KeyCheck.None
+            return@LaunchedEffect
+        }
+        translateCheck = KeyCheck.Checking
+        delay(350)
+        val probe = config.copy(provider = p, apiKey = probeKey, baseUrl = probeUrl)
+        translateCheck = try {
+            KeyCheck.Works(listModels(probe))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val why = (e as? ModelsError)?.why
+            if ((e as? ModelsError)?.refused == true || why == Refusal.KEY) KeyCheck.Refused(e.message.orEmpty(), why)
+            else KeyCheck.Failed(e.message ?: e.javaClass.simpleName, why)
+        }
+    }
+
     var liveCheck by remember { mutableStateOf<KeyCheck>(KeyCheck.None) }
     LaunchedEffect(
         isFreeProfile, activeLiveProvider, activeLiveSameProvider,
@@ -650,16 +689,25 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                         ValueRow(stringResource(R.string.ai_base_url), activeTranslateBaseUrl, onClick = { sheet = "translate_url" })
                     } else null,
                     if (trProvider != null) row {
-                        val trKeySub = if (activeTranslateApiKey.isNotBlank()) {
-                            "번역($tierLabel) 전용 키 저장됨"
-                        } else {
-                            "비우면 Live/일반($tierLabel) 키 공유"
+                        val (sub, problem) = keyWords(translateCheck)
+                        val why = (translateCheck as? KeyCheck.Refused)?.why ?: (translateCheck as? KeyCheck.Failed)?.why
+                        val fix = why?.let { fixFor(it, trProvider) { sheet = "translate_model" } }
+                        val showTrCheck = activeTranslateApiKey.isNotBlank() ||
+                            (trProvider == Provider.OPENAI_COMPATIBLE && activeTranslateBaseUrl.isNotBlank()) ||
+                            (trProvider == Provider.GEMINI && !isFreeProfile && trProvider != config.provider && trProvider != activeLiveProvider && config.ttsApiKey.isNotBlank())
+                        val trKeySub = when {
+                            showTrCheck && translateCheck != KeyCheck.None -> sub
+                            activeTranslateApiKey.isNotBlank() -> "번역($tierLabel) 전용 키 저장됨"
+                            else -> "비우면 Live/일반($tierLabel) 키 공유"
                         }
                         RowFrame(
                             stringResource(R.string.ai_key),
                             onClick = { sheet = "translate_key" },
                             value = masked(activeTranslateApiKey) ?: stringResource(R.string.settings_not_set),
                             sub = trKeySub,
+                            problem = if (showTrCheck) fix?.words ?: problem else null,
+                            busy = showTrCheck && translateCheck == KeyCheck.Checking,
+                            below = if (showTrCheck) fix?.action?.let { label -> { ActionPill(label, fix.run, Modifier.padding(top = 8.dp), quiet = true) } } else null,
                         ) {
                             Icon(VisorIcons.Chevron, null, Modifier.padding(start = 8.dp).size(16.dp), tint = Visor.colors.textTertiary)
                         }
@@ -1260,7 +1308,13 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
         "translate_model" -> {
             val trProvider = activeTranslateProvider
             if (trProvider != null) {
-                val trCheck = if (trProvider == config.liveProvider && !config.liveSameProvider) liveCheck else check
+                val trCheck = when {
+                    activeTranslateApiKey.isNotBlank() ||
+                        (trProvider == Provider.OPENAI_COMPATIBLE && activeTranslateBaseUrl.isNotBlank()) -> translateCheck
+                    trProvider == activeLiveProvider && !(activeLiveSameProvider && activeLiveApiKey.isBlank()) -> liveCheck
+                    trProvider == config.provider -> check
+                    else -> translateCheck
+                }
                 ModelSheet(
                     title = "번역 모델 ($tierLabel) · " + stringResource(R.string.ai_model),
                     check = liveModelCheck(trCheck, trProvider),
