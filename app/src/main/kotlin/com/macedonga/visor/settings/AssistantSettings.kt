@@ -307,6 +307,47 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                 } else null,
             )
         }
+        item(key = "tier_segment") {
+            val isFreeProfile = config.keySwitchMode == KeySwitchMode.MANUAL_FREE
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Visor.colors.raised)
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf(false to "Gemini 유료", true to "Gemini 무료").forEach { (freeMode, label) ->
+                    val selected = isFreeProfile == freeMode
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) Visor.colors.textPrimary else Visor.colors.control)
+                            .clickable {
+                                val target = if (freeMode) {
+                                    KeySwitchMode.MANUAL_FREE
+                                } else if (config.autoKeySwitch) {
+                                    KeySwitchMode.AUTO_PAID_FIRST
+                                } else {
+                                    KeySwitchMode.MANUAL_PAID
+                                }
+                                model.store.applyKeySwitchMode(target)
+                            }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            label,
+                            style = Visor.type.label,
+                            color = if (selected) Visor.colors.canvas else Visor.colors.textSecondary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
         item(key = "model") {
             Column {
                 SectionLabel(stringResource(R.string.ai_section_model))
