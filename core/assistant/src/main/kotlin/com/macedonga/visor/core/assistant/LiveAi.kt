@@ -216,7 +216,7 @@ internal class LiveAi(
 
     private fun isQuotaFailure(reason: String?): Boolean {
         val r = reason.orEmpty().lowercase()
-        return "quota" in r || "billing" in r || "429" in r || "resource_exhausted" in r || "depleted" in r || "credits" in r
+        return "quota" in r || "billing" in r || "429" in r || "resource_exhausted" in r || "depleted" in r || "credits" in r || "depleted" in r || "credits" in r
     }
 
     private fun handleLiveFailure(locale: Locale, rawReason: String) {
