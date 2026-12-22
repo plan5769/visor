@@ -449,7 +449,9 @@ class Brain(
             }
             val target = oci.copy(model = targetModel)
             return try {
-                val out = openAi(target, target.answerModel, EXTERNAL_SYNTHESIS_SYSTEM, emptyList(), prompt, null, null, GLASSES_TOKENS, null, readTimeoutMs = 15_000)
+                val out = kotlinx.coroutines.withTimeoutOrNull(18_000L) {
+                    openAi(target, target.answerModel, EXTERNAL_SYNTHESIS_SYSTEM, emptyList(), prompt, null, null, GLASSES_TOKENS, null, readTimeoutMs = 15_000)
+                } ?: throw java.net.SocketTimeoutException("OCI 외부 AI 응답 시간 초과 (18s)")
                 turn.actions += ToolAction("OCI", targetModel.ifBlank { "외부 AI" }, true)
                 ToolResult(out.trim().ifEmpty { "외부 AI가 빈 응답을 반환했습니다." }, false)
             } catch (cancel: CancellationException) {
