@@ -89,6 +89,7 @@ internal class LiveModelSession(
     private val systemPromptOverride: String? = null,
     private val onUserTranscript: (String) -> Boolean = { false },
     private val localSynthesizer: (suspend (String) -> SpeechPcm)? = null,
+    private val translationTargetCode: String = "ko",
 ) {
     @Volatile private var lastCommandTurn: Any? = null
     private val provider = checkNotNull(config.liveProvider) { "no live provider set" }
@@ -358,19 +359,27 @@ internal class LiveModelSession(
 
     private fun sendGeminiSetup(socket: WebSocket) {
         val modelId = "models/" + model.removePrefix("models/")
+        val isLiveTranslate = "translate" in modelId.lowercase()
         val genConfig = JSONObject().put("responseModalities", JSONArray().put("AUDIO"))
+        if (isLiveTranslate) {
+            genConfig.put(
+                "translationConfig",
+                JSONObject()
+                    .put("targetLanguageCode", translationTargetCode.ifBlank { "ko" })
+                    .put("echoTargetLanguage", false),
+            )
+        }
         if (voice.isNotBlank()) {
             genConfig.put(
                 "speechConfig",
                 JSONObject().put("voiceConfig", JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", voice))),
             )
         }
-        // Only thinking variants accept thinkingConfig; plain gemini-3.8-live rejects it.
-        if ("thinking" in modelId.lowercase()) {
+        // Only thinking variants accept thinkingConfig; plain gemini-3.8-live and translate models reject it.
+        if (!isLiveTranslate && "thinking" in modelId.lowercase()) {
             genConfig.put("thinkingConfig", JSONObject().put("thinkingLevel", "low"))
         }
         val tools = JSONArray()
-        val isLiveTranslate = "translate" in modelId.lowercase()
         if (!isLiveTranslate) {
             if (webSearch) tools.put(JSONObject().put("googleSearch", JSONObject()))
             if (toolset.geminiDeclarations.length() > 0) {
@@ -378,11 +387,9 @@ internal class LiveModelSession(
             }
         }
         val instructions = systemPromptOverride?.takeIf { it.isNotBlank() }
-            ?: if ("translate" in modelId.lowercase()) {
-                "You are a real-time simultaneous interpreter. " +
-                    "Translate spoken utterances between Korean and English: " +
-                    "Korean to natural English, English or other languages to natural Korean. " +
-                    "Speak only the translation with no commentary or greetings."
+            ?: if (isLiveTranslate) {
+                "Translate spoken speech naturally and accurately into Korean. " +
+                    "Preserve the speaker's tone and meaning without commentary or greetings."
             } else {
                 toolset.instructions
             }
@@ -392,8 +399,8 @@ internal class LiveModelSession(
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", instructions))))
             .put("inputAudioTranscription", JSONObject())
             .put("outputAudioTranscription", JSONObject())
-            .put("contextWindowCompression", JSONObject().put("slidingWindow", JSONObject()))
         if (!isLiveTranslate) {
+            setup.put("contextWindowCompression", JSONObject().put("slidingWindow", JSONObject()))
             setup.put("sessionResumption", JSONObject().apply { resumptionHandle?.let { put("handle", it) } })
         }
         if (tools.length() > 0) setup.put("tools", tools)

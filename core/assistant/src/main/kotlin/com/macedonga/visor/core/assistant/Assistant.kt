@@ -198,7 +198,7 @@ class Assistant(
         override fun wantAudio(): Boolean = this@Assistant.wantAudio()
 
         override val useLiveModel: Boolean
-            get() = store.config.value.hasLiveModel
+            get() = _translateMode.value || translateTargetLang != null || store.config.value.activeLiveConfig.hasLiveModel
 
         override suspend fun openLiveSession(locale: Locale, onFailed: () -> Unit): LiveModelSession? =
             startLiveModelSession(locale, onFailed)
@@ -2251,9 +2251,11 @@ class Assistant(
         val c = store.config.value
         val chatCfg = c.activeChatConfig
         val liveCfg = c.activeLiveConfig
-        val targetLang = translateTargetLang
+        val targetLang = translateTargetLang ?: activeTranslateLang.takeIf { _translateMode.value }
         translateTargetLang = null
         if (targetLang != null) {
+            activeTranslateLang = targetLang
+            _translateMode.value = true
             val myEpoch = translateEpoch.get()
             val trProvider = if (c.isManualFree) c.freeTranslateProvider else c.translateProvider
             val trKeyRaw = if (c.isManualFree) c.freeTranslateApiKey else c.translateApiKey
@@ -2273,7 +2275,10 @@ class Assistant(
             }
             val translateKey = trKeyRaw.ifBlank { fallbackKey }
             if (chosenProvider != Provider.OPENAI_COMPATIBLE && translateKey.isBlank()) {
-                if (translateEpoch.get() == myEpoch) _translateMode.value = false
+                if (translateEpoch.get() == myEpoch) {
+                    _translateMode.value = false
+                    activeTranslateLang = null
+                }
                 say("Translate mode failed: ${chosenProvider.title} API key is missing")
                 return null
             }
@@ -2303,12 +2308,19 @@ class Assistant(
                 "태국어" -> "Thai"
                 else -> "English"
             }
-            val prompt = "You are a real-time simultaneous interpreter. " +
-                "Translate every spoken utterance between Korean and $enTarget. " +
-                "Korean to natural $enTarget, $enTarget or other languages to natural Korean. " +
-                "Speak only the translation with no commentary or greetings."
+            val isDedicatedTranslate = "translate" in translateModel.lowercase()
+            val prompt = if (isDedicatedTranslate) {
+                "Translate spoken speech naturally and accurately into Korean. " +
+                    "Preserve the speaker's tone and meaning without commentary or greetings."
+            } else {
+                "You are a real-time simultaneous interpreter. " +
+                    "Translate every spoken utterance between Korean and $enTarget. " +
+                    "Korean to natural $enTarget, $enTarget or other languages to natural Korean. " +
+                    "Speak only the translation with no commentary or greetings."
+            }
             val toolset = brain.liveTools(locale, prompt, hasCamera = false, capturePhoto = null)
-            say("Translate mode: opening $translateModel (한국어 ↔ $targetLang)")
+            val dirLabel = if (isDedicatedTranslate) "외국어 → 한국어" else "한국어 ↔ $targetLang"
+            say("Translate mode: opening $translateModel ($dirLabel)")
             val session = LiveModelSession(
                 scope,
                 translateConfig,
@@ -2326,6 +2338,7 @@ class Assistant(
                 systemPromptOverride = prompt,
                 onUserTranscript = ::handleLiveUserSpeech,
                 localSynthesizer = ::synthesizeLocalLive,
+                translationTargetCode = "ko",
             )
             session.start()
             return session
