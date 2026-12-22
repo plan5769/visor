@@ -21,6 +21,7 @@ data class KeyFailoverStatus(
     val limitRetryCount: Int = 0,
     val lastPrimaryError: String = "",
     val probing: Boolean = false,
+    val manualLock: String? = null, // "PAID" or "FREE" or null
 )
 
 fun KeyFailoverStatus.isActiveBackupFor(config: AssistantConfig): Boolean =
@@ -114,6 +115,19 @@ class ApiKeyFailoverController(
         }
     }
 
+    fun setManualLock(slotId: String, primaryKey: String, mode: String?) {
+        synchronized(lock) {
+            val fp = keyFingerprint(primaryKey)
+            _status.value = KeyFailoverStatus(
+                activeSlot = slotId,
+                primaryKeyFingerprint = fp,
+                usingBackup = mode == "FREE",
+                manualLock = mode,
+                probing = false,
+            )
+        }
+    }
+
     fun chooseAttempt(
         slotId: String,
         primaryKey: String,
@@ -132,6 +146,12 @@ class ApiKeyFailoverController(
             val cur = _status.value
             if (cur.activeSlot != slotId || cur.primaryKeyFingerprint != fp) {
                 _status.value = KeyFailoverStatus(activeSlot = slotId, primaryKeyFingerprint = fp)
+                return KeyAttempt(primary, KeyAttemptKind.PRIMARY)
+            }
+            if (cur.manualLock == "FREE") {
+                return KeyAttempt(backup, KeyAttemptKind.BACKUP)
+            }
+            if (cur.manualLock == "PAID") {
                 return KeyAttempt(primary, KeyAttemptKind.PRIMARY)
             }
             if (!cur.usingBackup) {
@@ -215,6 +235,16 @@ class ApiKeyFailoverController(
             syncConfig(slotId, primary, backup, enabled)
             return call(primary)
         }
+        val lockedMode = synchronized(lock) {
+            val cur = _status.value
+            if (cur.activeSlot == slotId && cur.primaryKeyFingerprint == keyFingerprint(primary)) cur.manualLock else null
+        }
+        if (lockedMode == "FREE") {
+            return call(backup)
+        }
+        if (lockedMode == "PAID") {
+            return call(primary)
+        }
         val attempt = chooseAttempt(slotId, primary, backup, true)
         return when (attempt.kind) {
             KeyAttemptKind.BACKUP -> call(attempt.key)
@@ -264,6 +294,23 @@ object ApiKeyFailover {
             slotId = config.provider.name,
             primaryKey = config.apiKey,
         )
+    }
+
+    fun setManualLock(config: AssistantConfig, mode: String?) {
+        controller.setManualLock(
+            slotId = config.provider.name,
+            primaryKey = config.apiKey,
+            mode = mode,
+        )
+    }
+
+    fun currentLockMode(config: AssistantConfig): String? {
+        val cur = status.value
+        return if (cur.activeSlot == config.provider.name && cur.primaryKeyFingerprint == keyFingerprint(config.apiKey)) {
+            cur.manualLock
+        } else {
+            null
+        }
     }
 
     suspend fun <T> execute(
