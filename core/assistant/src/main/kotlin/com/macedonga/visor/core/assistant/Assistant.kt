@@ -292,6 +292,9 @@ class Assistant(
 
     /** Single cleanup entry point (Rule 3): cancel previous model/OCI call, ev61 keepalive, and TTS stream together. */
     private fun cancelActiveTurn(l: Link?, reason: String, resetPhase: Boolean = true) {
+        // Keep manual Live AI/Translate alive across "Hey Meta" conversation turns.
+        val keepManualLive = liveAi.active && liveAi.manual
+
         val prevJob: Job?
         val prevHold: Job?
         val prevId: String?
@@ -1395,7 +1398,7 @@ class Assistant(
                     l.partnerSessions.values.forEach(l::end)
                 }
                 if (liveAi.active && state[2] == 0L && liveAi.canCloseFromSessionState()) {
-                    liveAi.end("the session closed")
+                    if (!liveAi.manual) liveAi.end("the session closed")
                 }
             }
             EV_REMOTE_INTERACTION_COMPLETE -> {
@@ -1419,7 +1422,7 @@ class Assistant(
                     completedId == liveAi.interaction ||
                     completedId == liveAi.sessionId
                 if (liveAi.active && !liveAi.manual && matchesLive) {
-                    liveAi.end("the glasses completed the interaction")
+                    if (!liveAi.manual) liveAi.end("the glasses completed the interaction")
                 }
             }
             EV_FRAME_KEEP_ALIVE_RESPONSE, EV_KEEP_MWA_ALIVE -> Unit
