@@ -2139,7 +2139,7 @@ class Assistant(
         setPhase(l, AssistantPhase.THINKING)
         var problem = ""
         // During the Live every question comes with the picture: the wearer is showing it.
-        val live = if (store.config.value.vision) runCatching { liveFrame() }.getOrNull()?.let { toModelJpeg(it) } else null
+        val live = if (store.config.value.vision) runCatching { liveFrame() }.getOrNull()?.let { toModelJpeg(it, maxSide = 1024, quality = 80) } else null
         if (live != null) say("Answering with the Live view's picture")
         val partner = interaction in l.partnerTurns
         val alwaysPhoto = store.config.value.alwaysPhoto
@@ -2291,7 +2291,7 @@ class Assistant(
         val initialQuestion = if (audio != null) "" else question
         record(TurnRecord(sub, started, initialQuestion, source = TurnSource.LIVE_AI, session = session, conversation = "live-$session"))
         if (audio != null) keepAudio(sub, audio)
-        val image = runCatching { liveFrame() }.getOrNull()?.let { toModelJpeg(it) }
+        val image = runCatching { liveFrame() }.getOrNull()?.let { toModelJpeg(it, maxSide = 1024, quality = 80) }
         if (image != null) keepPhoto(sub, image)
         var problem = ""
         val reply = try {
