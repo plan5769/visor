@@ -6,7 +6,10 @@ import com.macedonga.visor.connection.GlassesService
 import com.macedonga.visor.core.connection.GlassesConnection
 import com.macedonga.visor.core.connection.GlassesLink
 import com.macedonga.visor.core.connection.GlassesTarget
+import com.macedonga.visor.core.connection.LinkState
 import com.macedonga.visor.core.connection.TransportFactory
+import com.macedonga.visor.core.identity.Diagnosis
+import com.macedonga.visor.outside.AssistantModeController
 import com.macedonga.visor.core.identity.BundleState
 import com.macedonga.visor.core.identity.IdentityBundle
 import com.macedonga.visor.core.identity.IdentityStore
@@ -44,6 +47,7 @@ class Provisioner @Inject constructor(
     private val log: EventLog,
     private val keeper: LeKeeper,
     private val media: MediaImport,
+    private val modeController: AssistantModeController,
 ) {
     sealed interface Status {
         data object Idle : Status
@@ -56,6 +60,25 @@ class Provisioner @Inject constructor(
 
     private val _status = MutableStateFlow<Status>(Status.Idle)
     val status: StateFlow<Status> = _status.asStateFlow()
+
+    @Volatile
+    private var lastAutoReissueAtMs: Long = 0L
+
+    init {
+        scope.launch {
+            connection.state.collect { state ->
+                if (modeController.isMetaMode.value) return@collect
+                if (_status.value is Status.Running) return@collect
+                if (state.diagnosis != Diagnosis.EVICTED || state.link == LinkState.READY) return@collect
+                val address = (state.target?.link as? GlassesLink.Bluetooth)?.address ?: return@collect
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastAutoReissueAtMs < 60_000L) return@collect
+                lastAutoReissueAtMs = now
+                log.add("Setup: EVICTED detected in Visor mode, auto-reissuing fresh key for $address")
+                runSetup(address, freshKey = true)
+            }
+        }
+    }
 
     fun start(address: String) = runSetup(address, freshKey = false)
 
