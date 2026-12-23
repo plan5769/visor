@@ -89,8 +89,20 @@ class GlassesEars(
     @Volatile private var noMatchFallbackUsed = false
     @Volatile private var utteranceStarted = false
 
+    @Volatile private var lastVoiceFrameMs = 0L
+    @Volatile private var lastSegmentAtMs = 0L
+    @Volatile private var noiseFloorAbs = 120
+
     fun hasRecentSpeechActivity(windowMs: Long = 900L): Boolean =
         accepting && !closed && lastSpeechActivityMs > 0L && (System.currentTimeMillis() - lastSpeechActivityMs) in 0..windowMs
+
+    fun isActivelyHearingSpeech(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!accepting || closed) return false
+        if (pendingPartialText.isNotBlank() && nowMs - lastSpeechActivityMs in 0..1_600L) return true
+        if (utteranceStarted && nowMs - lastSpeechActivityMs in 0..1_200L) return true
+        if (lastVoiceFrameMs > lastSegmentAtMs + 120L && nowMs - lastVoiceFrameMs in 0..1_100L) return true
+        return false
+    }
     @Volatile
     private var writerErrors = 0
     @Volatile
@@ -155,11 +167,20 @@ class GlassesEars(
         if (samples.isNotEmpty()) {
             decodedFrames++
             var p = peakAbs
+            var sumAbs = 0L
             for (s in samples) {
                 val a = kotlin.math.abs(s.toInt())
+                sumAbs += a
                 if (a > p) p = a
             }
             if (p > peakAbs) peakAbs = p
+            val avgAbs = (sumAbs / samples.size).toInt()
+            val voiceThreshold = maxOf(450, (noiseFloorAbs * 7) / 2)
+            if (avgAbs >= voiceThreshold) {
+                lastVoiceFrameMs = System.currentTimeMillis()
+            } else {
+                noiseFloorAbs = ((noiseFloorAbs * 15 + avgAbs) / 16).coerceIn(40, 1_200)
+            }
         }
         if (keepAudio) keep(samples, ms)
         if (recognizing && !queue.offer(samples)) queueDrops++
@@ -401,8 +422,12 @@ class GlassesEars(
             val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
             if (!text.isNullOrEmpty()) {
                 partialCount++
-                lastSpeechActivityMs = System.currentTimeMillis()
-                pendingPartialText = text
+                utteranceStarted = true
+                if (speechFrom == 0L) speechFrom = (clockMs - 300L).coerceAtLeast(0L)
+                if (text != pendingPartialText) {
+                    lastSpeechActivityMs = System.currentTimeMillis()
+                    pendingPartialText = text
+                }
                 onPartial?.invoke(text)
             }
         }
@@ -480,6 +505,7 @@ class GlassesEars(
             pendingPartialText = ""
             lastSpeechActivityMs = 0L
             utteranceStarted = false
+            lastSegmentAtMs = System.currentTimeMillis()
             heard(results)
             ended()
         }
@@ -488,6 +514,7 @@ class GlassesEars(
             pendingPartialText = ""
             lastSpeechActivityMs = 0L
             utteranceStarted = false
+            lastSegmentAtMs = System.currentTimeMillis()
             heard(segmentResults)
             speechFrom = 0L
         }

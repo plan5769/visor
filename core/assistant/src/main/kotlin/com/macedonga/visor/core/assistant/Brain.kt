@@ -33,8 +33,16 @@ data class Exchange(val question: String, val answer: String, val actions: List<
 private fun Exchange.asked(): String = question.ifBlank { "(spoken question)" }
 
 /** The answer as the model reads it later: with Visor's note of what the tools did, so words alone never pass for an action. */
-private fun Exchange.told(): String = if (actions.isEmpty()) answer else
-    answer + " [Visor: " + actions.joinToString("; ") { "${it.server.ifEmpty { "Phone" }} · ${it.what}, " + if (it.ok) "done" else "failed" } + "]"
+private val VISOR_NOTE_CLEANUP = Regex(
+    """\s*(?:\[Visor:[^\]]*\]|\[[^\[\]\n]{1,80}\s*[·•:]\s*[^\[\]\n]{1,120},\s*(?:done|failed)(?:\s*;\s*[^\[\]\n]{1,120},\s*(?:done|failed))*\])""",
+    RegexOption.IGNORE_CASE,
+)
+
+private fun Exchange.told(): String {
+    val clean = answer.replace(VISOR_NOTE_CLEANUP, "").trim()
+    return if (actions.isEmpty()) clean else
+        clean + " [Visor: " + actions.joinToString("; ") { "${it.server.ifEmpty { "Phone" }} · ${it.what}, " + if (it.ok) "done" else "failed" } + "]"
+}
 
 /** [past] as the conversation so far: each question and its answer. */
 private fun JSONArray.putPast(past: List<Exchange>): JSONArray = apply {
@@ -167,8 +175,9 @@ class Brain(
         byPhrase: Boolean = false,
     ): Reply = withContext(Dispatchers.IO) {
         // With the camera off only a stop goes without the model; the model answers the rest, its camera tools withheld.
-        val keyword = if (audio == null && cameraAction != null && audience == Audience.GLASSES) {
-            cameraKeyword(question, locale)?.takeIf { it in cameraTools(config()) }
+        val localQuestion = question.ifBlank { fallbackQuestion }
+        val keyword = if (cameraAction != null && audience == Audience.GLASSES) {
+            cameraKeyword(localQuestion, locale)?.takeIf { it in cameraTools(config()) }
         } else null
         if (keyword != null) {
             val turn = Turn(Toolbox(emptyList(), ""), cameraAction = cameraAction)
@@ -183,7 +192,7 @@ class Brain(
             return@withContext Reply(text, actions = turn.actions)
         }
         val baseCfg = config()
-        if (audio == null && isActiveModelQuery(question)) {
+        if (isActiveModelQuery(localQuestion)) {
             val summary = describeActiveModel(baseCfg, includeRemoteOci = true, spoken = audience == Audience.GLASSES)
             return@withContext Reply(summary, actions = listOf(ToolAction("Visor", "현재 모델 확인", true)))
         }
@@ -730,17 +739,19 @@ class Brain(
     ): String {
         val id = model.removePrefix("models/")
         val geminiReadTimeoutMs = if (image != null) 25_000 else 12_000
-        fun fastThinkingConfigFor(targetId: String): JSONObject? {
+        fun fastThinkingConfigFor(targetId: String, preferLowOnly: Boolean = false): JSONObject? {
             val low = targetId.lowercase(Locale.US)
             if ("gemini $targetId" in refused) return null
             return when {
                 low.startsWith("gemini-2.5-flash") -> JSONObject().put("thinkingBudget", 0)
-                !low.startsWith("gemini-2") && ("flash" in low || "lite" in low) -> JSONObject().put("thinkingLevel", "minimal")
-                !low.startsWith("gemini-2") -> JSONObject().put("thinkingLevel", "low")
+                low.startsWith("gemini-2.5-pro") -> JSONObject().put("thinkingBudget", 128)
+                low.startsWith("gemini-4") -> JSONObject().put("thinkingLevel", "LOW")
+                !low.startsWith("gemini-2") && !preferLowOnly && ("flash" in low || "lite" in low) -> JSONObject().put("thinkingLevel", "MINIMAL")
+                !low.startsWith("gemini-2") -> JSONObject().put("thinkingLevel", "LOW")
                 else -> null
             }
         }
-        fun shallowCopyWithThinking(base: JSONObject, targetId: String?): JSONObject {
+        fun shallowCopyWithThinking(base: JSONObject, targetId: String?, preferLowOnly: Boolean = false): JSONObject {
             val copy = JSONObject()
             val keys = base.keys()
             while (keys.hasNext()) {
@@ -750,11 +761,12 @@ class Brain(
             val origGen = base.optJSONObject("generationConfig")
             val gen = if (origGen != null) JSONObject(origGen.toString()) else JSONObject()
             gen.remove("thinkingConfig")
-            if (targetId != null) fastThinkingConfigFor(targetId)?.let { gen.put("thinkingConfig", it) }
+            if (targetId != null) fastThinkingConfigFor(targetId, preferLowOnly)?.let { gen.put("thinkingConfig", it) }
             copy.put("generationConfig", gen)
             return copy
         }
-        fun withThinkingFor(base: JSONObject, targetId: String): JSONObject = shallowCopyWithThinking(base, targetId)
+        fun withThinkingFor(base: JSONObject, targetId: String, preferLowOnly: Boolean = false): JSONObject =
+            shallowCopyWithThinking(base, targetId, preferLowOnly)
         fun withoutThinking(base: JSONObject): JSONObject = shallowCopyWithThinking(base, null)
         val totalBudgetMs = if (image != null) 34_000L else 22_000L
         suspend fun postGeminiOnce(targetId: String, b: JSONObject, readTimeoutMs: Int = geminiReadTimeoutMs): JSONObject {
@@ -800,8 +812,18 @@ class Brain(
                     )
                 val retryLeft = (deadlineMs - System.currentTimeMillis()).toInt()
                 if (!badThinking || retryLeft < 2_000) throw error
+                val usedLevel = shapedBody.optJSONObject("generationConfig")?.optJSONObject("thinkingConfig")?.optString("thinkingLevel")
+                if (usedLevel == "MINIMAL") {
+                    val lowBody = withThinkingFor(baseBody, targetId, preferLowOnly = true)
+                    try {
+                        return postGeminiOnce(targetId, lowBody, readTimeoutMs = minOf(geminiReadTimeoutMs, retryLeft))
+                    } catch (e2: Exception) {
+                        if (e2 is kotlin.coroutines.cancellation.CancellationException) throw e2
+                    }
+                }
                 refused += "gemini $targetId"
-                postGeminiOnce(targetId, withoutThinking(baseBody), readTimeoutMs = minOf(geminiReadTimeoutMs, retryLeft))
+                val finalLeft = (deadlineMs - System.currentTimeMillis()).toInt().coerceAtLeast(2_000)
+                postGeminiOnce(targetId, withoutThinking(baseBody), readTimeoutMs = minOf(geminiReadTimeoutMs, finalLeft))
             }
         }
         suspend fun postGemini(b: JSONObject): JSONObject {
@@ -1017,7 +1039,7 @@ class Brain(
         /** Thinking a server left inline in the answer. */
         val THINKING = Regex("(?s)<think>.*?</think>")
         /** Visor's note on past answers, should the model copy it into its own. */
-        val VISOR_NOTE = Regex("""\s*\[Visor:[^\]]*]""")
+        val VISOR_NOTE = VISOR_NOTE_CLEANUP
         val TOOLS_REFUSED = Regex("tool|function", RegexOption.IGNORE_CASE)
         // A request the server turned down as written, not a key, a limit or an outage.
         val SEARCH_REFUSED = Regex("^the model answered (400|404|422):")
@@ -1099,12 +1121,12 @@ class Brain(
                 "Everything you write is spoken aloud through the glasses' speakers, so answer in one to three short, " +
                 "natural sentences unless asked for more. No lists, markdown, emoji, URLs or citations. " +
                 "Reply in the language the wearer speaks. When an image is attached, it is what the wearer is looking at " +
-                "through the glasses' camera right now."
+                "through the glasses' camera right now." + " Never write bracketed status tags like [Visor: ...] or [OCI · ..., done], and never say you saved, searched or changed something unless you called a tool for it in this turn."
         const val PHONE_PROMPT =
             "You are the assistant of a person who wears Meta smart glasses, run by their own app, Visor. Right now " +
                 "they are writing to you in the app on their phone, often to continue what they asked the glasses; your " +
                 "answer is shown there as text, not spoken. Be direct and brief: a few short paragraphs at most, plain " +
-                "text without markdown or emoji. Reply in the language they write in."
+                "text without markdown or emoji. Reply in the language they write in." + " Never write bracketed status tags like [Visor: ...] or [OCI · ..., done], and never say you saved, searched or changed something unless you called a tool for it in this turn."
         const val REMEMBER_HELP = "Keep a lasting fact about the wearer for later conversations."
         const val FORGET_HELP = "Drop a fact you remember that is wrong or outdated, or that the wearer asks you to forget."
         const val FACT_HELP = "One short sentence addressed to the wearer, in their language, e.g. \"Your sister is called Giulia.\""

@@ -641,6 +641,13 @@ class Assistant(
         return t.isNotEmpty() && (INCOMPLETE_PAUSE_END.containsMatchIn(t) || t.last().isDigit())
     }
 
+    private fun isBareNounFragment(text: String): Boolean {
+        val t = text.trim()
+        if (t.isEmpty() || t.length > 9 || t.any { it == '?' || it == '!' || it == '.' }) return false
+        if (t.split(Regex("\\s+")).size > 2) return false
+        return !KO_PREDICATE_END.containsMatchIn(t)
+    }
+
     /** Optional Korean OCI prefix routing: only active when phraseConfig is set; otherwise everything stays direct Gemini. */
     private fun routeOciPrefix(transcript: String): Pair<Boolean, String> {
         val trimmed = transcript.trim()
@@ -897,46 +904,49 @@ class Assistant(
         scope.launch {
             try {
                 val joinStartedAt = System.currentTimeMillis()
-                // The question's other segments come within this grace; they are joined into it.
                 delay(PARTNER_JOIN_MS)
-                // The first piece of the first turn can be the wake word heard as a word of the wearer's language
-                // ("хайнета", "примета"): a lone word waits longer for the rest, and is left out once the rest comes.
                 val lone = interaction == session.initialInteraction && words.trim().split(Regex("\\s+")).size == 1
-                if (lone) {
-                    var waited = 0L
-                    while (waited < LONE_WORD_WAIT_MS && synchronized(session) { held.size == 1 } && !session.microphoneEnded) {
-                        delay(LONE_WORD_POLL_MS)
-                        waited += LONE_WORD_POLL_MS
+                var lastCount = synchronized(session) { held.size }
+                var silenceSinceChangeMs = PARTNER_JOIN_MS
+                while (!session.microphoneEnded && System.currentTimeMillis() - joinStartedAt < TURN_STOP_TIMEOUT_MS) {
+                    val (curCount, joinedSoFar) = synchronized(session) { held.size to held.joinToString(" ").trim() }
+                    if (curCount > lastCount) {
+                        lastCount = curCount
+                        silenceSinceChangeMs = 0L
                     }
-                } else {
-                    // Rule 10: extend briefly on incomplete pauses or trailing digits, bounded by TURN_STOP_TIMEOUT_MS.
-                    var lastCount = synchronized(session) { held.size }
-                    var extraWaited = 0L
-                    while (extraWaited < INCOMPLETE_PAUSE_EXTRA_MS &&
-                        System.currentTimeMillis() - joinStartedAt < TURN_STOP_TIMEOUT_MS &&
-                        !session.microphoneEnded &&
-                        isIncompletePause(synchronized(session) { held.joinToString(" ") })
-                    ) {
-                        delay(LONE_WORD_POLL_MS)
-                        extraWaited += LONE_WORD_POLL_MS
-                        val curCount = synchronized(session) { held.size }
-                        if (curCount > lastCount) {
-                            lastCount = curCount
-                            extraWaited = 0L
-                        }
+                    if (turnEars.isActivelyHearingSpeech()) {
+                        silenceSinceChangeMs = 0L
+                        delay(JOIN_POLL_MS)
+                        continue
                     }
+                    val neededSilenceMs = when {
+                        curCount == 1 && MISHEARD_WAKE_WORD.matches(joinedSoFar) -> MISHEARD_WAKE_WAIT_MS
+                        lone && curCount == 1 -> PARTNER_JOIN_MS + LONE_WORD_WAIT_MS
+                        isIncompletePause(joinedSoFar) -> PARTNER_JOIN_MS + INCOMPLETE_PAUSE_EXTRA_MS
+                        isBareNounFragment(joinedSoFar) -> PARTNER_JOIN_MS + BARE_NOUN_EXTRA_MS
+                        lastCount > 1 -> POST_SEGMENT_SETTLE_MS
+                        else -> PARTNER_JOIN_MS
+                    }
+                    if (silenceSinceChangeMs >= neededSilenceMs) break
+                    delay(JOIN_POLL_MS)
+                    silenceSinceChangeMs += JOIN_POLL_MS
                 }
                 val (question, speechEnd) = synchronized(session) {
                     session.joining = null
                     val firstWord = held.firstOrNull()?.trim().orEmpty()
-                    val dropMisheardWake = lone && held.size > 1 && MISHEARD_WAKE_WORD.matches(firstWord)
+                    val dropMisheardWake = (lone || firstWord.length <= 3) && held.size > 1 && MISHEARD_WAKE_WORD.matches(firstWord)
                     val parts = if (dropMisheardWake) held.drop(1) else held
                     parts.joinToString(" ").trim() to session.lastSpeechEnd.coerceAtLeast(endMs)
                 }
                 if (link !== l || l.ended(session) || interaction in l.preempted) return@launch
-                if (question.isEmpty() || isWakeWordOnly(question)) {
-                    if (interaction != session.initialInteraction) l.answered.add(interaction)
-                    l.closed.add(interaction)
+                if (question.isEmpty() || isWakeWordOnly(question) || (lone && MISHEARD_WAKE_WORD.matches(question))) {
+                    if (interaction == session.initialInteraction) {
+                        synchronized(session) { if (session.interaction == interaction) l.claimed.remove(interaction) }
+                    } else {
+                        l.answered.add(interaction)
+                        l.closed.add(interaction)
+                    }
+                    if (question.isNotEmpty()) say("Dropped lone misheard wake fragment: \"$question\"")
                     return@launch
                 }
                 if (shouldInterceptStop(l, interaction, question)) {
@@ -2224,6 +2234,7 @@ class Assistant(
         if (l.simplified && interaction !in l.partnerTurns) cancelHoldOn(turnToken)
         val modelMs = System.currentTimeMillis() - started
         if (problem.isNotEmpty()) say("The model did not answer: $problem")
+        else say("Model answered in $modelMs ms (${text.length} chars, audio=${reply.heardAudio}, actions=${reply.actions.size})")
         if (interaction in l.closed || interaction in l.preempted || turnSeq.get() != turnToken ||
             (interaction in l.partnerTurns && (link !== l || !l.partnerCanAnswer(interaction)))
         ) {
@@ -2498,11 +2509,35 @@ class Assistant(
         playout.finishAudio(cueId)
     }
 
+    private fun splitFirstClause(sentence: String, minFirst: Int = 16, maxFirst: Int = 58): List<String> {
+        if (sentence.length <= 42) return listOf(sentence)
+        for (m in FIRST_CLAUSE_PUNCT_REGEX.findAll(sentence)) {
+            val cut = m.range.first + 1
+            val restStart = m.range.last + 1
+            if (cut in minFirst..maxFirst && sentence.length - restStart >= 12) {
+                return listOf(sentence.substring(0, cut).trim(), sentence.substring(restStart).trim())
+            }
+        }
+        if (sentence.length > 56) {
+            for (m in FIRST_CLAUSE_KO_REGEX.findAll(sentence)) {
+                val cut = m.range.first
+                val restStart = m.range.last + 1
+                if (cut in 18..50 && sentence.length - restStart >= 14) {
+                    return listOf(sentence.substring(0, cut).trim(), sentence.substring(restStart).trim())
+                }
+            }
+        }
+        return listOf(sentence)
+    }
+
     private fun splitSpeechChunks(text: String, maxLen: Int = 90, splitFirst: Boolean = true): List<String> {
         val clean = text.trim()
         if (clean.isEmpty()) return emptyList()
         if (!splitFirst && clean.length <= maxLen) return listOf(clean)
-        val parts = clean.split(SENTENCE_SPLIT_REGEX).map { it.trim() }.filter { it.isNotEmpty() }
+        val rawParts = clean.split(SENTENCE_SPLIT_REGEX).map { it.trim() }.filter { it.isNotEmpty() }
+        val parts = if (splitFirst && rawParts.isNotEmpty() && rawParts[0].length > 42) {
+            splitFirstClause(rawParts[0]) + rawParts.drop(1)
+        } else rawParts
         if (parts.size <= 1) return listOf(clean)
         val out = ArrayList<String>(); val buf = StringBuilder(); var firstFlushed = !splitFirst
         for (part in parts) {
@@ -3562,10 +3597,13 @@ class Assistant(
         const val AUDIO_TAIL_MS = 400L
         const val UNCLAIMED_AUDIO_MS = 900L
         // How long a 3p turn waits for the rest of its question before it is answered.
-        const val PARTNER_JOIN_MS = 550L
-        // How much longer a 3p question that is so far one word (often the wake word misheard) waits for the rest.
-        const val LONE_WORD_WAIT_MS = 1_400L
+        const val PARTNER_JOIN_MS = 600L
+        const val LONE_WORD_WAIT_MS = 1_500L
         const val LONE_WORD_POLL_MS = 200L
+        const val JOIN_POLL_MS = 120L
+        const val MISHEARD_WAKE_WAIT_MS = 2_800L
+        const val BARE_NOUN_EXTRA_MS = 450L
+        const val POST_SEGMENT_SETTLE_MS = 360L
         // ev57 field 11, invocationMethod: 1 for the wake word, 3 for the reply to an answer that asked something, 5 for
         // a question after any other answer.
         val FOLLOW_UP_INVOCATIONS = setOf(3L, 5L)
@@ -3582,12 +3620,15 @@ class Assistant(
         // Stage 2 control constants
         const val DUPLICATE_TURN_WINDOW_MS = 2_500L
         const val ECHO_COOLDOWN_MS = 400L
-        val MISHEARD_WAKE_WORD = Regex("^(?:(?:헤이|하이|에이|오케이|이)?\\s*메타|(?:hey|hi|ok|okay)\\s+meta|hey|meta)[.?!,~]*$", RegexOption.IGNORE_CASE)
+        val MISHEARD_WAKE_WORD = Regex("^(?:(?:헤이|하이|에이|오케이|이|일|해이)?\\s*(?:메타|매타|메따|메다|베타|네타)|(?:hey|hi|ok|okay)\\s+meta|hey|meta|[12]\\s*m)[.?!,~]*$", RegexOption.IGNORE_CASE)
         const val FOLLOW_UP_STOP_WINDOW_MS = 25_000L
         const val MIN_UTTERANCE_CHARS = 2
         val SENTENCE_SPLIT_REGEX = Regex("(?<=[.!?。？！])\\s+|\\n+")
-        const val INCOMPLETE_PAUSE_EXTRA_MS = 650L
-        const val TURN_STOP_TIMEOUT_MS = 5_000L
+        val FIRST_CLAUSE_PUNCT_REGEX = Regex("[,;，、:]\\s+")
+        val FIRST_CLAUSE_KO_REGEX = Regex("(?<=(?:는데|지만|하며|하고|이라서|라서|여서|아서|어서|니까|거든))\\s+")
+        val KO_PREDICATE_END = Regex("(?:요|다|까|니|야|어|아|지|네|래|봐|줘|해|돼|와|가|고|나|죠)$")
+        const val INCOMPLETE_PAUSE_EXTRA_MS = 1_000L
+        const val TURN_STOP_TIMEOUT_MS = 7_500L
         const val TURN_MAX_WAIT_MS = 55_000L
         const val STOPPED_LOCALLY = "stopped locally"
         const val PREEMPTED_NOTE = "interrupted by new turn"
@@ -3610,7 +3651,7 @@ class Assistant(
             RegexOption.IGNORE_CASE,
         )
         val INCOMPLETE_PAUSE_END = Regex(
-            """((그리고|근데|그런데|그래서|그러면|그러니까|저기|잠깐|잠시만|[,…]+)$|(?:^|\s)(어|음|그)$)""",
+            """((그리고|근데|그런데|그래서|그러면|그러니까|저기|잠깐|잠시만|대해|대해서|관해|관해서|중\s*하나|중에|에서|에게|한테|으로|부터|까지|[,…]+)$|(?:^|\s)(어|음|그)$)""",
         )
         val OCI_PREFIX_START = Regex("""^(오씨아이|oci|에이전트)[ ,.!?]+""", RegexOption.IGNORE_CASE)
         val LIVE_AI_START_TRIGGER = Regex(
