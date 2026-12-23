@@ -160,7 +160,11 @@ internal class LiveModelSession(
 
     // Coalesce microphone audio to ~40 ms frames and hold early speech while the handshake finishes.
     private val micLock = Any()
-    private val minSendBytes = inputRate / 25 * 2
+    private val minSendBytes = if (protocol == LiveProtocol.GEMINI && "translate" in model.lowercase()) {
+        inputRate / 10 * 2
+    } else {
+        inputRate / 25 * 2
+    }
     private var micStaging = ByteArray(0)
     private val earlyAudio = ArrayDeque<ByteArray>()
     private var earlyBytes = 0
@@ -437,10 +441,18 @@ internal class LiveModelSession(
                     .put("echoTargetLanguage", false),
             )
         }
-        if (voice.isNotBlank()) {
+        val sendVoice = if (
+            isLiveTranslate &&
+            (config.liveVoice.isBlank() || isLocalLiveVoice(config.liveVoice) || isCustomVoiceId(voice))
+        ) {
+            ""
+        } else {
+            voice
+        }
+        if (sendVoice.isNotBlank()) {
             genConfig.put(
                 "speechConfig",
-                JSONObject().put("voiceConfig", JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", voice))),
+                JSONObject().put("voiceConfig", JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", sendVoice))),
             )
         }
         // Only thinking variants accept thinkingConfig; plain gemini-3.8-live and translate models reject it.
@@ -481,7 +493,7 @@ internal class LiveModelSession(
                 arr.optJSONObject(j)?.optString("name")?.takeIf { it.isNotEmpty() }
             }
         }
-        playout.note("Live AI setup: voice='${config.liveVoice}' eff='$voice' local=$useLocalTts hasSynth=${localSynthesizer != null} sysChars=$sysChars fns=$fnCount toolsChars=${tools.toString().length} fnNames=[${fnNames.joinToString(",")}]")
+        playout.note("Live AI setup: voice='${config.liveVoice}' eff='$sendVoice' local=$useLocalTts hasSynth=${localSynthesizer != null} sysChars=$sysChars fns=$fnCount toolsChars=${tools.toString().length} fnNames=[${fnNames.joinToString(",")}]")
         socket.send(JSONObject().put("setup", setup).toString())
     }
 
@@ -619,11 +631,19 @@ internal class LiveModelSession(
             upd.optString("newHandle").takeIf { it.isNotEmpty() }?.let { resumptionHandle = it }
         }
         json.optJSONObject("goAway")?.let {
-            if (resumptionHandle != null && goAwayReconnects < 2) {
+            val translateOnly = protocol == LiveProtocol.GEMINI && "translate" in model.lowercase()
+            val canResume = resumptionHandle != null
+            if ((canResume || translateOnly) && goAwayReconnects < 2) {
                 goAwayReconnects += 1
-                playout.note("Live AI: server requested reconnect ($goAwayReconnects/2); resuming session")
-                runCatching { socket.close(1000, null) }
-                connect(resuming = true)
+                if (canResume) {
+                    playout.note("Live AI: server requested reconnect ($goAwayReconnects/2); resuming session")
+                    runCatching { socket.close(1000, null) }
+                    connect(resuming = true)
+                } else {
+                    playout.note("Live AI: translate session goAway ($goAwayReconnects/2); opening fresh session")
+                    runCatching { socket.close(1000, null) }
+                    connect(resuming = false)
+                }
                 return
             } else {
                 resumptionHandle = null
