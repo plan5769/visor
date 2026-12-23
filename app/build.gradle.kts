@@ -51,7 +51,10 @@ android {
         }
     }
 
-    buildFeatures { buildConfig = true }
+    buildFeatures {
+        buildConfig = true
+        aidl = true
+    }
 
     // The glasses' model, stored uncompressed so the stage reads it without inflating.
     androidResources {
@@ -109,4 +112,8 @@ dependencies {
     implementation(libs.hilt.android)
     implementation(libs.androidx.hilt.lifecycle.viewmodel.compose)
     ksp(libs.hilt.compiler)
+
+    // Shizuku: optional automatic force-stop / disable-user for Meta AI (com.facebook.stella).
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
 }

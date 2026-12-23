@@ -243,9 +243,28 @@ class Assistant(
 
     @Volatile private var activeTranslateLang: String? = null
 
+    @Volatile
+    var onSwitchToMetaVoice: (() -> Unit)? = null
+
+    private val switchToMetaRegex = Regex(
+        """(?:메타\s*(?:ai|에이아이)?\s*모드|메타(?:로|으로)\s*(?:전환|바꿔|변경|넘겨)|보이저\s*(?:꺼줘|꺼|중지|종료|대기)|switch\s+to\s+meta(?:\s+ai)?|meta\s+mode)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun isSwitchToMetaCommand(text: String): Boolean =
+        switchToMetaRegex.containsMatchIn(text.trim())
+
     private fun handleLiveUserSpeech(text: String): Boolean {
         val cleaned = withoutWakeWord(text).trim()
         if (cleaned.isEmpty()) return false
+        if (isSwitchToMetaCommand(cleaned)) {
+            say("Live AI voice switch to Meta AI: \"$cleaned\"")
+            scope.launch {
+                stopLiveAi("voice switch to Meta AI", returnToConversation = false)
+                onSwitchToMetaVoice?.invoke()
+            }
+            return true
+        }
         if (isLiveExitCommand(cleaned)) {
             say("Live AI voice exit matched: \"$cleaned\"")
             scope.launch { stopLiveAi("stopped by voice: $cleaned") }
@@ -979,7 +998,16 @@ class Assistant(
                 }
                 say("Heard \"$question\" myself in verified 3p session ${session.id}, turn $interaction")
                 val cleaned3p = withoutWakeWord(question).trim()
-                if (isLiveExitCommand(cleaned3p)) {
+                if (isSwitchToMetaCommand(cleaned3p)) {
+                    say("3p voice switch to Meta AI: \"$question\"")
+                    l.claimed.add(interaction)
+                    l.closed.add(interaction)
+                    l.m0?.let { m0 ->
+                        runCatching { sendNetEvent(l, m0, voiceComplete(interaction, "", listen = false, card = null)) }
+                    }
+                    stopLiveAi("3p voice switch to Meta AI", returnToConversation = false)
+                    onSwitchToMetaVoice?.invoke()
+                } else if (isLiveExitCommand(cleaned3p)) {
                     say("3p voice exit matched: \"$question\"")
                     l.claimed.add(interaction)
                     l.closed.add(interaction)
@@ -1193,7 +1221,9 @@ class Assistant(
             ) { ready, enabled -> ready to enabled }.collectLatest { (ready, enabled) ->
                 dropLink()
                 // A pause is the Live view's move to Wi-Fi, which Live AI's own camera causes.
-                if (!ready && !connection.paused && !liveAi.manual) liveAi.end("the glasses disconnected")
+                if ((!enabled && liveAi.active) || (!ready && !connection.paused && !liveAi.manual)) {
+                    liveAi.end(if (!enabled) "assistant disabled" else "the glasses disconnected", returnToConversation = enabled)
+                }
                 _phase.value = when {
                     !enabled -> AssistantPhase.OFF
                     !ready -> AssistantPhase.WAITING

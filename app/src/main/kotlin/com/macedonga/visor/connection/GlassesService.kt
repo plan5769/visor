@@ -29,6 +29,9 @@ import com.macedonga.visor.core.connection.GlassesConnection
 import com.macedonga.visor.core.connection.GlassesLink
 import com.macedonga.visor.core.connection.GlassesState
 import com.macedonga.visor.core.connection.GlassesTarget
+import com.macedonga.visor.outside.AssistantModeController
+import com.macedonga.visor.outside.MetaSwitchActivity
+import kotlinx.coroutines.delay
 import com.macedonga.visor.core.identity.Diagnosis
 import com.macedonga.visor.core.media.BroadcastPhase
 import com.macedonga.visor.core.media.GlassesConfig
@@ -112,6 +115,9 @@ class GlassesService : Service() {
     lateinit var assistantConfig: AssistantConfigStore
 
     @Inject
+    lateinit var modeController: AssistantModeController
+
+    @Inject
     lateinit var log: EventLog
 
     @Inject
@@ -159,6 +165,11 @@ class GlassesService : Service() {
     @Volatile
     private var posted: Notification? = null
 
+    @Volatile
+    private var linkStarted: Boolean = false
+
+    private var modeSwitchJob: Job? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -192,9 +203,14 @@ class GlassesService : Service() {
         if (intent?.action == ACTION_HEAR) return START_STICKY
 
         // One session only: later intents switch pair or retry.
+        val justStarted = !started
         if (!started) {
             started = true
-            connection.start(scope, targetFrom(intent))
+            assistant.onSwitchToMetaVoice = { GlassesService.switchToMeta(this) }
+            if (!modeController.isMetaMode.value && intent?.action != ACTION_MODE_VISOR) {
+                linkStarted = true
+                connection.start(scope, targetFrom(intent))
+            }
             contacts.start(scope)
             sharing.start(scope)
             navigation.start(scope)
@@ -214,9 +230,21 @@ class GlassesService : Service() {
             media.keepOnGlasses = { keepOnGlasses.on.value }
             notifications = scope.launch {
                 var shown: Shown? = null
-                combine(connection.state, liveNow(), outside.glimpse, ::Triple).collect { (state, now, glimpse) ->
-                    // The state changes every few seconds; the notification only when what it says does.
-                    val shows: Shown = now ?: status(state, glimpse)
+                combine(connection.state, liveNow(), outside.glimpse, modeController.isMetaMode) { state, now, glimpse, meta ->
+                    val shows: Shown = if (meta) {
+                        Status(
+                            title = "Meta AI 모드",
+                            glasses = glimpse.glasses,
+                            charging = glimpse.charging,
+                            case = glimpse.case,
+                            text = "Visor 대기 중 · Hey Meta는 순정 앱",
+                            metaMode = true,
+                        )
+                    } else {
+                        now ?: status(state, glimpse)
+                    }
+                    shows to (!meta && state.noGlasses)
+                }.collect { (shows, shouldStop) ->
                     if (shows != shown) {
                         shown = shows
                         val n = when (shows) {
@@ -226,15 +254,16 @@ class GlassesService : Service() {
                         posted = n
                         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, n)
                     }
-                    if (state.noGlasses) stopSelf()
+                    if (shouldStop) stopSelf()
                 }
             }
-        } else if (intent?.action == ACTION_RECONNECT) {
-            retry()
-        } else if (intent?.action == ACTION_RELOAD) {
-            reload(targetFrom(intent))
-        } else {
-            targetFrom(intent)?.let(::switchTo)
+        }
+        when (intent?.action) {
+            ACTION_MODE_META -> handleSwitchToMeta()
+            ACTION_MODE_VISOR -> handleSwitchToVisor(targetFrom(intent))
+            ACTION_RECONNECT -> if (!justStarted) retry()
+            ACTION_RELOAD -> if (!justStarted) reload(targetFrom(intent))
+            else -> if (!justStarted) targetFrom(intent)?.let(::switchTo)
         }
         return START_STICKY
     }
@@ -254,7 +283,39 @@ class GlassesService : Service() {
     }
 
     /** [reconnect]: a waiting pair is tried now, unless a new session would end the Live's or an import's on Wi-Fi. */
+    private fun handleSwitchToMeta() {
+        modeSwitchJob?.cancel()
+        modeSwitchJob = scope.launch {
+            assistant.stopLiveAi("switched to Meta AI", returnToConversation = false)
+            assistantConfig.update { it.copy(enabled = false) }
+            modeController.markMetaMode()
+            if (!live.usingWifi && !media.importing.value) {
+                connection.pause("Switched to Meta AI")
+                keeper.release()
+            }
+            delay(200L)
+            modeController.finishEnterMetaMode(launchMetaApp = true)
+        }
+    }
+
+    private fun handleSwitchToVisor(target: GlassesTarget?) {
+        modeSwitchJob?.cancel()
+        modeSwitchJob = scope.launch {
+            modeController.enterVisorMode()
+            delay(300L)
+            val btTarget = target ?: connection.state.value.target?.takeIf { it.link is GlassesLink.Bluetooth }
+            (btTarget?.link as? GlassesLink.Bluetooth)?.address?.let(keeper::hold)
+            if (!linkStarted) {
+                linkStarted = true
+                connection.start(scope, btTarget)
+            } else {
+                connection.restart(scope, btTarget)
+            }
+        }
+    }
+
     private fun retry() {
+        if (modeController.isMetaMode.value) return
         val state = connection.state.value
         if (state.link != LinkState.DISCONNECTED && state.link != LinkState.LOST) return
         if (live.usingWifi || media.importing.value) return
@@ -302,6 +363,7 @@ class GlassesService : Service() {
     private val bluetoothBack = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1) != BluetoothAdapter.STATE_ON) return
+            if (modeController.isMetaMode.value) return
             val address = (connection.state.value.target?.link as? GlassesLink.Bluetooth)?.address ?: return
             keeper.note("Bluetooth is back on, holding the glasses again")
             keeper.release()
@@ -316,7 +378,7 @@ class GlassesService : Service() {
         watchingBluetooth = true
         scope.launch {
             connection.state.map { (it.target?.link as? GlassesLink.Bluetooth)?.address }.distinctUntilChanged().collect { address ->
-                if (address != null) keeper.hold(address)
+                if (address != null && !modeController.isMetaMode.value) keeper.hold(address)
             }
         }
         // Fast while they are open and talking, relaxed while folded.
@@ -370,7 +432,7 @@ class GlassesService : Service() {
     }
 
     /** The connection notification: the home's word for the pair and the batteries, which [text] spells out for TalkBack. */
-    private data class Status(val title: String, val glasses: Int?, val charging: Boolean, val case: Int?, val text: String?) : Shown
+    private data class Status(val title: String, val glasses: Int?, val charging: Boolean, val case: Int?, val text: String?, val metaMode: Boolean = false) : Shown
 
     private fun status(state: GlassesState, glimpse: Glimpse): Status {
         val title = getString(if (state.diagnosis == Diagnosis.EVICTED) R.string.connection_key_refused else moodWords(glimpse.mood))
@@ -381,8 +443,23 @@ class GlassesService : Service() {
         return Status(title, glimpse.glasses, glimpse.charging, glimpse.case, text)
     }
 
-    private fun notification(status: Status): Notification =
-        Notification.Builder(this, CHANNEL_ID)
+    private fun notification(status: Status): Notification {
+        val switchAction = if (status.metaMode) ACTION_MODE_VISOR else ACTION_MODE_META
+        val switchLabel = if (status.metaMode) "Visor 복귀" else "Meta 전환"
+        val switchIntent = PendingIntent.getService(
+            this,
+            if (status.metaMode) 11 else 10,
+            Intent(this, GlassesService::class.java).setAction(switchAction),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val settingsIntent = PendingIntent.getActivity(
+            this,
+            12,
+            Intent(this, MetaSwitchActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return Notification.Builder(this, CHANNEL_ID)
             .setContentTitle(status.title)
             .setContentText(status.text)
             .setShowWhen(false)
@@ -398,7 +475,10 @@ class GlassesService : Service() {
                     PendingIntent.FLAG_IMMUTABLE,
                 ),
             )
+            .addAction(Notification.Action.Builder(null, switchLabel, switchIntent).build())
+            .addAction(Notification.Action.Builder(null, "모드 설정", settingsIntent).build())
             .build()
+    }
 
     /** The widget's look in the shade: icons and numbers, tinted with the shade's own text colour. */
     private fun statusViews(status: Status): RemoteViews {
@@ -434,6 +514,16 @@ class GlassesService : Service() {
         const val ACTION_RELOAD = "com.macedonga.visor.action.RELOAD"
         /** Only takes the foreground service's microphone type, now that Visor is in front. */
         const val ACTION_HEAR = "com.macedonga.visor.action.HEAR"
+        const val ACTION_MODE_META = "com.macedonga.visor.action.MODE_META"
+        const val ACTION_MODE_VISOR = "com.macedonga.visor.action.MODE_VISOR"
+
+        fun switchToMeta(context: Context) {
+            context.startForegroundService(Intent(context, GlassesService::class.java).setAction(ACTION_MODE_META))
+        }
+
+        fun switchToVisor(context: Context) {
+            context.startForegroundService(Intent(context, GlassesService::class.java).setAction(ACTION_MODE_VISOR))
+        }
 
         @Volatile
         private var running = false
