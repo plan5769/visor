@@ -112,9 +112,21 @@ internal class LiveModelSession(
     @kotlin.jvm.Volatile internal var onSessionReady: (() -> Unit)? = null
     @kotlin.jvm.Volatile internal var muteInputUntilMs: Long = 0L
 
-    private fun reportGeminiLiveFreeUsage(tokens: Int, requests: Int = 1, exhausted: Boolean = false) {
+    private fun reportGeminiLiveFreeUsage(
+        tokens: Int,
+        requests: Int = 1,
+        exhausted: Boolean = false,
+        exhaustedScope: String = "",
+    ) {
         if (!isFreeGeminiKey || freePanelBase.isEmpty()) return
-        FreeUsageReporter.report(freePanelBase, tokens = tokens, requests = requests, exhausted = exhausted, authToken = config.phraseApiKey)
+        FreeUsageReporter.report(
+            freePanelBase,
+            tokens = tokens,
+            requests = requests,
+            exhausted = exhausted,
+            authToken = config.phraseApiKey,
+            exhaustedScope = exhaustedScope,
+        )
     }
 
     private val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]))
@@ -536,7 +548,13 @@ internal class LiveModelSession(
             ).any { fatalMsg.contains(it, ignoreCase = true) }
             if (isQuotaErr) {
                 resumptionHandle = null
-                reportGeminiLiveFreeUsage(tokens = 0, requests = 1, exhausted = true)
+                val qScope = FreeUsageReporter.inferExhaustedScope(fatalMsg)
+                reportGeminiLiveFreeUsage(
+                    tokens = 0,
+                    requests = if (qScope == "turn") 1 else 0,
+                    exhausted = true,
+                    exhaustedScope = qScope,
+                )
             }
             if (!readyDeferred.isCompleted) {
                 readyDeferred.completeExceptionally(IllegalStateException(fatalMsg))

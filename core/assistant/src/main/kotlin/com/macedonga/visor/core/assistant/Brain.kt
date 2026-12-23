@@ -800,7 +800,15 @@ class Brain(
                     res
                 } catch (e: ModelRefused) {
                     if (isFreeKey && panelBase.isNotEmpty() && !(c.isManualFree && hasGoogleSearch) && (e.code == 429 || e.why == Refusal.LIMIT)) {
-                        FreeUsageReporter.report(panelBase, tokens = 0, requests = 1, exhausted = true, authToken = c.phraseApiKey)
+                        val qScope = FreeUsageReporter.inferExhaustedScope(e.message)
+                        FreeUsageReporter.report(
+                            panelBase,
+                            tokens = 0,
+                            requests = if (qScope == "turn") 1 else 0,
+                            exhausted = true,
+                            authToken = c.phraseApiKey,
+                            exhaustedScope = qScope,
+                        )
                     }
                     throw e
                 }
