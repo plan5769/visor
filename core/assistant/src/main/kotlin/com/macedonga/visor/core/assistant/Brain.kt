@@ -332,14 +332,16 @@ class Brain(
         val apps = appTools.tools()
         val described = glasses?.described()
         val seed = Turn(box, glasses = described, capturePhoto = capturePhoto, cameraAction = cameraAction, apps = apps)
-        val allSpecs = specs(c, seed)
+        val allSpecs = specs(c, seed).filterNot { (name, _, _) ->
+            name == ACTIVE_MODEL_TOOL || name == SEARCH_MODELS_TOOL
+        }
         val system = SYSTEM_PROMPT +
             " It is ${ZonedDateTime.now().format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH))}." +
             " The glasses are set to ${locale.getDisplayLanguage(Locale.ENGLISH)}." +
             memoryPrompt() +
-            phoneTools.prompt + handsetTools.prompt +
+            " Use declared tools for phone, contact, message, media, glasses, and OCI tasks without asking first when requested; claim an action succeeded only when its tool says so." +
             box.prompt +
-            (if ((hasCamera || capturePhoto != null) && box.tools.isNotEmpty()) PHOTO_PROMPT else "") +
+            (if (capturePhoto != null) PHOTO_PROMPT else "") +
             (if (note.isNotBlank()) " $note" else "") +
             if (c.instructions.isNotBlank()) " " + c.instructions else ""
         val openAi = JSONArray()
