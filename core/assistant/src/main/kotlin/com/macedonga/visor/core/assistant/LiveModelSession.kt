@@ -350,7 +350,9 @@ internal class LiveModelSession(
         readyDeferred.complete(Unit)
         playout.note("Live AI: $model is listening")
         onSessionReady?.invoke()
-        for (chunk in pending) sendAudioChunk(chunk)
+        if (System.currentTimeMillis() >= muteInputUntilMs) {
+            for (chunk in pending) sendAudioChunk(chunk)
+        }
     }
 
     private fun sendAudioChunk(pcmBytes: ByteArray) {

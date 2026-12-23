@@ -339,7 +339,9 @@ internal class LiveAi(
                 if (active && interaction == id && pipelineEpoch == myEpoch) {
                     _phase.value = LiveAiPhase.LISTENING
                 }
-                buffered.forEach(opened::hearPcm16k)
+                if (!manual) {
+                    buffered.forEach(opened::hearPcm16k)
+                }
             }
         } else {
             startingLive = false
