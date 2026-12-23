@@ -1916,7 +1916,7 @@ private fun LiveVoiceSheet(
                         )
                     }
                 }
-                if (needle.isNotEmpty() && !localMatched && presetList.isEmpty() && otherIds.isEmpty()) {
+                if (needle.isNotEmpty() && presetList.isEmpty() && otherIds.isEmpty()) {
                     item(key = "live_empty") {
                         Text(
                             "검색 조건에 맞는 보이스가 없습니다.",
