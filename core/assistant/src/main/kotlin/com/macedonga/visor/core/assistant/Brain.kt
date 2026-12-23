@@ -307,7 +307,19 @@ class Brain(
         hasCamera: Boolean = false,
         capturePhoto: (suspend () -> ByteArray?)? = null,
         cameraAction: (suspend (CameraAction) -> Boolean)? = null,
+        includeTools: Boolean = true,
     ): LiveToolset = withContext(Dispatchers.IO) {
+        if (!includeTools) {
+            val emptyBox = Toolbox(emptyList(), "")
+            return@withContext LiveToolset(note, JSONArray(), JSONArray()) { rawName, input, latestFrame ->
+                withContext(Dispatchers.IO) {
+                    val name = rawName.removePrefix("$NAMESPACE.").removePrefix("${NAMESPACE}__")
+                    val turn = Turn(emptyBox, photo = latestFrame, glasses = null, capturePhoto = null, cameraAction = null, apps = emptyList())
+                    val out = runTool(name, input, turn)
+                    LiveToolOutcome(out, null, emptyList(), emptyList())
+                }
+            }
+        }
         val c = config()
         val allowFreeSearchMcp = c.isManualFree && (c.activeLiveConfig.liveProvider ?: c.provider) == Provider.GEMINI
         val box = try {

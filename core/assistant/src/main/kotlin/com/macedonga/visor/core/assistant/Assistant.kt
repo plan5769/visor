@@ -2432,7 +2432,7 @@ class Assistant(
                     "Korean to natural $enTarget, $enTarget or other languages to natural Korean. " +
                     "Speak only the translation with no commentary or greetings."
             }
-            val toolset = brain.liveTools(locale, prompt, hasCamera = false, capturePhoto = null)
+            val toolset = brain.liveTools(locale, prompt, hasCamera = false, capturePhoto = null, includeTools = false)
             val dirLabel = if (isDedicatedTranslate) "외국어 → 한국어" else "한국어 ↔ $targetLang"
             say("Translate mode: opening $translateModel ($dirLabel)")
             val translatePlayout = LiveAudioPlayout()
@@ -2970,6 +2970,7 @@ class Assistant(
                             }
                             track.stop()
                         }
+                        if (!interrupted && sentSamples > 0L) delay(220L)
                         runCatching { track.release() }
                         val sentMs = sentSamples * 1000L / rate
                         if (sentMs > 0) update(turnId) { it.copy(sentMs = it.sentMs + sentMs) }
