@@ -450,6 +450,10 @@ internal class LiveModelSession(
             setup.put("sessionResumption", JSONObject().apply { resumptionHandle?.let { put("handle", it) } })
         }
         if (tools.length() > 0) setup.put("tools", tools)
+        val fnCount = (0 until tools.length()).sumOf { tools.optJSONObject(it)?.optJSONArray("functionDeclarations")?.length() ?: 0 }
+        val sysObj = setup.optJSONObject("systemInstruction") ?: setup.optJSONObject("system_instruction")
+        val sysChars = sysObj?.optJSONArray("parts")?.optJSONObject(0)?.optString("text")?.length ?: 0
+        playout.note("Live AI setup: voice='${config.liveVoice}' eff='$voice' local=$useLocalTts hasSynth=${localSynthesizer != null} sysChars=$sysChars fns=$fnCount toolsChars=${tools.toString().length}")
         socket.send(JSONObject().put("setup", setup).toString())
     }
 

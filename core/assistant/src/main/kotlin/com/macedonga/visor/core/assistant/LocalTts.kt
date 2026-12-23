@@ -144,6 +144,37 @@ internal fun parseLocalSpeakerId(voiceId: String, speakerCount: Int): Int {
     return voiceId.trim().toIntOrNull()?.coerceIn(0, maxSid) ?: 0
 }
 
+internal fun normalizeForGlasses(samples: FloatArray): FloatArray {
+    if (samples.isEmpty()) return samples
+    var peak = 0f
+    var sumSq = 0.0
+    for (s in samples) {
+        val a = kotlin.math.abs(s)
+        if (a > peak) peak = a
+        sumSq += s.toDouble() * s.toDouble()
+    }
+    if (peak < 0.01f) return samples
+    val rms = kotlin.math.sqrt(sumSq / samples.size).toFloat().coerceAtLeast(1e-4f)
+    val byRms = 0.22f / rms
+    val byPeak = 0.95f / peak
+    val gain = minOf(maxOf(byPeak, minOf(byRms, byPeak * 1.8f)), 4.0f).coerceAtLeast(1.0f)
+    if (gain <= 1.02f) return samples
+    val out = FloatArray(samples.size)
+    val knee = 0.75f
+    val range = 0.96f - knee
+    for (i in samples.indices) {
+        val x = samples[i] * gain
+        val ax = kotlin.math.abs(x)
+        out[i] = if (ax <= knee) {
+            x
+        } else {
+            val sign = if (x >= 0f) 1f else -1f
+            sign * (knee + range * kotlin.math.tanh(((ax - knee) / range).toDouble()).toFloat())
+        }
+    }
+    return out
+}
+
 internal fun floatToPcm16(samples: FloatArray): ShortArray {
     val out = ShortArray(samples.size)
     for (i in samples.indices) {
@@ -374,7 +405,7 @@ object LocalTtsManager {
                 val samples = audio.samples
                 if (samples.isEmpty()) throw SpeechError("오프라인 TTS가 빈 오디오를 반환했습니다")
                 val rate = audio.sampleRate.takeIf { it > 0 } ?: 44_100
-                SpeechPcm(applySoftTail(floatToPcm16(samples), rate), rate).also { pcm ->
+                SpeechPcm(applySoftTail(floatToPcm16(normalizeForGlasses(samples)), rate), rate).also { pcm ->
                     if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] = pcm }
                 }
             }
