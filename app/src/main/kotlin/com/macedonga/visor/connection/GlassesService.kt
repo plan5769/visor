@@ -388,7 +388,7 @@ class GlassesService : Service() {
             if (modeController.isMetaMode.value) return
             val target = connection.state.value.target ?: return
             val address = (target.link as? GlassesLink.Bluetooth)?.address ?: return
-            val resolved = BondedAddressResolver.resolve(this, address) { keeper.note(it) } ?: address
+            val resolved = BondedAddressResolver.resolve(this@GlassesService, address) { keeper.note(it) } ?: address
             keeper.note("Bluetooth is back on, holding $resolved")
             keeper.release()
             keeper.hold(resolved)
