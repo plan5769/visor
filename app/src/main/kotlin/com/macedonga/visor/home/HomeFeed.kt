@@ -37,6 +37,7 @@ import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.draw.alpha
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
@@ -679,6 +680,7 @@ fun AiQuickSwitchCard(
     val livePaidSelected = liveActive && !translateActive && !isFreeTier
     val liveFreeSelected = liveActive && !translateActive && isFreeTier
     val ociSelected = !liveActive && !translateActive && config.routingMode == RoutingMode.OCI_EXTERNAL
+    val sessionLocked = liveActive || translateActive
 
     Column(
         modifier
@@ -712,6 +714,7 @@ fun AiQuickSwitchCard(
                 Box(
                     Modifier
                         .weight(1f)
+                        .alpha(if (sessionLocked) 0.42f else 1f)
                         .clip(RoundedCornerShape(12.dp))
                         .background(if (geminiPaidSelected) colors.textPrimary else colors.control)
                         .clickable { if (!geminiPaidSelected) onSelectTier(RoutingMode.GEMINI_DIRECT, paidTarget) }
@@ -729,6 +732,7 @@ fun AiQuickSwitchCard(
                 Box(
                     Modifier
                         .weight(1f)
+                        .alpha(if (sessionLocked) 0.42f else 1f)
                         .clip(RoundedCornerShape(12.dp))
                         .background(if (geminiFreeSelected) colors.textPrimary else colors.control)
                         .clickable { if (!geminiFreeSelected) onSelectTier(RoutingMode.GEMINI_DIRECT, KeySwitchMode.MANUAL_FREE) }
@@ -801,6 +805,7 @@ fun AiQuickSwitchCard(
                 Box(
                     Modifier
                         .weight(1f)
+                        .alpha(if (sessionLocked) 0.42f else 1f)
                         .clip(RoundedCornerShape(12.dp))
                         .background(if (ociSelected) colors.textPrimary else colors.control)
                         .clickable { if (!ociSelected) onSelectMode(RoutingMode.OCI_EXTERNAL) }

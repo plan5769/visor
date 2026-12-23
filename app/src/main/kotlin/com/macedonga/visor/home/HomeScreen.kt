@@ -285,6 +285,26 @@ fun HomeScreen(
     val translateMode by model.assistant.translateMode.collectAsStateWithLifecycle()
     var modelReport by remember { mutableStateOf<String?>(null) }
     var checkingModel by remember { mutableStateOf(false) }
+    var pendingLiveConfirm by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    val toastCtx = androidx.compose.ui.platform.LocalContext.current
+    pendingLiveConfirm?.let { (msg, onConfirm) ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pendingLiveConfirm = null },
+            title = { androidx.compose.material3.Text("모드 변경 확인") },
+            text = { androidx.compose.material3.Text(msg) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    pendingLiveConfirm = null
+                    onConfirm()
+                }) { androidx.compose.material3.Text("확인") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { pendingLiveConfirm = null }) {
+                    androidx.compose.material3.Text("취소")
+                }
+            },
+        )
+    }
     val ours = band.takeIf { b -> b.battery != null && bands.any { it.serial == b.serial && it.glasses == current } }
     // The page shown: a pair's serial, null for the pair Visor is for, or ADD_PAGE after the last pair.
     var page by remember { mutableStateOf<String?>(null) }
@@ -553,11 +573,18 @@ fun HomeScreen(
                         modelReport = modelReport,
                         checkingModel = checkingModel,
                         onSelectMode = { mode ->
+                            val isLiveOn = model.assistant.liveAiPhase.value.name !in setOf("OFF", "IDLE")
+                            if (isLiveOn) {
+                                android.widget.Toast.makeText(
+                                    toastCtx,
+                                    "실행 중에는 잠겨 있습니다. ● 버튼이나 음성으로 종료하세요.",
+                                    android.widget.Toast.LENGTH_SHORT,
+                                ).show()
+                                return@AiQuickSwitchCard
+                            }
                             haptics.toggle()
                             modelReport = null
-                            val isLiveOn = liveAiPhase.name !in setOf("OFF", "IDLE")
-                            if (aiConfig.routingMode != mode || isLiveOn) {
-                                model.assistant.stopLiveAi("switched to ${mode.label} [onSelectMode from=${aiConfig.routingMode.name} phase=${liveAiPhase.name}]")
+                            if (aiConfig.routingMode != mode) {
                                 model.assistantConfig.setRoutingMode(mode)
                             }
                         },
@@ -583,18 +610,49 @@ fun HomeScreen(
                         },
                         onLiveAi = {
                             haptics.toggle()
-                            model.assistant.toggleManualLiveAi()
+                            val isLiveOn = model.assistant.liveAiPhase.value.name !in setOf("OFF", "IDLE")
+                            val isTrans = model.assistant.translateMode.value
+                            if (isLiveOn && !isTrans) {
+                                pendingLiveConfirm = "Live AI 세션을 종료할까요?" to {
+                                    model.assistant.stopLiveAi("toggled off in app [confirmed]")
+                                }
+                            } else if (isLiveOn) {
+                                pendingLiveConfirm = "실시간 통역을 종료하고 Live AI로 전환할까요?" to {
+                                    model.assistant.toggleManualLiveAi()
+                                }
+                            } else {
+                                model.assistant.toggleManualLiveAi()
+                            }
                         },
                         onTranslate = {
                             haptics.toggle()
-                            model.assistant.toggleTranslateMode()
+                            val isLiveOn = model.assistant.liveAiPhase.value.name !in setOf("OFF", "IDLE")
+                            val isTrans = model.assistant.translateMode.value
+                            if (isLiveOn && isTrans) {
+                                pendingLiveConfirm = "실시간 통역을 종료할까요?" to {
+                                    model.assistant.stopLiveAi("translate toggled off in app [confirmed]")
+                                }
+                            } else if (isLiveOn) {
+                                pendingLiveConfirm = "Live AI를 종료하고 실시간 통역으로 전환할까요?" to {
+                                    model.assistant.toggleTranslateMode()
+                                }
+                            } else {
+                                model.assistant.toggleTranslateMode()
+                            }
                         },
                         onSelectTier = { mode, target ->
+                            val isLiveOn = model.assistant.liveAiPhase.value.name !in setOf("OFF", "IDLE")
+                            if (isLiveOn) {
+                                android.widget.Toast.makeText(
+                                    toastCtx,
+                                    "실행 중에는 잠겨 있습니다. ● 버튼이나 음성으로 종료하세요.",
+                                    android.widget.Toast.LENGTH_SHORT,
+                                ).show()
+                                return@AiQuickSwitchCard
+                            }
                             haptics.toggle()
                             modelReport = null
-                            val isLiveOn = liveAiPhase.name !in setOf("OFF", "IDLE")
-                            if (isLiveOn || aiConfig.routingMode != mode || aiConfig.keySwitchMode != target) {
-                                model.assistant.stopLiveAi("switched to ${mode.label} [onSelectTier target=${target.name} from=${aiConfig.routingMode.name}/${aiConfig.keySwitchMode.name} phase=${liveAiPhase.name}]")
+                            if (aiConfig.routingMode != mode || aiConfig.keySwitchMode != target) {
                                 model.assistantConfig.applyKeySwitchMode(target)
                                 model.assistantConfig.setRoutingMode(mode)
                             }
@@ -603,22 +661,33 @@ fun HomeScreen(
                             haptics.toggle()
                             modelReport = null
                             val cur = model.assistantConfig.config.value
-                            val isLiveOnly = liveAiPhase.name !in setOf("OFF", "IDLE") && !translateMode
+                            val isLiveOn = model.assistant.liveAiPhase.value.name !in setOf("OFF", "IDLE")
+                            val isTrans = model.assistant.translateMode.value
+                            val isLiveOnly = isLiveOn && !isTrans
                             val curFree = cur.keySwitchMode == com.macedonga.visor.core.assistant.KeySwitchMode.MANUAL_FREE
                             val targetFree = target == com.macedonga.visor.core.assistant.KeySwitchMode.MANUAL_FREE
+                            val targetLabel = if (targetFree) "Live AI 무료" else "Live AI 유료"
                             if (isLiveOnly && curFree == targetFree) {
-                                model.assistant.stopLiveAi("toggled off in app")
-                            } else {
-                                model.assistantConfig.applyKeySwitchMode(target)
-                                if (isLiveOnly) {
-                                    model.assistant.stopLiveAi("switching live tier", returnToConversation = false)
+                                pendingLiveConfirm = "$targetLabel 세션을 종료할까요?" to {
+                                    model.assistant.stopLiveAi("toggled off in app [confirmed]")
+                                }
+                            } else if (isLiveOn) {
+                                val msg = if (isTrans) {
+                                    "실시간 통역을 종료하고 $targetLabel 모드로 전환할까요?"
+                                } else {
+                                    "$targetLabel 모드로 전환할까요?"
+                                }
+                                pendingLiveConfirm = msg to {
+                                    model.assistantConfig.applyKeySwitchMode(target)
+                                    model.assistant.stopLiveAi("switching live tier [confirmed]", returnToConversation = false)
                                     scope.launch {
                                         kotlinx.coroutines.delay(150)
                                         model.assistant.startManualLiveAi(if (targetFree) "live free" else "live paid")
                                     }
-                                } else {
-                                    model.assistant.startManualLiveAi(if (targetFree) "live free" else "live paid")
                                 }
+                            } else {
+                                model.assistantConfig.applyKeySwitchMode(target)
+                                model.assistant.startManualLiveAi(if (targetFree) "live free" else "live paid")
                             }
                         },
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).appear(entrance, 4),
