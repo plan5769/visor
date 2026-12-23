@@ -2433,14 +2433,14 @@ class Assistant(
                 if (chosenProvider == Provider.GEMINI) "gemini-2.5-flash-native-audio-latest"
                 else chosenProvider.liveDefaultModel
             }
-            val translateBaseUrl = trBaseUrlRaw.ifBlank { liveCfg.liveBaseUrl }
+            val translateBaseUrl = trBaseUrlRaw.ifBlank { if (liveSameAsChosen) liveCfg.liveBaseUrl else "" }
             val translateConfig = liveCfg.copy(
                 liveProvider = chosenProvider,
                 liveApiKey = translateKey,
                 liveBaseUrl = translateBaseUrl,
                 baseUrl = if (chosenProvider == Provider.OPENAI_COMPATIBLE) translateBaseUrl else liveCfg.baseUrl,
                 liveModel = translateModel,
-                liveVoice = trVoiceRaw.ifBlank { liveCfg.liveVoice },
+                liveVoice = trVoiceRaw.ifBlank { if (liveSameAsChosen) liveCfg.liveVoice else "" },
                 vision = false,
             )
             val enTarget = when (targetLang) {

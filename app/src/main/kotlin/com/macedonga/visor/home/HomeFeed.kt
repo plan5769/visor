@@ -644,7 +644,7 @@ fun AiQuickSwitchCard(
         .removePrefix("models/")
 
     val modeSummary = when {
-        translateActive -> "Gemini 실시간 통역 / $trModelLabel 적용중"
+        translateActive -> "Gemini 실시간 통역 $tierWord / $trModelLabel 적용중"
         liveActive -> "Live AI $tierWord / $liveModelLabel 적용중"
         config.routingMode == RoutingMode.OCI_EXTERNAL -> "외부 OCI / ${config.externalAiSlot.label} 적용중"
         else -> "Gemini $tierWord / $chatModelLabel 적용중"
