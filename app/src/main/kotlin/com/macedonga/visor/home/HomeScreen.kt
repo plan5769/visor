@@ -362,6 +362,21 @@ fun HomeScreen(
         if (state.link == LinkState.READY) unanswered = false
         else if (state.failure != null || state.link == LinkState.LOST) unanswered = true
     }
+    // Sticky only on real Bluetooth connect failures (ignores plain LOST/sleep, BT off, or missing permission).
+    var btFailed by remember { mutableStateOf(false) }
+    LaunchedEffect(state.link, state.failure) {
+        val f = state.failure
+        if (state.link == LinkState.READY) {
+            btFailed = false
+        } else if (
+            f != null &&
+            f != com.macedonga.visor.core.transport.ConnectFailure.BLUETOOTH_OFF &&
+            f != com.macedonga.visor.core.transport.ConnectFailure.PERMISSION_REFUSED &&
+            f != com.macedonga.visor.core.transport.ConnectFailure.BLUETOOTH_UNSUPPORTED
+        ) {
+            btFailed = true
+        }
+    }
     // The Live view pauses Bluetooth too; until it is back the glasses are as present as they were on Wi-Fi.
     val backFromLive = remember { returning.fromLive.also { returning.fromLive = false } }
     var liveSettling by remember { mutableStateOf(backFromLive) }
@@ -664,30 +679,37 @@ fun HomeScreen(
                                 model.pairs.connect(pair.serial)
                             }),
                         )
-                        disconnected -> Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            ActionPill(stringResource(R.string.glasses_connect), {
-                                haptics.toggle()
-                                GlassesService.start(context)
-                            })
-                            if (paired == true && allowed) {
-                                val btAddress = (state.target?.link as? GlassesLink.Bluetooth)?.address
-                                ReissueKeyPill(
-                                    onFreshKey = { onReissueKey(btAddress) },
-                                    onKeepKey = { onChangeOwner(btAddress) },
-                                )
+                        disconnected -> {
+                            val btAddress = (state.target?.link as? GlassesLink.Bluetooth)?.address
+                            val btUnpaired = rememberBtUnpaired(btAddress, allowed, state.link)
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                ActionPill(stringResource(R.string.glasses_connect), {
+                                    haptics.toggle()
+                                    GlassesService.start(context)
+                                })
+                                if (paired == true && allowed && (btUnpaired || btFailed)) {
+                                    ReissueKeyPill(
+                                        onFreshKey = { onReissueKey(btAddress) },
+                                        onKeepKey = { onChangeOwner(btAddress) },
+                                    )
+                                }
                             }
                         }
-                        else -> StatusPill(
-                            state, mood, lastBattery, paired = paired, allowed = allowed,
-                            onAllow = { ask.launch(Need.NEARBY.ask(context)) }, onSetUp = onSetUp, onChangeOwner = onChangeOwner,
-                            onFreshKey = onReissueKey,
-                            showReissue = paired == true && allowed && unanswered && state.link != LinkState.READY,
-                            band = state.device?.bandBattery ?: ours?.battery,
-                            bandCharging = state.device?.bandCharging ?: (ours?.charging == true),
-                        )
+                        else -> {
+                            val btAddress = (state.target?.link as? GlassesLink.Bluetooth)?.address
+                            val btUnpaired = rememberBtUnpaired(btAddress, allowed, state.link)
+                            StatusPill(
+                                state, mood, lastBattery, paired = paired, allowed = allowed,
+                                onAllow = { ask.launch(Need.NEARBY.ask(context)) }, onSetUp = onSetUp, onChangeOwner = onChangeOwner,
+                                onFreshKey = onReissueKey,
+                                showReissue = paired == true && allowed && state.link != LinkState.READY && (btUnpaired || btFailed),
+                                band = state.device?.bandBattery ?: ours?.battery,
+                                bandCharging = state.device?.bandCharging ?: (ours?.charging == true),
+                            )
+                        }
                     }
                 }
                 if (pairs.isNotEmpty()) {
@@ -764,3 +786,26 @@ private const val ADD_PAGE = "+"
 // The ghost on the add page sways more than a pair at rest.
 private const val GHOST_LIVELINESS = 1f
 private const val STAR_DELAY_MS = 4_000L
+
+@Composable
+private fun rememberBtUnpaired(
+    address: String?,
+    allowed: Boolean,
+    link: LinkState,
+): Boolean {
+    val context = LocalContext.current
+    var unpaired by remember(address, allowed) { mutableStateOf(false) }
+    fun check() {
+        val btOn = runCatching {
+            context.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter?.isEnabled == true
+        }.getOrDefault(false)
+        unpaired = allowed && btOn && link != LinkState.READY &&
+            com.macedonga.visor.connection.BondedAddressResolver.resolve(context, address) == null
+    }
+    LaunchedEffect(address, allowed, link) { check() }
+    LifecycleResumeEffect(address, allowed, link) {
+        check()
+        onPauseOrDispose { }
+    }
+    return unpaired
+}
