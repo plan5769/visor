@@ -6,7 +6,7 @@ import com.macedonga.visor.connection.GlassesService
 import com.macedonga.visor.core.connection.GlassesConnection
 import com.macedonga.visor.core.connection.GlassesLink
 import com.macedonga.visor.core.connection.GlassesTarget
-import com.macedonga.visor.core.connection.LinkState
+import com.macedonga.visor.core.session.LinkState
 import com.macedonga.visor.core.connection.TransportFactory
 import com.macedonga.visor.core.identity.Diagnosis
 import com.macedonga.visor.outside.AssistantModeController
@@ -75,7 +75,7 @@ class Provisioner @Inject constructor(
                 if (now - lastAutoReissueAtMs < 60_000L) return@collect
                 lastAutoReissueAtMs = now
                 log.add("Setup: EVICTED detected in Visor mode, auto-reissuing fresh key for $address")
-                runSetup(address, freshKey = true)
+                runSetup(address, freshKey = true, autoConnect = true)
             }
         }
     }
@@ -83,9 +83,9 @@ class Provisioner @Inject constructor(
     fun start(address: String) = runSetup(address, freshKey = false)
 
     /** Same as [start], but forces generation of a new P-256 owner key instead of reusing the stored one. */
-    fun startWithFreshKey(address: String) = runSetup(address, freshKey = true)
+    fun startWithFreshKey(address: String) = runSetup(address, freshKey = true, autoConnect = true)
 
-    private fun runSetup(address: String, freshKey: Boolean) {
+    private fun runSetup(address: String, freshKey: Boolean, autoConnect: Boolean = false) {
         if (_status.value is Status.Running) return
         val reached = mutableListOf<ProvisionStep>()
         _status.value = Status.Running(emptyList())
@@ -138,7 +138,13 @@ class Provisioner @Inject constructor(
                     store.choose(result.serial)
                 }
                 log.add("Setup: owner changed. Serial ${result.serial}, key reused: ${result.reusedKey}")
-                _status.value = Status.Done(GlassesTarget(GlassesLink.Bluetooth(resolved), result.serial))
+                val target = GlassesTarget(GlassesLink.Bluetooth(resolved), result.serial)
+                _status.value = Status.Done(target)
+                if (autoConnect) {
+                    log.add("Setup: auto-reissue complete, starting GlassesService for ${result.serial}")
+                    keeper.release()
+                    GlassesService.start(context, target)
+                }
             } catch (error: Exception) {
                 val reason = error.message ?: error.javaClass.simpleName
                 log.add("Setup failed: $reason")
