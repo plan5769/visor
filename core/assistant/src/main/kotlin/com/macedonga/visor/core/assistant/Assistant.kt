@@ -228,6 +228,7 @@ class Assistant(
             translateTargetLang = null
             activeTranslateLang = null
             _translateMode.value = false
+            liveCameraOn = false
             val l = link
             if (l != null && store.config.value.enabled) {
                 setPhase(l, AssistantPhase.LISTENING)
@@ -253,6 +254,18 @@ class Assistant(
 
     private fun isSwitchToMetaCommand(text: String): Boolean =
         switchToMetaRegex.containsMatchIn(text.trim())
+
+    @Volatile
+    private var liveCameraOn = false
+
+    private val cameraOnPhrase = Regex(
+        """^(?:(?:안경\s*)?(?:카메라|비전)\s*(?:을|를)?\s*(?:좀\s*)?(?:켜\s*주세요|켜\s*줘|켜라|켜|온|on|시작|보여\s*줘)|(?:turn\s+on\s+(?:the\s+)?camera|camera\s+on|enable\s+camera))[.!?,~\s]*$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val cameraOffPhrase = Regex(
+        """^(?:(?:안경\s*)?(?:카메라|비전)\s*(?:을|를)?\s*(?:좀\s*)?(?:꺼\s*주세요|꺼\s*줘|꺼라|꺼|오프|off|종료|중지|닫아\s*줘|닫아)|(?:turn\s+off\s+(?:the\s+)?camera|camera\s+off|disable\s+camera))[.!?,~\s]*$""",
+        RegexOption.IGNORE_CASE,
+    )
 
     private fun handleLiveUserSpeech(text: String): Boolean {
         val cleaned = withoutWakeWord(text).trim()
@@ -288,6 +301,24 @@ class Assistant(
             say("$switchLabel: \"$cleaned\"")
             scope.launch { startManualLiveAi("voice switch: $cleaned") }
             return true
+        }
+        if (liveAi.active && !_translateMode.value) {
+            if (cameraOnPhrase.matches(cleaned)) {
+                if (!liveCameraOn) {
+                    liveCameraOn = true
+                    camera.on()
+                    say("Live AI camera turned on by voice: \"$cleaned\"")
+                }
+                return true
+            }
+            if (cameraOffPhrase.matches(cleaned)) {
+                if (liveCameraOn) {
+                    liveCameraOn = false
+                    camera.off()
+                    say("Live AI camera turned off by voice: \"$cleaned\"")
+                }
+                return true
+            }
         }
         return false
     }
@@ -2475,7 +2506,10 @@ class Assistant(
             return null
         }
         val protocol = liveProtocolFor(provider, liveCfg.effectiveLiveModel)
-        val frameGrabber: suspend () -> ByteArray? = { runCatching { liveFrame() }.getOrNull()?.let(::toModelJpeg) }
+        liveCameraOn = false
+        val frameGrabber: suspend () -> ByteArray? = {
+            if (!liveCameraOn) null else runCatching { liveFrame() }.getOrNull()?.let(::toModelJpeg)
+        }
         val hasCamera = liveCfg.vision && provider != Provider.GROK
         val capturePhoto = if (hasCamera && protocol != LiveProtocol.GEMINI) frameGrabber else null
         val note = when {
@@ -2484,7 +2518,7 @@ class Assistant(
             !liveCfg.vision ->
                 "This is Live AI: a continuous spoken conversation. Camera use is turned off." +
                     if (liveAiDetailed()) LIVE_AI_DETAILED else LIVE_AI_BRIEF
-            else -> liveAiNote()
+            else -> liveAiNote() + " The glasses' camera starts off until the wearer asks to turn it on. Do not claim you can see anything unless camera frames are arriving."
         }
         val toolset = brain.liveTools(locale, note, hasCamera = hasCamera, capturePhoto = capturePhoto, cameraAction = cameraAction)
         val livePlayout = LiveAudioPlayout()

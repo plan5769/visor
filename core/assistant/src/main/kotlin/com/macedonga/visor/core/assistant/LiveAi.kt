@@ -208,8 +208,7 @@ internal class LiveAi(
         lastS0MicAtMs = 0L
         startedAtMs = System.currentTimeMillis()
         _phase.value = LiveAiPhase.STARTING
-        host.note("Live AI: manual start ($reason)")
-        host.cameraOn()
+        host.note("Live AI: manual start ($reason, camera off until requested)")
         startAudioPipeline(locale, id)
         // If s0 mic chunks do not arrive shortly (e.g. started from Home button), fall back to phone/headset AudioRecord.
         manualMicJob?.cancel()
