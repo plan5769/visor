@@ -1,6 +1,7 @@
 package com.macedonga.visor.setup
 
 import android.content.Context
+import com.macedonga.visor.connection.BondedAddressResolver
 import com.macedonga.visor.connection.GlassesService
 import com.macedonga.visor.core.connection.GlassesConnection
 import com.macedonga.visor.core.connection.GlassesLink
@@ -56,23 +57,40 @@ class Provisioner @Inject constructor(
     private val _status = MutableStateFlow<Status>(Status.Idle)
     val status: StateFlow<Status> = _status.asStateFlow()
 
-    fun start(address: String) {
+    fun start(address: String) = runSetup(address, freshKey = false)
+
+    /** Same as [start], but forces generation of a new P-256 owner key instead of reusing the stored one. */
+    fun startWithFreshKey(address: String) = runSetup(address, freshKey = true)
+
+    private fun runSetup(address: String, freshKey: Boolean) {
         if (_status.value is Status.Running) return
         val reached = mutableListOf<ProvisionStep>()
         _status.value = Status.Running(emptyList())
-        log.add("Setup: starting on $address")
+        val resolved = BondedAddressResolver.resolve(context, address) { log.add("Setup: $it") } ?: address
+        log.add(
+            if (resolved.equals(address, ignoreCase = true)) "Setup: starting on $resolved"
+            else "Setup: using bonded address $resolved instead of stale $address",
+        )
         scope.launch {
             // A failure lets go of the LE hold only once this setup took it from the service.
             var held = false
             try {
                 releaseTheLink()
                 // Over LE when it comes up: folded in pairing mode the glasses may not answer on RFCOMM.
-                keeper.hold(address)
+                keeper.hold(resolved)
                 held = true
-                val existing = withContext(Dispatchers.IO) { store.ownerKeyPem() }
-                log.add(if (existing != null) "Setup: reusing the owner key already on this phone" else "Setup: making a new owner key")
+                val leReady = withTimeoutOrNull(3_000L) { keeper.connected.first { it } } == true
+                log.add("Setup: LE hold ${if (leReady) "ready" else "not up yet, proceeding"}")
+                val existing = if (freshKey) null else withContext(Dispatchers.IO) { store.ownerKeyPem() }
+                log.add(
+                    when {
+                        freshKey -> "Setup: forcing a new owner key"
+                        existing != null -> "Setup: reusing the owner key already on this phone"
+                        else -> "Setup: making a new owner key"
+                    },
+                )
                 val result = provision(
-                    transport = transports.create(GlassesLink.Bluetooth(address)),
+                    transport = transports.create(GlassesLink.Bluetooth(resolved)),
                     source = login.source,
                     existingKeyPem = existing,
                     onStep = { step ->
@@ -86,7 +104,7 @@ class Provisioner @Inject constructor(
                     store.save(
                         IdentityBundle(
                             privateKeyPem = result.keyPem,
-                            glassesAddress = address,
+                            glassesAddress = resolved,
                             serial = result.serial,
                             createdAt = nowIso(),
                             provenance = "change-owner",
@@ -94,9 +112,10 @@ class Provisioner @Inject constructor(
                             devicePublicKey = result.deviceEcPublicKey ?: devicePublicKey(result.deviceCert),
                         ),
                     )
+                    store.choose(result.serial)
                 }
                 log.add("Setup: owner changed. Serial ${result.serial}, key reused: ${result.reusedKey}")
-                _status.value = Status.Done(GlassesTarget(GlassesLink.Bluetooth(address), result.serial))
+                _status.value = Status.Done(GlassesTarget(GlassesLink.Bluetooth(resolved), result.serial))
             } catch (error: Exception) {
                 val reason = error.message ?: error.javaClass.simpleName
                 log.add("Setup failed: $reason")

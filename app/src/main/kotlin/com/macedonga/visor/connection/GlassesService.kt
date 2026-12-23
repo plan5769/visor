@@ -281,11 +281,20 @@ class GlassesService : Service() {
     }
 
     /** Restarts the session from the store after a backup restores or replaces keys. */
+    private fun resolveTarget(target: GlassesTarget?): GlassesTarget? {
+        val bt = target?.link as? GlassesLink.Bluetooth ?: return target
+        val resolved = BondedAddressResolver.resolve(this, bt.address) { keeper.note(it) } ?: return target
+        if (resolved.equals(bt.address, ignoreCase = true)) return target
+        keeper.note("auto-healing target address ${bt.address} -> $resolved (${target.serial})")
+        return GlassesTarget(GlassesLink.Bluetooth(resolved), target.serial)
+    }
+
     private fun reload(target: GlassesTarget?) {
         if (live.usingWifi || media.importing.value) return
         scope.launch {
-            (target?.link as? GlassesLink.Bluetooth)?.address?.let(keeper::hold)
-            connection.restart(scope, target)
+            val resolved = resolveTarget(target)
+            (resolved?.link as? GlassesLink.Bluetooth)?.address?.let(keeper::hold)
+            connection.restart(scope, resolved)
         }
     }
 
@@ -310,8 +319,12 @@ class GlassesService : Service() {
         modeSwitchJob = scope.launch {
             modeController.enterVisorMode()
             delay(300L)
-            val btTarget = target ?: connection.state.value.target?.takeIf { it.link is GlassesLink.Bluetooth }
-            (btTarget?.link as? GlassesLink.Bluetooth)?.address?.let(keeper::hold)
+            val raw = target ?: connection.state.value.target?.takeIf { it.link is GlassesLink.Bluetooth }
+            val btTarget = resolveTarget(raw)
+            (btTarget?.link as? GlassesLink.Bluetooth)?.address?.let { addr ->
+                keeper.release()
+                keeper.hold(addr)
+            }
             if (!linkStarted) {
                 linkStarted = true
                 connection.start(scope, btTarget)
@@ -328,7 +341,9 @@ class GlassesService : Service() {
         if (live.usingWifi || media.importing.value) return
         scope.launch {
             // Tried again on Bluetooth: a Wi-Fi link that dropped is not one to wait for.
-            connection.restart(scope, state.target?.takeIf { it.link is GlassesLink.Bluetooth }) {
+            val btTarget = resolveTarget(state.target?.takeIf { it.link is GlassesLink.Bluetooth })
+            (btTarget?.link as? GlassesLink.Bluetooth)?.address?.let(keeper::hold)
+            connection.restart(scope, btTarget) {
                 it.link != LinkState.DISCONNECTED && it.link != LinkState.LOST
             }
         }
@@ -371,10 +386,15 @@ class GlassesService : Service() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1) != BluetoothAdapter.STATE_ON) return
             if (modeController.isMetaMode.value) return
-            val address = (connection.state.value.target?.link as? GlassesLink.Bluetooth)?.address ?: return
-            keeper.note("Bluetooth is back on, holding the glasses again")
+            val target = connection.state.value.target ?: return
+            val address = (target.link as? GlassesLink.Bluetooth)?.address ?: return
+            val resolved = BondedAddressResolver.resolve(this, address) { keeper.note(it) } ?: address
+            keeper.note("Bluetooth is back on, holding $resolved")
             keeper.release()
-            keeper.hold(address)
+            keeper.hold(resolved)
+            if (!resolved.equals(address, ignoreCase = true)) {
+                scope.launch { connection.restart(scope, GlassesTarget(GlassesLink.Bluetooth(resolved), target.serial)) }
+            }
         }
     }
     private var watchingBluetooth = false
@@ -385,7 +405,21 @@ class GlassesService : Service() {
         watchingBluetooth = true
         scope.launch {
             connection.state.map { (it.target?.link as? GlassesLink.Bluetooth)?.address }.distinctUntilChanged().collect { address ->
-                if (address != null && !modeController.isMetaMode.value) keeper.hold(address)
+                if (address != null && !modeController.isMetaMode.value) {
+                    val resolved = BondedAddressResolver.resolve(this@GlassesService, address) { keeper.note(it) }
+                    if (resolved != null && !resolved.equals(address, ignoreCase = true)) {
+                        val serial = connection.state.value.target?.serial ?: connection.pair.value
+                        if (serial != null) {
+                            keeper.note("auto-healing stale address $address -> $resolved for $serial")
+                            keeper.hold(resolved)
+                            connection.restart(scope, GlassesTarget(GlassesLink.Bluetooth(resolved), serial)) {
+                                (it.target?.link as? GlassesLink.Bluetooth)?.address?.equals(resolved, ignoreCase = true) == true
+                            }
+                            return@collect
+                        }
+                    }
+                    keeper.hold(resolved ?: address)
+                }
             }
         }
         // Fast while they are open and talking, relaxed while folded.

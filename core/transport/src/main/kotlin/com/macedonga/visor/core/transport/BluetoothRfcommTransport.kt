@@ -12,17 +12,27 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.UUID
+import java.util.Timer
+import java.util.TimerTask
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /** The service class UUID the glasses publish in SDP, SDP attribute 0x0001. SDP maps it to RFCOMM channel 7. */
 val META_RFCOMM_SERVICE_UUID: UUID = UUID.fromString("8b0d2687-42a4-44cb-9436-fba3b9b96de2")
 
 /** The byte pipe under AirShield, over Bluetooth Classic RFCOMM. */
+private const val RFCOMM_OPEN_MS = 10_000L
+private const val RFCOMM_INSECURE_MS = 6_000L
+private const val RFCOMM_FALLBACK_WINDOW_MS = 4_000L
+
 class BluetoothRfcommTransport(
     private val context: Context,
     private val address: String,
     private val wireLog: WireLog? = null,
 ) : Transport {
+
+    @Volatile
+    private var pendingSocket: BluetoothSocket? = null
 
     @Volatile
     private var socket: BluetoothSocket? = null
@@ -41,33 +51,78 @@ class BluetoothRfcommTransport(
             // Never leave the last socket open.
             shutSocket()
             val device = resolve()
+            val startedAt = System.currentTimeMillis()
             val opening = try {
-                device.createRfcommSocketToServiceRecord(META_RFCOMM_SERVICE_UUID)
-            } catch (error: SecurityException) {
-                throw permissionRefused(error)
-            }
-            // Discovery and a connect attempt compete for the radio, and discovery wins.
-            runCatching { adapter().cancelDiscovery() }
-            try {
-                opening.connect()
-            } catch (error: SecurityException) {
-                runCatching { opening.close() }
-                throw permissionRefused(error)
-            } catch (error: IOException) {
-                runCatching { opening.close() }
-                throw TransportConnectException(
-                    ConnectFailure.NO_ANSWER,
-                    "the glasses did not answer",
-                    error,
-                )
-            }
-            if (closes.get() != before) {
-                runCatching { opening.close() }
-                throw TransportClosedException("the link was closed while it was opening")
+                openWithWatchdog(device, secure = true, before = before, timeoutMs = RFCOMM_OPEN_MS)
+            } catch (first: TransportConnectException) {
+                val fastFailure = System.currentTimeMillis() - startedAt < RFCOMM_FALLBACK_WINDOW_MS
+                if (first.failure == ConnectFailure.NO_ANSWER && fastFailure && closes.get() == before && device.bondState == BluetoothDevice.BOND_BONDED) {
+                    openWithWatchdog(device, secure = false, before = before, timeoutMs = RFCOMM_INSECURE_MS)
+                } else {
+                    throw first
+                }
             }
             socket = opening
             stream = SduStream(opening.inputStream, opening.outputStream, wireLog)
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openWithWatchdog(
+        device: BluetoothDevice,
+        secure: Boolean,
+        before: Int,
+        timeoutMs: Long,
+    ): BluetoothSocket {
+        val opening = try {
+            if (secure) device.createRfcommSocketToServiceRecord(META_RFCOMM_SERVICE_UUID)
+            else device.createInsecureRfcommSocketToServiceRecord(META_RFCOMM_SERVICE_UUID)
+        } catch (error: SecurityException) {
+            throw permissionRefused(error)
+        }
+        pendingSocket = opening
+        // Discovery and a connect attempt compete for the radio, and discovery wins.
+        runCatching { adapter().cancelDiscovery() }
+        val settled = AtomicBoolean(false)
+        val timedOut = AtomicBoolean(false)
+        val watchdog = Timer(true).apply {
+            schedule(object : TimerTask() {
+                override fun run() {
+                    if (!settled.compareAndSet(false, true)) return
+                    timedOut.set(true)
+                    runCatching { opening.close() }
+                }
+            }, timeoutMs)
+        }
+        try {
+            opening.connect()
+            if (!settled.compareAndSet(false, true)) throw IOException("the watchdog closed the socket")
+        } catch (error: SecurityException) {
+            runCatching { opening.close() }
+            if (pendingSocket === opening) pendingSocket = null
+            throw permissionRefused(error)
+        } catch (error: IOException) {
+            runCatching { opening.close() }
+            if (pendingSocket === opening) pendingSocket = null
+            if (closes.get() != before) {
+                throw TransportClosedException("the link was closed while it was opening")
+            }
+            val kind = if (secure) "RFCOMM" else "insecure RFCOMM"
+            val why = if (timedOut.get()) "no answer in ${timeoutMs / 1000} s" else (error.message ?: "the glasses did not answer")
+            throw TransportConnectException(
+                ConnectFailure.NO_ANSWER,
+                "$kind failed: $why",
+                error,
+            )
+        } finally {
+            watchdog.cancel()
+        }
+        if (pendingSocket === opening) pendingSocket = null
+        if (closes.get() != before) {
+            runCatching { opening.close() }
+            throw TransportClosedException("the link was closed while it was opening")
+        }
+        return opening
     }
 
     override suspend fun send(frame: ByteArray) {
@@ -87,6 +142,8 @@ class BluetoothRfcommTransport(
 
     private fun shutSocket() {
         stream = null
+        pendingSocket?.let { runCatching { it.close() } }
+        pendingSocket = null
         socket?.let { runCatching { it.close() } }
         socket = null
     }

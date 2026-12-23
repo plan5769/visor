@@ -611,13 +611,19 @@ class Backups @Inject constructor(
                     .onFailure { log.add("Backup: skipped the key for $serial, it does not read: ${it.message}") }
                     .getOrNull() ?: continue
                 val deviceKey = o.optString("device_public_key").takeIf { it.isNotBlank() }?.let { runCatching { b64.decode(it) }.getOrNull() }
+                val liveAddress = com.macedonga.visor.connection.BondedAddressResolver.resolve(context, address) {
+                    log.add("Backup: $it")
+                } ?: address
+                if (!liveAddress.equals(address, ignoreCase = true)) {
+                    log.add("Backup: replaced stale address $address with bonded $liveAddress for $serial")
+                }
                 parsedBundles += IdentityBundle(
                     privateKeyPem = pem,
-                    glassesAddress = address,
+                    glassesAddress = liveAddress,
                     serial = serial,
                     createdAt = o.optString("created_at"),
                     provenance = o.optString("provenance"),
-                    state = o.optString("state"),
+                    state = com.macedonga.visor.core.identity.BundleState.UNVERIFIED,
                     devicePublicKey = deviceKey,
                 )
             }

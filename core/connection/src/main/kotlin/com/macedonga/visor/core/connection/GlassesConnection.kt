@@ -383,6 +383,13 @@ class GlassesConnection(
 
     /** Ask svc100, then start the clock on the answer. */
     private suspend fun onReady(host: SessionHost, bundle: IdentityBundle?, scope: CoroutineScope) {
+        // Persist a newly resolved Bluetooth address only after the glasses accept the session.
+        val liveAddress = (_state.value.target?.link as? GlassesLink.Bluetooth)?.address
+        if (bundle != null && liveAddress != null && !bundle.glassesAddress.equals(liveAddress, ignoreCase = true)) {
+            withContext(Dispatchers.IO) {
+                store.update(bundle.serial) { it.copy(glassesAddress = liveAddress) }
+            }
+        }
         // One piece of work, so they go out in this order.
         host.submit { connection ->
             askPeerDeviceInfo(connection)
