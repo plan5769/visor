@@ -103,6 +103,11 @@ internal class LiveAi(
     @Volatile private var startingLive = false
     @Volatile private var s0MicSeen = false
     @Volatile private var lastS0MicAtMs = 0L
+    @Volatile internal var usingCommAudio = false
+        private set
+    @Volatile private var localMicActive = false
+    @Volatile private var routeOwnerId = ""
+    private val micRouteLock = Any()
     private val earlyPcm = ArrayDeque<ShortArray>()
 
     private var keepalive: Job? = null
@@ -209,13 +214,10 @@ internal class LiveAi(
         manualMicJob?.cancel()
         if (!active || interaction != id) return
         manualMicJob = scope.launch(Dispatchers.IO) {
-            delay(MANUAL_MIC_FALLBACK_MS)
+            delay(350L)
             while (scope.isActive && active && manual && interaction == id) {
-                val idleMs = System.currentTimeMillis() - lastS0MicAtMs
-                if (lastS0MicAtMs == 0L || idleMs >= S0_IDLE_FALLBACK_MS) {
-                    if (!captureLocalMic(id)) break
-                }
-                delay(400L)
+                if (!captureLocalMic(id)) break
+                delay(500L)
             }
         }
     }
@@ -431,6 +433,47 @@ internal class LiveAi(
             host.note("Live AI: microphone permission is needed for manual Live AI")
             return false
         }
+        val am = context.getSystemService(android.media.AudioManager::class.java)
+        val btList = am?.availableCommunicationDevices.orEmpty().filter {
+            it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                it.type == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET
+        }
+        val glassesDev = btList.firstOrNull { d ->
+            val n = d.productName.toString().lowercase()
+            "meta" in n || "ray-ban" in n || "rayban" in n || "oakley" in n || "display" in n
+        } ?: btList.firstOrNull()
+
+        var prevMode = 0
+        var ownsRoute = false
+        val useBt = am != null && glassesDev != null
+        if (useBt) {
+            val manager = am!!
+            val dev = glassesDev!!
+            synchronized(micRouteLock) {
+                prevMode = manager.mode
+                val modeOk = runCatching {
+                    manager.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
+                }.isSuccess
+                val routed = runCatching { manager.setCommunicationDevice(dev) }.getOrDefault(false)
+                if (modeOk && routed) {
+                    routeOwnerId = id
+                    ownsRoute = true
+                    usingCommAudio = true
+                    localMicActive = true
+                } else {
+                    runCatching { manager.clearCommunicationDevice() }
+                    runCatching { manager.mode = prevMode }
+                    host.note("Live AI mic: failed to route HFP/SCO to ${dev.productName} (type ${dev.type})")
+                }
+            }
+        }
+
+        if (!ownsRoute) {
+            if (lastS0MicAtMs > 0L && System.currentTimeMillis() - lastS0MicAtMs < S0_IDLE_FALLBACK_MS) {
+                return true
+            }
+        }
+
         val minBuf = AudioRecord.getMinBufferSize(
             LOCAL_MIC_RATE,
             AudioFormat.CHANNEL_IN_MONO,
@@ -438,11 +481,23 @@ internal class LiveAi(
         )
         if (minBuf <= 0) {
             host.note("Live AI: invalid AudioRecord buffer size ($minBuf)")
+            if (ownsRoute && am != null) {
+                synchronized(micRouteLock) {
+                    usingCommAudio = false
+                    localMicActive = false
+                    if (routeOwnerId == id) {
+                        runCatching { am.clearCommunicationDevice() }
+                        runCatching { am.mode = prevMode }
+                        routeOwnerId = ""
+                    }
+                }
+            }
             return false
         }
+
         val recorder = runCatching {
             AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                 LOCAL_MIC_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
@@ -450,41 +505,132 @@ internal class LiveAi(
             )
         }.getOrElse {
             host.note("Live AI: could not open microphone (${it.message})")
+            if (ownsRoute && am != null) {
+                synchronized(micRouteLock) {
+                    usingCommAudio = false
+                    localMicActive = false
+                    if (routeOwnerId == id) {
+                        runCatching { am.clearCommunicationDevice() }
+                        runCatching { am.mode = prevMode }
+                        routeOwnerId = ""
+                    }
+                }
+            }
             return false
         }
         if (recorder.state != AudioRecord.STATE_INITIALIZED) {
             recorder.release()
             host.note("Live AI: microphone failed to initialize")
+            if (ownsRoute && am != null) {
+                synchronized(micRouteLock) {
+                    usingCommAudio = false
+                    localMicActive = false
+                    if (routeOwnerId == id) {
+                        runCatching { am.clearCommunicationDevice() }
+                        runCatching { am.mode = prevMode }
+                        routeOwnerId = ""
+                    }
+                }
+            }
             return false
         }
-        host.note("Live AI: listening via phone/Bluetooth microphone")
-        val buf = ShortArray(LOCAL_MIC_CHUNK_SAMPLES)
-        var keepWatching = true
+
+        var aec: android.media.audiofx.AcousticEchoCanceler? = null
+        var ns: android.media.audiofx.NoiseSuppressor? = null
         try {
+            if (ownsRoute && am != null && glassesDev != null) {
+                val inputDev = am.getDevices(android.media.AudioManager.GET_DEVICES_INPUTS).firstOrNull {
+                    it.type == glassesDev.type && it.address.equals(glassesDev.address, ignoreCase = true)
+                }
+                if (inputDev != null) recorder.setPreferredDevice(inputDev)
+            }
+            val sid = recorder.audioSessionId
+            if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
+                aec = runCatching {
+                    android.media.audiofx.AcousticEchoCanceler.create(sid)?.apply { enabled = true }
+                }.getOrNull()
+            }
+            if (android.media.audiofx.NoiseSuppressor.isAvailable()) {
+                ns = runCatching {
+                    android.media.audiofx.NoiseSuppressor.create(sid)?.apply { enabled = true }
+                }.getOrNull()
+            }
+            localMicActive = true
+            val label = if (ownsRoute && glassesDev != null) {
+                "glasses headset ${glassesDev.productName} (type ${glassesDev.type})"
+            } else {
+                "phone mic fallback"
+            }
+            host.note("Live AI mic: opening $label aec=${aec?.enabled == true} ns=${ns?.enabled == true}")
             recorder.startRecording()
-            while (
-                scope.isActive && active && manual && interaction == id &&
-                (lastS0MicAtMs == 0L || System.currentTimeMillis() - lastS0MicAtMs >= S0_IDLE_FALLBACK_MS)
-            ) {
-                val read = recorder.read(buf, 0, buf.size)
-                if (read > 0) {
-                    feedLocalPcm(if (read == buf.size) buf.copyOf() else buf.copyOf(read))
-                } else if (read < 0) {
-                    host.note("Live AI: microphone read error ($read)")
-                    keepWatching = false
+            val buf = ShortArray(LOCAL_MIC_CHUNK_SAMPLES)
+            val startMs = System.currentTimeMillis()
+            var lastRouteTryMs = startMs
+            var lastLogMs = startMs
+            var hsAnnounced = false
+            var peak = 0
+            var fed = 0
+            while (scope.isActive && active && manual && interaction == id) {
+                if (!ownsRoute && lastS0MicAtMs > 0L && System.currentTimeMillis() - lastS0MicAtMs < S0_IDLE_FALLBACK_MS) {
                     break
+                }
+                val read = recorder.read(buf, 0, buf.size)
+                if (read < 0) {
+                    host.note("Live AI: microphone read error ($read)")
+                    break
+                }
+                val now = System.currentTimeMillis()
+                val routed = recorder.routedDevice
+                val onHs = routed != null && (
+                    routed.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        routed.type == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET
+                    )
+                if (ownsRoute && !onHs && am != null && glassesDev != null && now - lastRouteTryMs >= 2_000L) {
+                    lastRouteTryMs = now
+                    runCatching { am.setCommunicationDevice(glassesDev) }
+                }
+                if (ownsRoute && onHs && !hsAnnounced) {
+                    hsAnnounced = true
+                    host.note("Live AI mic: headset active (${routed?.productName}, type ${routed?.type}) after ${now - startMs}ms")
+                }
+                val allowFeed = !ownsRoute || onHs || (now - startMs >= 3_500L)
+                if (read > 0 && allowFeed) {
+                    for (i in 0 until read) {
+                        val a = kotlin.math.abs(buf[i].toInt())
+                        if (a > peak) peak = a
+                    }
+                    feedLocalPcm(if (read == buf.size) buf.copyOf() else buf.copyOf(read))
+                    fed++
+                }
+                if (now - lastLogMs >= 5_000L) {
+                    lastLogMs = now
+                    host.note("Live AI mic: dev=${routed?.productName ?: "none"}(${routed?.type ?: -1}) onHs=$onHs peak=$peak fed=$fed")
+                    peak = 0
+                    fed = 0
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             host.note("Live AI: microphone capture stopped (${e.message})")
-            keepWatching = false
         } finally {
+            localMicActive = false
+            usingCommAudio = false
+            runCatching { aec?.release() }
+            runCatching { ns?.release() }
             runCatching { recorder.stop() }
             runCatching { recorder.release() }
+            if (ownsRoute && am != null) {
+                synchronized(micRouteLock) {
+                    if (routeOwnerId == id) {
+                        runCatching { am.clearCommunicationDevice() }
+                        runCatching { am.mode = prevMode }
+                        routeOwnerId = ""
+                    }
+                }
+            }
         }
-        return keepWatching
+        return true
     }
 
     private fun startEars(locale: Locale): GlassesEars =
@@ -526,6 +672,7 @@ internal class LiveAi(
         if (!active) return
         s0MicSeen = true
         lastS0MicAtMs = System.currentTimeMillis()
+        if (manual && localMicActive && usingCommAudio) return
         if (micChunks++ < 3) host.note("Live AI: microphone chunk ${chunk.size} bytes ${chunk.toHexString(0, minOf(24, chunk.size))}")
         ensurePipelineBootstrapped(interaction)
         if (!heardAudio && interaction.isNotEmpty() && !manual) {
@@ -628,6 +775,8 @@ internal class LiveAi(
         micChunks = 0
         s0MicSeen = false
         lastS0MicAtMs = 0L
+        localMicActive = false
+        usingCommAudio = false
         manual = false
         startedAtMs = 0L
         if (wasActive) host.cameraOff()

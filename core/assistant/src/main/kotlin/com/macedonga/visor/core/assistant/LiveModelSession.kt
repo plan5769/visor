@@ -112,6 +112,17 @@ internal class LiveModelSession(
     @kotlin.jvm.Volatile internal var onSessionReady: (() -> Unit)? = null
     @kotlin.jvm.Volatile internal var muteInputUntilMs: Long = 0L
     private val sessionFailedNotified = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val sentChunks = java.util.concurrent.atomic.AtomicInteger(0)
+    private val mutedChunks = java.util.concurrent.atomic.AtomicInteger(0)
+    private val lastUplinkLogMs = java.util.concurrent.atomic.AtomicLong(0L)
+
+    private fun maybeLogUplink() {
+        val now = System.currentTimeMillis()
+        val prev = lastUplinkLogMs.get()
+        if (now - prev >= 8_000L && lastUplinkLogMs.compareAndSet(prev, now)) {
+            playout.note("Live AI uplink: sent=${sentChunks.getAndSet(0)} muted=${mutedChunks.getAndSet(0)}")
+        }
+    }
 
     private fun notifySessionFailed(detail: String) {
         if (sessionFailedNotified.compareAndSet(false, true)) {
@@ -369,7 +380,11 @@ internal class LiveModelSession(
     private fun sendAudioChunk(pcmBytes: ByteArray) {
         val socket = ws ?: return
         if (!ready || closed.get() || pcmBytes.isEmpty()) return
-        if (System.currentTimeMillis() < muteInputUntilMs) return
+        if (System.currentTimeMillis() < muteInputUntilMs) {
+            mutedChunks.incrementAndGet()
+            maybeLogUplink()
+            return
+        }
         val b64 = Base64.getEncoder().encodeToString(pcmBytes)
         val msg = when (protocol) {
             LiveProtocol.GEMINI -> JSONObject().put(
@@ -380,6 +395,8 @@ internal class LiveModelSession(
             LiveProtocol.OPENAI_REALTIME -> JSONObject().put("type", "input_audio_buffer.append").put("audio", b64)
         }
         socket.send(msg.toString())
+        sentChunks.incrementAndGet()
+        maybeLogUplink()
     }
 
     private suspend fun refreshFrames() {
@@ -453,7 +470,13 @@ internal class LiveModelSession(
         val fnCount = (0 until tools.length()).sumOf { tools.optJSONObject(it)?.optJSONArray("functionDeclarations")?.length() ?: 0 }
         val sysObj = setup.optJSONObject("systemInstruction") ?: setup.optJSONObject("system_instruction")
         val sysChars = sysObj?.optJSONArray("parts")?.optJSONObject(0)?.optString("text")?.length ?: 0
-        playout.note("Live AI setup: voice='${config.liveVoice}' eff='$voice' local=$useLocalTts hasSynth=${localSynthesizer != null} sysChars=$sysChars fns=$fnCount toolsChars=${tools.toString().length}")
+        val fnNames = (0 until tools.length()).flatMap { i ->
+            val arr = tools.optJSONObject(i)?.optJSONArray("functionDeclarations")
+            if (arr == null) emptyList() else (0 until arr.length()).mapNotNull { j ->
+                arr.optJSONObject(j)?.optString("name")?.takeIf { it.isNotEmpty() }
+            }
+        }
+        playout.note("Live AI setup: voice='${config.liveVoice}' eff='$voice' local=$useLocalTts hasSynth=${localSynthesizer != null} sysChars=$sysChars fns=$fnCount toolsChars=${tools.toString().length} fnNames=[${fnNames.joinToString(",")}]")
         socket.send(JSONObject().put("setup", setup).toString())
     }
 
@@ -993,6 +1016,7 @@ internal class LiveModelSession(
             syncTurnLocked(turn)
             Triple(turn.id, turn.question.toString().trim(), turn.answer.toString().trim())
         }
+        if (q.isNotEmpty()) playout.note("Live AI heard: \"$q\"")
         if (useLocalTts) {
             val synth = localSynthesizer
             if (synth != null && a.isNotEmpty() && !closed.get()) {
@@ -1001,15 +1025,20 @@ internal class LiveModelSession(
                     try {
                         val pcm = synth(a)
                         if (closed.get() || pcm.samples.isEmpty()) return@launch
-                        playout.note("Live AI: 오프라인 음성 출력 (${a.length}자, ${pcm.rate}Hz, ${LocalTtsManager.lastGainStats})")
+                        val durMs = (pcm.samples.size * 1000L) / pcm.rate.coerceAtLeast(1)
+                        val muteMs = durMs + 450L
+                        muteInputUntilMs = maxOf(muteInputUntilMs, System.currentTimeMillis() + muteMs)
+                        playout.note("Live AI: local TTS (${a.length} chars, ${pcm.rate}Hz, ${LocalTtsManager.lastGainStats}, mute=${muteMs}ms)")
                         playout.pushAudio(turnId, pcm.samples, pcm.rate, q, a)
                         playout.finishAudio(turnId)
                     } catch (cancel: CancellationException) {
                         throw cancel
                     } catch (e: Exception) {
-                        playout.note("Live AI: 오프라인 TTS 실패 (${e.message})")
+                        playout.note("Live AI: local TTS failed (${e.message})")
                     }
                 }
+            } else if (a.isEmpty()) {
+                playout.note("Live AI: empty outputTranscription (local TTS skipped)")
             }
             return
         }
