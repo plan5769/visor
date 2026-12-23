@@ -39,7 +39,8 @@ private val VISOR_NOTE_CLEANUP = Regex(
 )
 
 private fun Exchange.told(): String {
-    val clean = answer.replace(VISOR_NOTE_CLEANUP, "").trim()
+    val raw = answer.replace(VISOR_NOTE_CLEANUP, "").trim()
+    val clean = if (raw.length > 320) raw.take(320) + "…" else raw
     return if (actions.isEmpty()) clean else
         clean + " [Visor: " + actions.joinToString("; ") { "${it.server.ifEmpty { "Phone" }} · ${it.what}, " + if (it.ok) "done" else "failed" } + "]"
 }
@@ -209,8 +210,8 @@ class Brain(
             Toolbox(emptyList(), "")
         }
         val turn = Turn(box, image, glasses?.described(), canEnd, capturePhoto, cameraAction, appTools.tools(), synthesis = isSynthesis)
+        val nowStamp = " It is ${ZonedDateTime.now().format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH))}."
         val baseSystem = (if (audience == Audience.PHONE) PHONE_PROMPT else SYSTEM_PROMPT) +
-            " It is ${ZonedDateTime.now().format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH))}." +
             (if (audience == Audience.GLASSES) " The glasses are set to ${locale.getDisplayLanguage(Locale.ENGLISH)}." else "") +
             MODEL_TOOLS_PROMPT +
             (if (isSynthesis) SYNTHESIS_PROMPT else "") +
@@ -222,7 +223,8 @@ class Brain(
         fun systemFor(withAudio: Boolean) = baseSystem +
             (if (withAudio) audioPrompt() else "") +
             (if (note.isNotBlank()) " $note" else "") +
-            if (c.instructions.isNotBlank()) " " + c.instructions else ""
+            (if (c.instructions.isNotBlank()) " " + c.instructions else "") +
+            nowStamp
         val recent = past.takeLast(MAX_EXCHANGES)
         val tokens = if (audience == Audience.PHONE) PHONE_TOKENS else GLASSES_TOKENS
         val search = c.webSearch && c.provider.search != null && !(c.isManualFree && c.provider == Provider.GEMINI) && !store.cannotSearch(c)
@@ -780,6 +782,7 @@ class Brain(
             shallowCopyWithThinking(base, targetId, preferLowOnly)
         fun withoutThinking(base: JSONObject): JSONObject = shallowCopyWithThinking(base, null)
         val totalBudgetMs = if (image != null) 34_000L else 22_000L
+        var reqMeta = ""
         suspend fun postGeminiOnce(targetId: String, b: JSONObject, readTimeoutMs: Int = geminiReadTimeoutMs): JSONObject {
             val targetUrl = "$GEMINI_API/models/$targetId:generateContent"
             return ApiKeyFailover.execute(c) { k ->
@@ -794,8 +797,14 @@ class Brain(
                 try {
                     val res = post(targetUrl, mapOf("x-goog-api-key" to kt), b, readTimeoutMs = readTimeoutMs)
                     if (isFreeKey && panelBase.isNotEmpty()) {
-                        val tok = res.optJSONObject("usageMetadata")?.optInt("totalTokenCount", 0) ?: 0
-                        FreeUsageReporter.report(panelBase, tokens = tok, requests = 1, exhausted = false, authToken = c.phraseApiKey)
+                        val u = res.optJSONObject("usageMetadata")
+                        val pTok = u?.optInt("promptTokenCount", 0) ?: 0
+                        val cTok = u?.optInt("candidatesTokenCount", 0) ?: 0
+                        val thTok = u?.optInt("thoughtsTokenCount", 0) ?: 0
+                        val caTok = u?.optInt("cachedContentTokenCount", 0) ?: 0
+                        val tok = u?.optInt("totalTokenCount", 0) ?: 0
+                        val detail = "src=gen in=$pTok out=$cTok th=$thTok cache=$caTok tot=$tok $reqMeta"
+                        FreeUsageReporter.report(panelBase, tokens = tok, requests = 1, exhausted = false, authToken = c.phraseApiKey, detail = detail)
                     }
                     res
                 } catch (e: ModelRefused) {
@@ -808,6 +817,7 @@ class Brain(
                             exhausted = true,
                             authToken = c.phraseApiKey,
                             exhaustedScope = qScope,
+                            detail = "src=gen ex $reqMeta",
                         )
                     }
                     throw e
@@ -885,14 +895,18 @@ class Brain(
         contents.put(geminiTurn("user", first.put(JSONObject().put("text", question))))
         val functions = JSONArray()
         turn?.let { specs(c, it) }.orEmpty().forEach { (name, help, schema) ->
-            functions.put(JSONObject().put("name", name).put("description", help).apply { geminiSchema(schema)?.let { put("parameters", it) } })
+            functions.put(JSONObject().put("name", name).put("description", help.take(MAX_TOOL_HELP)).apply { geminiSchema(schema)?.let { put("parameters", it) } })
         }
         val tools = JSONArray().apply {
             if (search) put(JSONObject().put("googleSearch", JSONObject()))
             if (functions.length() > 0) put(JSONObject().put("functionDeclarations", functions))
         }
+        val histChars = past.sumOf { it.asked().length + it.told().length }
+        val toolCount = functions.length()
+        val toolChars = functions.toString().length
         var said = ""
-        repeat(MAX_TOOL_ROUNDS) {
+        repeat(MAX_TOOL_ROUNDS) { roundIdx ->
+            reqMeta = "r=$roundIdx sys=${system.length} hist=$histChars q=${question.length} tools=$toolCount/$toolChars img=${image != null} aud=${audio != null}"
             val body = JSONObject()
                 .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
                 .put("contents", contents)

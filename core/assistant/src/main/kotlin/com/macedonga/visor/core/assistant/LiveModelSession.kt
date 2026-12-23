@@ -111,6 +111,7 @@ internal class LiveModelSession(
     private val freePanelBase: String = FreeUsageReporter.resolvePanelBase(config.baseUrl, config.phraseBaseUrl)
     @kotlin.jvm.Volatile internal var onSessionReady: (() -> Unit)? = null
     @kotlin.jvm.Volatile internal var muteInputUntilMs: Long = 0L
+    @kotlin.jvm.Volatile private var goAwayReconnects: Int = 0
 
     private fun reportGeminiLiveFreeUsage(
         tokens: Int,
@@ -570,20 +571,34 @@ internal class LiveModelSession(
             upd.optString("newHandle").takeIf { it.isNotEmpty() }?.let { resumptionHandle = it }
         }
         json.optJSONObject("goAway")?.let {
-            if (resumptionHandle != null) {
-                playout.note("Live AI: server requested reconnect; resuming session")
+            if (resumptionHandle != null && goAwayReconnects < 2) {
+                goAwayReconnects += 1
+                playout.note("Live AI: server requested reconnect ($goAwayReconnects/2); resuming session")
                 runCatching { socket.close(1000, null) }
                 connect(resuming = true)
+                return
+            } else {
+                resumptionHandle = null
+                playout.note("Live AI: goAway reconnect limit reached; closing session")
+                runCatching { socket.close(1000, null) }
+                onSessionFailed("goAway reconnect limit reached")
                 return
             }
         }
         json.optJSONObject("usageMetadata")?.let { usage ->
-            val tok = usage.optInt("totalTokenCount", 0).let { total ->
-                if (total > 0) total
-                else usage.optInt("promptTokenCount", 0) + usage.optInt("responseTokenCount", 0)
-            }
-            if (tok > 0) {
-                reportGeminiLiveFreeUsage(tokens = tok, requests = 1, exhausted = false)
+            val pTok = usage.optInt("promptTokenCount", 0)
+            val rTok = if (usage.has("responseTokenCount")) usage.optInt("responseTokenCount", 0) else usage.optInt("candidatesTokenCount", 0)
+            val tTok = usage.optInt("totalTokenCount", 0)
+            val tok = if (tTok > 0) tTok else pTok + rTok
+            if (tok > 0 && isFreeGeminiKey && freePanelBase.isNotEmpty()) {
+                FreeUsageReporter.report(
+                    freePanelBase,
+                    tokens = tok,
+                    requests = 1,
+                    exhausted = false,
+                    authToken = config.phraseApiKey,
+                    detail = "src=live in=$pTok out=$rTok tot=$tTok",
+                )
             }
         }
         json.optJSONObject("serverContent")?.let { sc ->

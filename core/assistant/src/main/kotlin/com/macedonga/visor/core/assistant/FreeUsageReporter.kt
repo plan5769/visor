@@ -55,6 +55,7 @@ object FreeUsageReporter {
         exhausted: Boolean = false,
         authToken: String = "",
         exhaustedScope: String = "",
+        detail: String = "",
     ) {
         val cleanBase = baseUrl.trim().trimEnd('/')
         if (cleanBase.isEmpty()) return
@@ -65,6 +66,8 @@ object FreeUsageReporter {
             else -> ""
         }
         val scopeField = if (scope.isNotEmpty()) ",\"exhausted_scope\":\"$scope\"" else ""
+        val cleanDetail = detail.replace(Regex("[^a-zA-Z0-9_:=,./+ -]"), "").trim().take(180)
+        val detailField = if (cleanDetail.isNotEmpty()) ",\"detail\":\"$cleanDetail\"" else ""
         thread(isDaemon = true, name = "visor-free-usage-report") {
             runCatching {
                 val endpoint = "$cleanBase/api/client/free_usage"
@@ -76,7 +79,7 @@ object FreeUsageReporter {
                     setRequestProperty("Content-Type", "application/json; charset=utf-8")
                     if (token.isNotEmpty()) setRequestProperty("Authorization", "Bearer $token")
                 }
-                val payload = """{"tokens":${tokens.coerceAtLeast(0)},"requests":${requests.coerceAtLeast(0)},"exhausted":$exhausted$scopeField}"""
+                val payload = """{"tokens":${tokens.coerceAtLeast(0)},"requests":${requests.coerceAtLeast(0)},"exhausted":$exhausted$scopeField$detailField}"""
                 conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
                 conn.responseCode
                 conn.disconnect()
