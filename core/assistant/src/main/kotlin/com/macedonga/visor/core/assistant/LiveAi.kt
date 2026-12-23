@@ -186,6 +186,11 @@ internal class LiveAi(
             host.onReturnedToConversation("quota cooldown (${sec}s left)")
             return
         }
+        if (!host.useLiveModel) {
+            host.note("Live AI: no live model configured; cannot start manual Live AI")
+            host.onReturnedToConversation("no live model configured")
+            return
+        }
         manual = true
         pendingLocale = locale
         val id = "manual-${UUID.randomUUID()}"
@@ -202,6 +207,7 @@ internal class LiveAi(
         startAudioPipeline(locale, id)
         // If s0 mic chunks do not arrive shortly (e.g. started from Home button), fall back to phone/headset AudioRecord.
         manualMicJob?.cancel()
+        if (!active || interaction != id) return
         manualMicJob = scope.launch(Dispatchers.IO) {
             delay(MANUAL_MIC_FALLBACK_MS)
             while (scope.isActive && active && manual && interaction == id) {
@@ -272,6 +278,11 @@ internal class LiveAi(
                 MicOpusDecoder { host.note("Live AI: $it") }
             }.getOrElse {
                 if (pipelineEpoch == myEpoch) startingLive = false
+                if (manual) {
+                    host.note("Live AI: no Opus decoder (${it.message}); returning to conversation mode")
+                    end("no Opus decoder (${it.message})", returnToConversation = true)
+                    return
+                }
                 host.note("Live AI: no Opus decoder (${it.message}); fallback")
                 startEars(locale)
                 if (active && interaction == id && pipelineEpoch == myEpoch) {
@@ -285,6 +296,7 @@ internal class LiveAi(
                 return
             }
             micDecoder = decoder
+            val failureHandled = java.util.concurrent.atomic.AtomicBoolean(false)
             liveStartJob = scope.launch {
                 val opened = try {
                     activeQuotaKey = currentQuotaKey()
@@ -298,15 +310,16 @@ internal class LiveAi(
                         return@launch
                     }
                     host.openLiveSession(locale) { detail ->
-                        val same = active && interaction == id && pipelineEpoch == myEpoch
-                        if (same) {
-                            scope.launch { handleLiveFailure(locale, detail.ifBlank { "live audio dropped" }) }
+                        scope.launch {
+                            if (active && interaction == id && pipelineEpoch == myEpoch && failureHandled.compareAndSet(false, true)) {
+                                handleLiveFailure(locale, detail.ifBlank { "live audio dropped" })
+                            }
                         }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    if (active && interaction == id && pipelineEpoch == myEpoch) {
+                    if (active && interaction == id && pipelineEpoch == myEpoch && failureHandled.compareAndSet(false, true)) {
                         handleLiveFailure(locale, "live model failed (${e.message})")
                     }
                     return@launch
