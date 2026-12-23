@@ -555,8 +555,10 @@ fun HomeScreen(
                         onSelectMode = { mode ->
                             haptics.toggle()
                             modelReport = null
-                            model.assistant.stopLiveAi("switched to ${mode.label}")
-                            model.assistantConfig.setRoutingMode(mode)
+                            if (aiConfig.routingMode != mode) {
+                                model.assistant.stopLiveAi("switched to ${mode.label}")
+                                model.assistantConfig.setRoutingMode(mode)
+                            }
                         },
                         onSelectSlot = { slot ->
                             haptics.toggle()

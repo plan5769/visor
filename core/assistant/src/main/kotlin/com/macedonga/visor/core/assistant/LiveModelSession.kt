@@ -118,6 +118,13 @@ internal class LiveModelSession(
             onSessionFailed(detail)
         }
     }
+    private val sessionFailedNotified = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun notifySessionFailed(detail: String) {
+        if (sessionFailedNotified.compareAndSet(false, true)) {
+            onSessionFailed(detail)
+        }
+    }
     @kotlin.jvm.Volatile private var goAwayReconnects: Int = 0
 
     private fun reportGeminiLiveFreeUsage(

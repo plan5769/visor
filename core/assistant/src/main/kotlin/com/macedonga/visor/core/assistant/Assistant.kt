@@ -2578,7 +2578,6 @@ class Assistant(
                 runCatching { LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, spokenKo) }.getOrNull()
             } else null
             if ((playout as? LiveAudioPlayout)?.hasSpeechBurst() == true) {
-                if (session.muteInputUntilMs == initialUntil) session.muteInputUntilMs = 0L
                 return@launch
             }
             if (pcm != null && pcm.samples.isNotEmpty()) {
