@@ -613,6 +613,10 @@ internal class LiveModelSession(
             val rTok = if (usage.has("responseTokenCount")) usage.optInt("responseTokenCount", 0) else usage.optInt("candidatesTokenCount", 0)
             val tTok = usage.optInt("totalTokenCount", 0)
             val tok = if (tTok > 0) tTok else pTok + rTok
+            if (tok > 0) {
+                val tier = if (isFreeGeminiKey) "free" else "paid"
+                playout.note("Live AI tokens ($tier): in=$pTok out=$rTok tot=$tok")
+            }
             if (tok > 0 && isFreeGeminiKey && freePanelBase.isNotEmpty()) {
                 FreeUsageReporter.report(
                     freePanelBase,
