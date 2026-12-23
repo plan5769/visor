@@ -94,12 +94,17 @@ internal class LiveModelSession(
     @Volatile private var lastCommandTurn: Any? = null
     private val provider = checkNotNull(config.liveProvider) { "no live provider set" }
     private val model = config.effectiveLiveModel
-    private val voice = config.effectiveLiveVoice
-    private val useLocalTts = isLocalLiveVoice(config.liveVoice) && localSynthesizer != null
+    private val protocol = liveProtocolFor(provider, model)
+    private val forceNativeGemini = protocol == LiveProtocol.GEMINI
+    private val voice = if (forceNativeGemini && isLocalLiveVoice(config.liveVoice)) {
+        normalizeGeminiVoiceId(config.ttsVoice).ifBlank { "Kore" }
+    } else {
+        config.effectiveLiveVoice
+    }
+    private val useLocalTts = !forceNativeGemini && isLocalLiveVoice(config.liveVoice) && localSynthesizer != null
     @Volatile private var localTtsJob: Job? = null
     private val key = config.effectiveLiveKey
     private val api = config.effectiveLiveApi
-    private val protocol = liveProtocolFor(provider, model)
     private val vision = config.vision && provider != Provider.GROK
     private val webSearch = config.webSearch && (provider == Provider.GEMINI || provider == Provider.OPENAI || provider == Provider.GROK)
     private val isFreeGeminiKey: Boolean =

@@ -2943,11 +2943,13 @@ class Assistant(
                     done.complete(Unit)
                     return
                 }
+                val comm = liveAi.usingCommAudio
+                val usage = if (comm) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA
                 val track = runCatching {
                     AudioTrack.Builder()
                         .setAudioAttributes(
                             AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setUsage(usage)
                                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                                 .build(),
                         )
@@ -2969,11 +2971,13 @@ class Assistant(
                 var sentSamples = 0L
                 val l = link
                 val am = context.getSystemService(android.media.AudioManager::class.java)
+                val callVol = am?.getStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL) ?: -1
+                val callMax = am?.getStreamMaxVolume(android.media.AudioManager.STREAM_VOICE_CALL) ?: -1
                 val musicVol = am?.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) ?: -1
                 val musicMax = am?.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC) ?: -1
                 val outs = am?.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)
                     ?.joinToString { "${it.type}:${it.productName}" }.orEmpty()
-                say("Live AI audio: rate=$rate vol=$musicVol/$musicMax outs=[$outs]")
+                say("Live AI audio: rate=$rate usage=${if (comm) "COMM" else "MEDIA"} mode=${am?.mode} callVol=$callVol/$callMax musicVol=$musicVol/$musicMax outs=[$outs]")
                 try {
                     if (interrupted) return
                     synchronized(trackLock) { activeTrack = track }
@@ -3010,6 +3014,7 @@ class Assistant(
                         }
                         if (!interrupted && sentSamples > 0L) delay(220L)
                         runCatching { t.release() }
+                        synchronized(lock) { if (lastBurst === this@AudioBurst) lastBurst = null }
                         val sentMs = sentSamples * 1000L / rate
                         if (sentMs > 0) update(turnId) { it.copy(sentMs = it.sentMs + sentMs) }
                         l?.let { setPhase(it, AssistantPhase.LISTENING) }
