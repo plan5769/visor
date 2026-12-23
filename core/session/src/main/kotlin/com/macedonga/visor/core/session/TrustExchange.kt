@@ -8,6 +8,8 @@ data class TrustResult(
     val rxOk: Boolean,
     /** The status the glasses answered our credential with, when it was not SUCCESS. Null when they said nothing. */
     val refusal: Int? = null,
+    /** True when the exchange timed out before both directions completed. */
+    val timedOut: Boolean = false,
 ) {
 
     val complete: Boolean get() = txOk && rxOk

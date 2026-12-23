@@ -30,7 +30,7 @@ private val TRUST_PUSH_TYPES = setOf(
 )
 
 /** How long the trust exchange waits for both directions. */
-private const val TRUST_TIMEOUT_MILLIS: Long = 5_000
+private const val TRUST_TIMEOUT_MILLIS: Long = 12_000
 
 /** ENABLE_TRUST, message type 0x1000. */
 private fun buildEnableTrust(credentials: BundleCredentials, txChallenge: ByteArray): ByteArray {
@@ -89,7 +89,7 @@ class IdentityTrustExchange(private val credentials: BundleCredentials) : TrustE
         var refusal: Int? = null
         // Anything this loop does not consume belongs to the caller.
         val deferred = mutableListOf<DataXMessage>()
-        try {
+        val completed = try {
             withTimeoutOrNull(TRUST_TIMEOUT_MILLIS) {
                 while (!(txOk && rxOk)) {
                     val message = connection.receive()
@@ -112,11 +112,13 @@ class IdentityTrustExchange(private val credentials: BundleCredentials) : TrustE
                         else -> deferred += message
                     }
                 }
-            }
+                true
+            } != null
         } finally {
             connection.pushback(deferred)
         }
 
-        return TrustResult(txOk = txOk, rxOk = rxOk, refusal = refusal)
+        val timedOut = !(txOk && rxOk) && !completed && refusal == null
+        return TrustResult(txOk = txOk, rxOk = rxOk, refusal = refusal, timedOut = timedOut)
     }
 }

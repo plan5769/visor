@@ -282,7 +282,11 @@ class GlassesConnection(
                 val fresh = event.state == LinkState.CONNECTING
                 if (fresh) newAttempt()
                 // Glasses can turn the key down and still end link setup, then refuse every service: that is no link.
-                val refused = event.state == LinkState.READY && !host.trustComplete && host.credentialReceived
+                val refused = event.state == LinkState.READY && !host.trustComplete && host.credentialReceived &&
+                    (host !is GlassesSessionHost || (host.trustRefusal != null || !host.trustTimedOut))
+                if (host is GlassesSessionHost && host.trustRefusal != null) {
+                    _warnings.tryEmit("svc36 refused: status=${host.trustRefusal}")
+                }
                 _state.update {
                     it.copy(
                         link = if (refused) LinkState.LOST else event.state,

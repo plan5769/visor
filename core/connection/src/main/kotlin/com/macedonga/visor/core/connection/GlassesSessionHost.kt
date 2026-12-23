@@ -29,6 +29,9 @@ class GlassesSessionHost(
 
     override val credentialReceived: Boolean get() = session.trustResult?.rxOk == true
 
+    val trustRefusal: Int? get() = session.trustResult?.refusal
+    val trustTimedOut: Boolean get() = session.trustResult?.timedOut == true
+
     override val handshake: String? get() = session.handshake
     override val link: SecureLink? get() = session.link
 
