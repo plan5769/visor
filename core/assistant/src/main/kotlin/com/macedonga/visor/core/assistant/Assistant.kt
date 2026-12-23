@@ -2861,7 +2861,7 @@ class Assistant(
         private suspend fun closeSubStream(l: Link, sub: String, q: String, a: String, mono: Long) {
             val s0 = l.s0 ?: return
             val m0 = l.m0 ?: return
-            l.mux.send(s0, ByteArray(0), messageType = MT_STREAM_END)
+            delay(150); l.mux.send(s0, ByteArray(0), messageType = MT_STREAM_END)
             if (!l.simplified) {
                 sendNetEvent(l, m0, netEvent(EV_VOICE_ACTION_RESPONSE, varm(sub, q.ifEmpty { "…" }, a.ifEmpty { "…" })))
             }
@@ -3130,7 +3130,18 @@ class Assistant(
             withContext(NonCancellable) {
                 l.isTtsStreaming = false
                 if (text.isNotEmpty() && turnSeq.get() == turnToken) {
-                    l.ttsFinishedAtMs = System.currentTimeMillis()
+                    val finishedAt = System.currentTimeMillis()
+                    l.ttsFinishedAtMs = finishedAt
+                    val silenceWaitMs = if (l.lastAnswerAsked) 7_000L else 5_000L
+                    scope.launch {
+                        delay(silenceWaitMs)
+                        if (link === l && l.ttsFinishedAtMs == finishedAt && !l.isTtsStreaming && turnSeq.get() == turnToken) {
+                            if (ears?.isActivelyHearingSpeech() != true) {
+                                l.currentPartner?.let(l::end)
+                                ears?.finish()
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -3237,7 +3248,7 @@ class Assistant(
                     chunkIdx++; flushPairs(false)
                 }
                 pendingPackets.addAll(encoder.finish()); flushPairs(true)
-                mux.send(s0, ByteArray(0), messageType = MT_STREAM_END)
+                delay(150); mux.send(s0, ByteArray(0), messageType = MT_STREAM_END)
                 if (!l.simplified) sendNetEvent(l, m0, answer)
                 if (complete) sendNetEvent(l, m0, voiceComplete(interaction, text, listen, card, streamed = true))
                 val e389 = ThriftWriter().i64(1, System.currentTimeMillis()).i64(2, mono).i64(3, 7000).str(4, interaction).done()
