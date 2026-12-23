@@ -555,8 +555,9 @@ fun HomeScreen(
                         onSelectMode = { mode ->
                             haptics.toggle()
                             modelReport = null
-                            if (aiConfig.routingMode != mode) {
-                                model.assistant.stopLiveAi("switched to ${mode.label}")
+                            val isLiveOn = liveAiPhase.name !in setOf("OFF", "IDLE")
+                            if (aiConfig.routingMode != mode || isLiveOn) {
+                                model.assistant.stopLiveAi("switched to ${mode.label} [onSelectMode from=${aiConfig.routingMode.name} phase=${liveAiPhase.name}]")
                                 model.assistantConfig.setRoutingMode(mode)
                             }
                         },
@@ -591,9 +592,12 @@ fun HomeScreen(
                         onSelectTier = { mode, target ->
                             haptics.toggle()
                             modelReport = null
-                            model.assistant.stopLiveAi("switched to ${mode.label}")
-                            model.assistantConfig.applyKeySwitchMode(target)
-                            model.assistantConfig.setRoutingMode(mode)
+                            val isLiveOn = liveAiPhase.name !in setOf("OFF", "IDLE")
+                            if (isLiveOn || aiConfig.routingMode != mode || aiConfig.keySwitchMode != target) {
+                                model.assistant.stopLiveAi("switched to ${mode.label} [onSelectTier target=${target.name} from=${aiConfig.routingMode.name}/${aiConfig.keySwitchMode.name} phase=${liveAiPhase.name}]")
+                                model.assistantConfig.applyKeySwitchMode(target)
+                                model.assistantConfig.setRoutingMode(mode)
+                            }
                         },
                         onLiveAiTier = { target ->
                             haptics.toggle()
