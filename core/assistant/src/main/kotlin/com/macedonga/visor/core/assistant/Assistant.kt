@@ -184,7 +184,7 @@ class Assistant(
         }
     }
 
-    private val liveAi = LiveAi(context, scope, object : LiveAiHost {
+    private val liveAi: LiveAi = LiveAi(context, scope, object : LiveAiHost {
         override suspend fun event(id: Int, body: ByteArray) {
             val l = link ?: return
             val m0 = l.m0 ?: return
