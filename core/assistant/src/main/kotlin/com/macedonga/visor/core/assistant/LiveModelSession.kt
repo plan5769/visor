@@ -111,6 +111,13 @@ internal class LiveModelSession(
     private val freePanelBase: String = FreeUsageReporter.resolvePanelBase(config.baseUrl, config.phraseBaseUrl)
     @kotlin.jvm.Volatile internal var onSessionReady: (() -> Unit)? = null
     @kotlin.jvm.Volatile internal var muteInputUntilMs: Long = 0L
+    private val sessionFailedNotified = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun notifySessionFailed(detail: String) {
+        if (sessionFailedNotified.compareAndSet(false, true)) {
+            onSessionFailed(detail)
+        }
+    }
     @kotlin.jvm.Volatile private var goAwayReconnects: Int = 0
 
     private fun reportGeminiLiveFreeUsage(
@@ -307,6 +314,8 @@ internal class LiveModelSession(
             val detail = reason.ifBlank { "code $code" }
             if (!readyDeferred.isCompleted) {
                 readyDeferred.completeExceptionally(IllegalStateException("connection closed ($detail)"))
+                playout.note("Live AI: live connection closed before ready ($detail)")
+                notifySessionFailed(detail)
                 return
             }
             val lower = detail.lowercase()
@@ -322,7 +331,7 @@ internal class LiveModelSession(
                 connect(resuming = true)
             } else {
                 playout.note("Live AI: live connection closed ($detail)")
-                onSessionFailed(detail)
+                notifySessionFailed(detail)
             }
         }
 
@@ -331,10 +340,12 @@ internal class LiveModelSession(
             val detail = response?.let { "HTTP ${it.code}" } ?: (t.message ?: t.javaClass.simpleName)
             if (!readyDeferred.isCompleted) {
                 readyDeferred.completeExceptionally(IllegalStateException(detail, t))
+                playout.note("Live AI: live connection failed before ready ($detail)")
+                notifySessionFailed(detail)
                 return
             }
             playout.note("Live AI: live connection failed ($detail)")
-            onSessionFailed(detail)
+            notifySessionFailed(detail)
         }
     }
 
@@ -561,11 +572,14 @@ internal class LiveModelSession(
             }
             if (!readyDeferred.isCompleted) {
                 readyDeferred.completeExceptionally(IllegalStateException(fatalMsg))
+                playout.note("Live AI: Gemini error before ready: $fatalMsg")
+                notifySessionFailed(fatalMsg)
             } else if (isQuotaErr) {
                 playout.note("Live AI: Gemini quota error: $fatalMsg")
-                onSessionFailed(fatalMsg)
+                notifySessionFailed(fatalMsg)
             } else {
                 playout.note("Live AI: Gemini error: $fatalMsg")
+                notifySessionFailed(fatalMsg)
             }
             return
         }
@@ -583,7 +597,7 @@ internal class LiveModelSession(
                 resumptionHandle = null
                 playout.note("Live AI: goAway reconnect limit reached; closing session")
                 runCatching { socket.close(1000, null) }
-                onSessionFailed("goAway reconnect limit reached")
+                notifySessionFailed("goAway reconnect limit reached")
                 return
             }
         }

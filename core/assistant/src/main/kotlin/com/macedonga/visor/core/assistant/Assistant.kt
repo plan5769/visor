@@ -494,7 +494,8 @@ class Assistant(
         awaitingReply = null
         l.claimed.add(interaction)
         l.closed.add(interaction)
-        l.partnerSession(interaction)?.let(l::end)
+        l.partnerSessions.values.toList().forEach(l::end)
+        l.currentPartner = null
         ears?.stop()
         ears = null
         val cleanedWords = withoutWakeWord(rawWords).trim()
@@ -2569,7 +2570,7 @@ class Assistant(
         KoreanTurnPolicy.splitSpeechChunks(text, maxLen, splitFirst)
 
     private fun playLiveEntryFeedback(playout: LivePlayout, session: LiveModelSession, spokenKo: String) {
-        val initialUntil = System.currentTimeMillis() + 900L
+        val initialUntil = System.currentTimeMillis() + 1_800L
         if (initialUntil > session.muteInputUntilMs) session.muteInputUntilMs = initialUntil
         scope.launch(Dispatchers.IO) {
             val c = store.config.value
@@ -2581,7 +2582,7 @@ class Assistant(
                 return@launch
             }
             if (pcm != null && pcm.samples.isNotEmpty()) {
-                val durMs = (pcm.samples.size * 1000L / pcm.rate.coerceAtLeast(1)) + 300L
+                val durMs = (pcm.samples.size * 1000L / pcm.rate.coerceAtLeast(1)) + 750L
                 val muteUntil = System.currentTimeMillis() + durMs
                 if (muteUntil > session.muteInputUntilMs) session.muteInputUntilMs = muteUntil
                 val cueId = "cue-voice-${UUID.randomUUID()}"
