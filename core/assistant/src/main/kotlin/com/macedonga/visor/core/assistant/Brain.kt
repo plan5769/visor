@@ -848,7 +848,7 @@ class Brain(
         suspend fun postGemini(b: JSONObject): JSONObject {
             val deadlineMs = System.currentTimeMillis() + totalBudgetMs
             fun isTransient(e: Exception): Boolean = when (e) {
-                is ModelRefused -> e.code in setOf(429, 500, 502, 503, 504, 529) ||
+                is ModelRefused -> e.code in setOf(500, 502, 503, 504, 529) ||
                     e.message.orEmpty().contains("high demand", ignoreCase = true) ||
                     e.message.orEmpty().contains("UNAVAILABLE", ignoreCase = true)
                 is java.net.SocketTimeoutException -> true
@@ -1128,10 +1128,10 @@ class Brain(
             if (out.optString("type") == "object" && props == null) out.remove("required")
             return out
         }
-        const val MAX_EXCHANGES = 12
+        const val MAX_EXCHANGES = 4
         // A tool often looks something up, acts, then answers: room for a few of those.
-        const val MAX_TOOL_ROUNDS = 6
-        const val MAX_TOOL_HELP = 1_024
+        const val MAX_TOOL_ROUNDS = 3
+        const val MAX_TOOL_HELP = 200
         const val GLASSES_TOKENS = 400
         const val THINKING_TOKENS = 4_000
         const val PHONE_TOKENS = 900
