@@ -226,7 +226,8 @@ class Brain(
         val recent = past.takeLast(MAX_EXCHANGES)
         val tokens = if (audience == Audience.PHONE) PHONE_TOKENS else GLASSES_TOKENS
         val search = c.webSearch && c.provider.search != null && !(c.isManualFree && c.provider == Provider.GEMINI) && !store.cannotSearch(c)
-        val sentAudio = audio?.takeIf { (c.audioInput || (question.isBlank() && fallbackQuestion.isBlank())) && c.provider.audio && !store.cannotHear(c) }
+        val hasTranscript = question.isNotBlank() || fallbackQuestion.isNotBlank()
+        val sentAudio = audio?.takeIf { !hasTranscript && c.provider.audio && !store.cannotHear(c) }
         var usedAudio = sentAudio != null
         val prompt = if (usedAudio) question.ifBlank { AUDIO_TURN_TEXT } else question.ifBlank { fallbackQuestion }
         check(usedAudio || prompt.isNotBlank()) { "no question was heard" }
@@ -250,12 +251,22 @@ class Brain(
         val said = try {
             tryAsk(systemFor(usedAudio), prompt, sentAudio, search)
         } catch (error: IllegalStateException) {
-            if (!usedAudio || turn.toolsRan || (error as? ModelRefused)?.why != null || !SEARCH_REFUSED.containsMatchIn(error.message.orEmpty())) throw error
-            store.markCannotHear(c)
-            usedAudio = false
-            val fallback = question.ifBlank { fallbackQuestion }.trim()
-            if (fallback.isEmpty()) throw error
-            tryAsk(systemFor(false), fallback, null, search && !searchFellBack && !store.cannotSearch(c))
+            val refused = error as? ModelRefused
+            val exhausted = refused != null && (refused.code == 429 || refused.code == 402 || refused.why == Refusal.LIMIT || refused.why == Refusal.CREDIT)
+            val ociFallback = baseCfg.ociConfig
+            if (!useOci && exhausted && !turn.toolsRan && ociFallback != null) {
+                val fallbackText = question.ifBlank { fallbackQuestion }.trim()
+                if (fallbackText.isEmpty()) throw error
+                usedAudio = false
+                ask(ociFallback, systemFor(false), recent, fallbackText, image, null, tokens, false, turn)
+            } else {
+                if (!usedAudio || turn.toolsRan || refused?.why != null || !SEARCH_REFUSED.containsMatchIn(error.message.orEmpty())) throw error
+                store.markCannotHear(c)
+                usedAudio = false
+                val fallback = question.ifBlank { fallbackQuestion }.trim()
+                if (fallback.isEmpty()) throw error
+                tryAsk(systemFor(false), fallback, null, search && !searchFellBack && !store.cannotSearch(c))
+            }
         }
         val searched = search && !searchFellBack && !store.cannotSearch(c)
         val text = (if (searched) spoken(said) else said).replace(VISOR_NOTE, "").trim()
@@ -1121,7 +1132,7 @@ class Brain(
                 "Everything you write is spoken aloud through the glasses' speakers, so answer in one to three short, " +
                 "natural sentences unless asked for more. No lists, markdown, emoji, URLs or citations. " +
                 "Reply in the language the wearer speaks. When an image is attached, it is what the wearer is looking at " +
-                "through the glasses' camera right now." + " Never write bracketed status tags like [Visor: ...] or [OCI · ..., done], and never say you saved, searched or changed something unless you called a tool for it in this turn."
+                "through the glasses' camera right now." + " Never write bracketed status tags like [Visor: ...] or [OCI · ..., done], and never say you saved, searched or changed something unless you called a tool for it in this turn." + " Keep spoken replies to 1-3 short sentences, but when calling save_memo or note tools, write the full detailed analysis, key facts, and context into the tool content argument rather than just a short topic."
         const val PHONE_PROMPT =
             "You are the assistant of a person who wears Meta smart glasses, run by their own app, Visor. Right now " +
                 "they are writing to you in the app on their phone, often to continue what they asked the glasses; your " +
@@ -1135,7 +1146,7 @@ class Brain(
         const val NO_PHOTO = "This model cannot see what the wearer sees. If the question needs it, say so briefly."
         const val PHOTO_HELP = "Look at what the wearer sees through the glasses. Use it when their question " +
             "needs the current view, such as identifying something, reading text or describing their surroundings. " +
-            "Do not use it for general knowledge or a request just to take a photo. The result includes the image; answer from it. " +
+            "Use it whenever the wearer asks to take a photo and describe, explain, or read what they see. Do not use it for general knowledge or a request only to save a photo without describing it. The result includes the image; answer from it. " +
             "For a photo to keep, use take_photo instead. At most one camera request per question."
         const val END_HELP = "After each answer the glasses keep listening for another question. Call this when the wearer is " +
             "done: they say no, that's all, thanks, stop or goodbye, or they turn down what you offered. The glasses then " +

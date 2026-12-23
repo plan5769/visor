@@ -919,13 +919,12 @@ class Assistant(
                         delay(JOIN_POLL_MS)
                         continue
                     }
-                    val neededSilenceMs = when {
-                        curCount == 1 && MISHEARD_WAKE_WORD.matches(joinedSoFar) -> MISHEARD_WAKE_WAIT_MS
-                        lone && curCount == 1 -> PARTNER_JOIN_MS + LONE_WORD_WAIT_MS
-                        isIncompletePause(joinedSoFar) -> PARTNER_JOIN_MS + INCOMPLETE_PAUSE_EXTRA_MS
-                        isBareNounFragment(joinedSoFar) -> PARTNER_JOIN_MS + BARE_NOUN_EXTRA_MS
-                        lastCount > 1 -> POST_SEGMENT_SETTLE_MS
-                        else -> PARTNER_JOIN_MS
+                    val tier = KoreanTurnPolicy.classify(joinedSoFar, isInitialSingleWord = lone && curCount == 1)
+                    val neededSilenceMs = when (tier) {
+                        TurnCompleteness.MISHEARD_WAKE -> TurnCompleteness.MISHEARD_WAKE.silenceMs
+                        TurnCompleteness.COMPLETE -> if (lastCount > 1) 280L else TurnCompleteness.COMPLETE.silenceMs
+                        TurnCompleteness.AMBIGUOUS -> TurnCompleteness.AMBIGUOUS.silenceMs
+                        TurnCompleteness.INCOMPLETE -> TurnCompleteness.INCOMPLETE.silenceMs
                     }
                     if (silenceSinceChangeMs >= neededSilenceMs) break
                     delay(JOIN_POLL_MS)
@@ -2154,7 +2153,7 @@ class Assistant(
         val partner = interaction in l.partnerTurns
         val alwaysPhoto = store.config.value.alwaysPhoto
         val visualQuestion = live != null || (store.config.value.vision &&
-            (alwaysPhoto || visual.glassesCaptured || visual.glassesWantImage || (!partner && audio == null && soundsVisual(transcript))))
+            (alwaysPhoto || visual.glassesCaptured || visual.glassesWantImage || KoreanTurnPolicy.isKoreanVisualRequest(transcript.ifBlank { fallbackTranscript }) || (!partner && audio == null && soundsVisual(transcript))))
         val image = live ?: if (visualQuestion) photo(l, interaction, visual) else null
         if (image != null) keepPhoto(turn, image)
         fun checkCameraTurn(needsCamera: Boolean = true) {
@@ -2530,25 +2529,8 @@ class Assistant(
         return listOf(sentence)
     }
 
-    private fun splitSpeechChunks(text: String, maxLen: Int = 90, splitFirst: Boolean = true): List<String> {
-        val clean = text.trim()
-        if (clean.isEmpty()) return emptyList()
-        if (!splitFirst && clean.length <= maxLen) return listOf(clean)
-        val rawParts = clean.split(SENTENCE_SPLIT_REGEX).map { it.trim() }.filter { it.isNotEmpty() }
-        val parts = if (splitFirst && rawParts.isNotEmpty() && rawParts[0].length > 42) {
-            splitFirstClause(rawParts[0]) + rawParts.drop(1)
-        } else rawParts
-        if (parts.size <= 1) return listOf(clean)
-        val out = ArrayList<String>(); val buf = StringBuilder(); var firstFlushed = !splitFirst
-        for (part in parts) {
-            if (buf.isEmpty()) buf.append(part)
-            else if (!firstFlushed && buf.length < 12) buf.append(' ').append(part)
-            else if (firstFlushed && buf.length + 1 + part.length <= maxLen) buf.append(' ').append(part)
-            else { out += buf.toString(); firstFlushed = true; buf.clear(); buf.append(part) }
-        }
-        if (buf.isNotEmpty()) out += buf.toString()
-        return out
-    }
+    private fun splitSpeechChunks(text: String, maxLen: Int = 90, splitFirst: Boolean = true): List<String> =
+        KoreanTurnPolicy.splitSpeechChunks(text, maxLen, splitFirst)
 
     private fun playLiveEntryFeedback(playout: LivePlayout, session: LiveModelSession, spokenKo: String) {
         val initialUntil = System.currentTimeMillis() + 900L
@@ -3529,8 +3511,9 @@ class Assistant(
     private fun record(turn: TurnRecord) {
         if (turn.conversation.isNotEmpty()) return diary.record(turn)
         // A follow-up continues the open conversation; a new "Hey Meta" only if it comes right after the last turn.
-        val window = if (link?.fresh?.contains(turn.interactionId) == true) minOf(windowMs(), FRESH_WINDOW_MS) else windowMs()
-        diary.record(turn.copy(conversation = diary.conversationAt(turn.at, window)))
+        val isFreshWake = link?.fresh?.contains(turn.interactionId) == true
+        val conv = if (isFreshWake) UUID.randomUUID().toString() else diary.conversationAt(turn.at, windowMs())
+        diary.record(turn.copy(conversation = conv))
     }
 
     private fun update(interaction: String, change: (TurnRecord) -> TurnRecord) = diary.update(interaction, change)
@@ -3597,7 +3580,7 @@ class Assistant(
         const val AUDIO_TAIL_MS = 400L
         const val UNCLAIMED_AUDIO_MS = 900L
         // How long a 3p turn waits for the rest of its question before it is answered.
-        const val PARTNER_JOIN_MS = 600L
+        const val PARTNER_JOIN_MS = 200L
         const val LONE_WORD_WAIT_MS = 1_500L
         const val LONE_WORD_POLL_MS = 200L
         const val JOIN_POLL_MS = 120L
