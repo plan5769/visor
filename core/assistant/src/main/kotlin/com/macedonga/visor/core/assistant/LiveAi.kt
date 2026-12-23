@@ -216,25 +216,15 @@ internal class LiveAi(
         val airId = UUID.randomUUID().toString()
         keepalive?.cancel()
         keepalive = scope.launch {
-            val waitDeadline = System.currentTimeMillis() + 8_000L
-            while (scope.isActive && active && interaction == id && !hsActive && System.currentTimeMillis() < waitDeadline) {
-                delay(50L)
+            host.note("Live AI: starting manual keepalive (air=$airId)")
+            for ((event, body) in serverHello(airId)) {
+                if (!active || interaction != id) return@launch
+                host.event(event, body)
+                delay(20)
             }
-            if (!scope.isActive || !active || interaction != id || !hsActive) {
-                host.note("Live AI: 3p LED probe skipped (hsActive=$hsActive)")
-                return@launch
-            }
-            delay(450L)
-            if (!scope.isActive || !active || interaction != id || !hsActive) return@launch
-            host.note("Live AI: sending 3p LED probe ev337+ev71+ev61 (air=$airId)")
-            val startBody = ThriftWriter().str(1, airId).done()
-            host.event(EV_START_REMOTE_INTERACTION, startBody)
-            host.event(EV_START_OF_USER_SPEECH, startBody)
-            val keepBody = ThriftWriter().str(2, airId).bool(3, false).done()
-            while (scope.isActive && active && interaction == id) {
-                host.event(EV_PARTIAL_VOICE_INTERACTION_FULFILLMENT_RESPONSE, keepBody)
-                delay(KEEPALIVE_MS)
-            }
+            if (!active || interaction != id) return@launch
+            keepAirSession("AsrStartListening", airId)
+            keepAlive(airId, allowManual = true)
         }
         manualMicJob = scope.launch(Dispatchers.IO) {
             delay(350L)
@@ -770,11 +760,11 @@ internal class LiveAi(
     }
 
     /** FrameKeepAlive and KeepWearableAirSessionAlive, as the app keeps a session it is serving. */
-    private suspend fun keepAlive() {
-        while (scope.isActive && active && !manual) {
+    private suspend fun keepAlive(airId: String = interaction, allowManual: Boolean = false) {
+        while (scope.isActive && active && (allowManual || !manual)) {
             delay(KEEPALIVE_MS)
             host.event(EV_FRAME_KEEP_ALIVE, ThriftWriter().i64(1, System.currentTimeMillis()).i32(2, nonce.getAndIncrement()).done())
-            keepAirSession("LiveAiSession", interaction)
+            keepAirSession("LiveAiSession", airId)
         }
     }
 

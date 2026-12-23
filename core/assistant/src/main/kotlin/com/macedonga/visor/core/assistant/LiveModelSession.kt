@@ -125,7 +125,9 @@ internal class LiveModelSession(
         val now = System.currentTimeMillis()
         val prev = lastUplinkLogMs.get()
         if (now - prev >= 8_000L && lastUplinkLogMs.compareAndSet(prev, now)) {
-            playout.note("Live AI uplink: sent=${sentChunks.getAndSet(0)} muted=${mutedChunks.getAndSet(0)}")
+            val vFrames = sentVideoFrames.getAndSet(0)
+            val vAgeMs = if (lastVideoSentAtMs > 0L) now - lastVideoSentAtMs else -1L
+            playout.note("Live AI uplink: sent=${sentChunks.getAndSet(0)} muted=${mutedChunks.getAndSet(0)} vFrames=$vFrames vAgeMs=$vAgeMs")
         }
     }
 

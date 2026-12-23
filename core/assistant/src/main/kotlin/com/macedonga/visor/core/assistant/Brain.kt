@@ -321,9 +321,11 @@ class Brain(
             }
         }
         val c = config()
-        val allowFreeSearchMcp = c.isManualFree && (c.activeLiveConfig.liveProvider ?: c.provider) == Provider.GEMINI
         val box = try {
-            hub.toolbox { _, t -> allowFreeSearchMcp || t.name != "web_search" }
+            hub.toolbox { server, t ->
+                val isOci = server.startsWith("oci", ignoreCase = true) || t.name.startsWith("oci__", ignoreCase = true)
+                !isOci && t.name != "web_search"
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

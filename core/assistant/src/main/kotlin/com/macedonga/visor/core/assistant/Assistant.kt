@@ -2299,7 +2299,10 @@ class Assistant(
         val text = reply.text
         val diaryText = text.ifEmpty { reply.actions.asAnswer() }
         val shownQuestion = transcript.ifBlank { fallbackTranscript }
-        if (audio != null && !reply.heardAudio && problem.isEmpty()) say("This model refused audio; answered from the transcript")
+        if (audio != null && !reply.heardAudio && problem.isEmpty()) {
+            store.markCannotHear(store.config.value)
+            say("This model refused audio; answered from the transcript")
+        }
         // Without simplified forwarding the VARM follows the audio, and the glasses keep waiting for it until then.
         if (l.simplified && interaction !in l.partnerTurns) cancelHoldOn(turnToken)
         val modelMs = System.currentTimeMillis() - started
@@ -4014,8 +4017,7 @@ private const val MODE_LIVE_AI = 2L
 private const val SEGMENT_BYTES = 1_024
 
 private const val LIVE_AI_NOTE =
-    "This is Live AI: a continuous conversation while the wearer shows you what they see. The image is the camera's " +
-        "view right now."
+    "This is Live AI: a continuous spoken conversation. Camera frames are only sent when the camera is explicitly turned on."
 
 private const val LIVE_AI_BRIEF = " Answer briefly and naturally; speak only about what matters to the question."
 
