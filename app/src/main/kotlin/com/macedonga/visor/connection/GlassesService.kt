@@ -262,7 +262,11 @@ class GlassesService : Service() {
             ACTION_MODE_META -> handleSwitchToMeta()
             ACTION_MODE_VISOR -> handleSwitchToVisor(targetFrom(intent))
             ACTION_RECONNECT -> if (!justStarted) retry()
-            ACTION_RELOAD -> if (!justStarted) reload(targetFrom(intent))
+            ACTION_RELOAD -> if (modeController.isMetaMode.value) {
+                handleSwitchToVisor(targetFrom(intent))
+            } else if (!justStarted) {
+                reload(targetFrom(intent))
+            }
             else -> if (!justStarted) targetFrom(intent)?.let(::switchTo)
         }
         return START_STICKY
@@ -279,7 +283,10 @@ class GlassesService : Service() {
     /** Restarts the session from the store after a backup restores or replaces keys. */
     private fun reload(target: GlassesTarget?) {
         if (live.usingWifi || media.importing.value) return
-        scope.launch { connection.restart(scope, target) }
+        scope.launch {
+            (target?.link as? GlassesLink.Bluetooth)?.address?.let(keeper::hold)
+            connection.restart(scope, target)
+        }
     }
 
     /** [reconnect]: a waiting pair is tried now, unless a new session would end the Live's or an import's on Wi-Fi. */
