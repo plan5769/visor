@@ -179,6 +179,8 @@ internal class LiveModelSession(
     private var ready = false
     private val closed = AtomicBoolean(false)
     private var videoJob: Job? = null
+    @Volatile private var lastVideoSentAtMs = 0L
+    private val sentVideoFrames = AtomicInteger(0)
     private var idleTurnJob: Job? = null
     @Volatile
     private var lastAudioDeltaMs = 0L
@@ -448,6 +450,8 @@ internal class LiveModelSession(
                         JSONObject().put("video", JSONObject().put("mimeType", "image/jpeg").put("data", b64)),
                     )
                     socket.send(msg.toString())
+                    lastVideoSentAtMs = System.currentTimeMillis()
+                    sentVideoFrames.incrementAndGet()
                 }
             }
             delay(GEMINI_VIDEO_INTERVAL_MS)

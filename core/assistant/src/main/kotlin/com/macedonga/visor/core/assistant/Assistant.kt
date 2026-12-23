@@ -259,7 +259,7 @@ class Assistant(
     private var liveCameraOn = false
 
     private val cameraOnPhrase = Regex(
-        """^(?:(?:안경\s*)?(?:카메라|비전)\s*(?:을|를)?\s*(?:좀\s*)?(?:켜\s*주세요|켜\s*줘|켜라|켜|온|on|시작|보여\s*줘)|(?:turn\s+on\s+(?:the\s+)?camera|camera\s+on|enable\s+camera))[.!?,~\s]*$""",
+        """^(?:(?:안경\s*)?(?:카메라|비전)\s*(?:을|를)?\s*(?:좀\s*)?(?:켜\s*주세요|켜\s*줘|켜라|켜|온|on|시작|보여\s*줘|찍어\s*줘|찍어)|(?:사진|화면)\s*(?:을|를)?\s*(?:좀\s*)?(?:찍어\s*줘|찍어|보여\s*줘|봐\s*줘)|(?:turn\s+on\s+(?:the\s+)?camera|camera\s+on|enable\s+camera|take\s+(?:a\s+)?photo))[.!?,~\s]*$""",
         RegexOption.IGNORE_CASE,
     )
     private val cameraOffPhrase = Regex(
@@ -2518,7 +2518,7 @@ class Assistant(
             !liveCfg.vision ->
                 "This is Live AI: a continuous spoken conversation. Camera use is turned off." +
                     if (liveAiDetailed()) LIVE_AI_DETAILED else LIVE_AI_BRIEF
-            else -> liveAiNote() + " The glasses' camera starts off until the wearer asks to turn it on. Do not claim you can see anything unless camera frames are arriving."
+            else -> liveAiNote() + " Camera state is OFF at start (0 frames received). Never claim the camera is always on or describe what you see unless liveCameraOn is true and JPEG frames are actually arriving. If asked whether the camera is on while OFF, answer strictly that it is OFF."
         }
         val toolset = brain.liveTools(locale, note, hasCamera = hasCamera, capturePhoto = capturePhoto, cameraAction = cameraAction)
         val livePlayout = LiveAudioPlayout()
