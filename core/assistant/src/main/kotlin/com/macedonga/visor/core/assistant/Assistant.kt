@@ -739,7 +739,7 @@ class Assistant(
                                 else say("The glasses kept their microphone open: answering without waiting for it")
                             }
                             if (link !== l || interaction in l.closed || interaction in l.preempted) return@launch
-                            val question = KoreanTurnPolicy.mergeContinuation(prev = lastPartialTranscript ?: "", next = withoutWakeWord(asked().ifEmpty { trimmed }))
+                            val question = withoutWakeWord(asked().ifEmpty { trimmed })
                             if (question.isEmpty() || isWakeWordOnly(question)) return@launch
                             if (shouldInterceptStop(l, interaction, question)) {
                                 handleLocalStop(l, interaction, question)
