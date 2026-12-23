@@ -349,7 +349,7 @@ class Brain(
                 JSONObject().put("type", "function").put("name", name).put("description", help)
                     .put("parameters", JSONObject(schema.toString()).apply { remove("\$schema") }),
             )
-            gemini.put(JSONObject().put("name", name).put("description", help).apply { geminiSchema(schema)?.let { put("parameters", it) } })
+            gemini.put(JSONObject().put("name", name).put("description", help.take(MAX_TOOL_HELP)).apply { geminiSchema(schema)?.let { put("parameters", it) } })
         }
         LiveToolset(system, openAi, gemini) { rawName, input, latestFrame ->
             withContext(Dispatchers.IO) {

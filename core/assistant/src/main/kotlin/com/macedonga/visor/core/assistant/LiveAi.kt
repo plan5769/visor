@@ -794,7 +794,7 @@ internal class LiveAi(
         const val PAYLOAD_VIDEO = 2
         const val KEEPALIVE_MS = 5_000L
         const val AIR_SESSION_MS = 20_000
-        const val MAX_EARLY_CHUNKS = 400
+        const val MAX_EARLY_CHUNKS = 50
         const val START_GRACE_MS = 1_500L
         const val MANUAL_MIC_FALLBACK_MS = 1_200L
         const val S0_IDLE_FALLBACK_MS = 2_000L

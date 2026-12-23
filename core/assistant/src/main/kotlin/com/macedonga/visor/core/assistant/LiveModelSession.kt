@@ -135,6 +135,9 @@ internal class LiveModelSession(
         }
     }
     @kotlin.jvm.Volatile private var goAwayReconnects: Int = 0
+    @kotlin.jvm.Volatile private var sessionReadyAtMs: Long = 0L
+    private val activeToolIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val cancelledToolIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private fun reportGeminiLiveFreeUsage(
         tokens: Int,
@@ -346,9 +349,15 @@ internal class LiveModelSession(
             if (isQuotaClose || "inactivity" in lower || "not found" in lower || "expired" in lower) {
                 resumptionHandle = null
             }
-            if (!isQuotaClose && protocol == LiveProtocol.GEMINI && resumptionHandle != null) {
-                playout.note("Live AI: reconnecting Gemini session ($detail)")
-                connect(resuming = true)
+            val translateOnly = protocol == LiveProtocol.GEMINI && "translate" in model.lowercase()
+            val canResume = resumptionHandle != null
+            if (sessionReadyAtMs > 0L && System.currentTimeMillis() - sessionReadyAtMs >= 60_000L) {
+                goAwayReconnects = 0
+            }
+            if (!isQuotaClose && code != 1000 && protocol == LiveProtocol.GEMINI && (canResume || translateOnly) && goAwayReconnects < 2) {
+                goAwayReconnects += 1
+                playout.note("Live AI: reconnecting Gemini session ($detail, $goAwayReconnects/2)")
+                connect(resuming = canResume)
             } else {
                 playout.note("Live AI: live connection closed ($detail)")
                 notifySessionFailed(detail)
@@ -364,6 +373,22 @@ internal class LiveModelSession(
                 notifySessionFailed(detail)
                 return
             }
+            val httpCode = response?.code
+            val isHttp4xx = httpCode != null && httpCode in 400..499
+            val translateOnly = protocol == LiveProtocol.GEMINI && "translate" in model.lowercase()
+            val canResume = resumptionHandle != null
+            if (sessionReadyAtMs > 0L && System.currentTimeMillis() - sessionReadyAtMs >= 60_000L) {
+                goAwayReconnects = 0
+            }
+            if (!isHttp4xx && protocol == LiveProtocol.GEMINI && (canResume || translateOnly) && goAwayReconnects < 2) {
+                goAwayReconnects += 1
+                playout.note("Live AI: connection dropped ($detail); reconnecting ($goAwayReconnects/2)")
+                scope.launch {
+                    delay(400L)
+                    if (!closed.get() && ws === webSocket) connect(resuming = canResume)
+                }
+                return
+            }
             playout.note("Live AI: live connection failed ($detail)")
             notifySessionFailed(detail)
         }
@@ -371,6 +396,7 @@ internal class LiveModelSession(
 
     private fun markReady() {
         if (closed.get()) return
+        sessionReadyAtMs = System.currentTimeMillis()
         val pending = synchronized(micLock) {
             ready = true
             val copy = earlyAudio.toList()
@@ -409,6 +435,7 @@ internal class LiveModelSession(
     }
 
     private suspend fun refreshFrames() {
+        if (!vision) return
         while (scope.isActive && !closed.get()) {
             val jpeg = runCatching { frameProvider() }.getOrNull()
             if (jpeg != null) {
@@ -628,7 +655,12 @@ internal class LiveModelSession(
             return
         }
         json.optJSONObject("sessionResumptionUpdate")?.let { upd ->
-            upd.optString("newHandle").takeIf { it.isNotEmpty() }?.let { resumptionHandle = it }
+            val resumable = if (upd.has("resumable")) upd.optBoolean("resumable", true) else true
+            if (resumable) {
+                upd.optString("newHandle").takeIf { it.isNotEmpty() }?.let { resumptionHandle = it }
+            } else {
+                resumptionHandle = null
+            }
         }
         json.optJSONObject("goAway")?.let {
             val translateOnly = protocol == LiveProtocol.GEMINI && "translate" in model.lowercase()
@@ -694,7 +726,20 @@ internal class LiveModelSession(
                 finishModelTurn()
             }
         }
+        json.optJSONObject("toolCallCancellation")?.optJSONArray("ids")?.let { arr ->
+            val cancelled = (0 until arr.length()).mapNotNull { i ->
+                arr.optString(i).takeIf { it.isNotEmpty() }?.also { id ->
+                    if (id in activeToolIds) cancelledToolIds.add(id)
+                }
+            }
+            if (cancelled.isNotEmpty()) {
+                playout.note("Live AI: toolCallCancellation ids=${cancelled.joinToString(",")}")
+            }
+        }
         json.optJSONObject("toolCall")?.optJSONArray("functionCalls")?.objects()?.takeIf { it.isNotEmpty() }?.let { calls ->
+            val targetSocket = socket
+            val batchIds = calls.mapNotNull { it.optString("id").takeIf(String::isNotEmpty) }
+            batchIds.forEach(activeToolIds::add)
             activeToolCalls.incrementAndGet()
             scope.launch {
                 try {
@@ -702,20 +747,28 @@ internal class LiveModelSession(
                     for (call in calls) {
                         val name = call.optString("name")
                         val id = call.optString("id")
+                        if (id.isNotEmpty() && id in cancelledToolIds) continue
                         val args = call.optJSONObject("args") ?: JSONObject()
                         val outcome = runToolAndRecord(name, args)
+                        if (id.isNotEmpty() && id in cancelledToolIds) continue
                         val res = JSONObject()
                             .put("name", name)
                             .put("response", JSONObject().put(if (outcome.result.isError) "error" else "result", outcome.result.text))
                         if (id.isNotEmpty()) res.put("id", id)
                         responses.put(res)
                     }
-                    ws?.send(JSONObject().put("toolResponse", JSONObject().put("functionResponses", responses)).toString())
+                    if (!closed.get() && ws === targetSocket && responses.length() > 0) {
+                        targetSocket.send(JSONObject().put("toolResponse", JSONObject().put("functionResponses", responses)).toString())
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     playout.note("Live AI: tool execution failed: ${e.message}")
                 } finally {
+                    batchIds.forEach { id ->
+                        activeToolIds.remove(id)
+                        cancelledToolIds.remove(id)
+                    }
                     activeToolCalls.decrementAndGet()
                 }
             }
@@ -1074,13 +1127,16 @@ internal class LiveModelSession(
         idleTurnJob?.cancel()
         localTtsJob?.cancel()
         localTtsJob = null
-        synchronized(stateLock) {
+        val interruptedQ = synchronized(stateLock) {
             carryByte = -1
             val cur = currentTurn
+            val q = cur?.question?.toString()?.trim().orEmpty()
             if (cur != null && (cur.audioSent || cur.answer.isNotEmpty() || cur.actions.isNotEmpty())) {
                 cur.done = true
             }
+            q
         }
+        if (interruptedQ.isNotEmpty()) playout.note("Live AI heard (interrupted): \"$interruptedQ\"")
         playout.interrupt()
     }
 
@@ -1114,7 +1170,7 @@ internal class LiveModelSession(
         const val GPT_LIVE_AUDIO_IDLE_MS = 650L
         const val MIN_VISION_GAP_MS = 2_500L
         // ~8 seconds of 24 kHz 16-bit mono PCM held while the WebSocket shakes hands.
-        const val MAX_EARLY_BYTES = 24_000 * 2 * 8
+        const val MAX_EARLY_BYTES = 16_000 * 2 * 2
 
         val defaultWsClient: OkHttpClient by lazy {
             OkHttpClient.Builder()

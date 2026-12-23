@@ -2455,7 +2455,7 @@ class Assistant(
                 },
                 systemPromptOverride = prompt,
                 onUserTranscript = ::handleLiveUserSpeech,
-                localSynthesizer = ::synthesizeLocalLive,
+                localSynthesizer = if (translateConfig.liveProvider?.let { liveProtocolFor(it, translateModel) } == LiveProtocol.GEMINI) null else ::synthesizeLocalLive,
                 translationTargetCode = "ko",
             )
             session.onSessionReady = { playLiveEntryFeedback(translatePlayout, session, spokenCue) }
@@ -2466,10 +2466,12 @@ class Assistant(
         activeTranslateLang = null
         val provider = liveCfg.liveProvider ?: run {
             say("Live AI failed: ${if (c.isManualFree) "무료" else "유료"} Live 제공업체가 미설정 상태입니다.")
+            playToneCue(LiveAudioPlayout(), intArrayOf(440, 311), isError = true)
             return null
         }
         if (!liveCfg.hasLiveModel) {
             say("Live AI failed: ${if (c.isManualFree) "무료" else "유료"} ${provider.title} API 키 또는 모델이 비어 있습니다.")
+            playToneCue(LiveAudioPlayout(), intArrayOf(440, 311), isError = true)
             return null
         }
         val protocol = liveProtocolFor(provider, liveCfg.effectiveLiveModel)
@@ -2486,6 +2488,7 @@ class Assistant(
         }
         val toolset = brain.liveTools(locale, note, hasCamera = hasCamera, capturePhoto = capturePhoto)
         val livePlayout = LiveAudioPlayout()
+        val noFrame: suspend () -> ByteArray? = { null }
         playToneCue(livePlayout, intArrayOf(587, 880))
         val session = LiveModelSession(
             scope,
@@ -2493,13 +2496,13 @@ class Assistant(
             locale,
             toolset,
             livePlayout,
-            frameGrabber,
+            if (hasCamera) frameGrabber else noFrame,
             onSessionFailed = { detail ->
                 playToneCue(livePlayout, intArrayOf(440, 311), isError = true)
                 onFailed(detail)
             },
             onUserTranscript = ::handleLiveUserSpeech,
-            localSynthesizer = ::synthesizeLocalLive,
+            localSynthesizer = if (protocol == LiveProtocol.GEMINI) null else ::synthesizeLocalLive,
         )
         session.onSessionReady = { playLiveEntryFeedback(livePlayout, session, "라이브 모드 시작") }
         session.start()
@@ -2573,27 +2576,9 @@ class Assistant(
         KoreanTurnPolicy.splitSpeechChunks(text, maxLen, splitFirst)
 
     private fun playLiveEntryFeedback(playout: LivePlayout, session: LiveModelSession, spokenKo: String) {
-        val initialUntil = System.currentTimeMillis() + 1_800L
-        if (initialUntil > session.muteInputUntilMs) session.muteInputUntilMs = initialUntil
-        scope.launch(Dispatchers.IO) {
-            val c = store.config.value
-            val pcm = if (c.tts == TtsPath.LOCAL) {
-                runCatching { LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, spokenKo) }.getOrNull()
-            } else null
-            if ((playout as? LiveAudioPlayout)?.hasSpeechBurst() == true) {
-                return@launch
-            }
-            if (pcm != null && pcm.samples.isNotEmpty()) {
-                val durMs = (pcm.samples.size * 1000L / pcm.rate.coerceAtLeast(1)) + 750L
-                val muteUntil = System.currentTimeMillis() + durMs
-                if (muteUntil > session.muteInputUntilMs) session.muteInputUntilMs = muteUntil
-                val cueId = "cue-voice-${UUID.randomUUID()}"
-                playout.pushAudio(cueId, pcm.samples, pcm.rate, "", "")
-                playout.finishAudio(cueId)
-            } else {
-                playToneCue(playout, intArrayOf(880, 1047))
-            }
-        }
+        val until = System.currentTimeMillis() + 350L
+        if (until > session.muteInputUntilMs) session.muteInputUntilMs = until
+        playToneCue(playout, intArrayOf(784, 1047))
     }
 
     @Volatile private var lastQuotaNoticeAtMs = 0L
