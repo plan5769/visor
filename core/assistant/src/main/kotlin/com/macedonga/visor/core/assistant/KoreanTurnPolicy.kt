@@ -74,7 +74,14 @@ internal object KoreanTurnPolicy {
         return PHOTO_WORD.containsMatchIn(t) && VISUAL_LOOK_INTENT.containsMatchIn(t)
     }
 
-    fun splitFirstClause(sentence: String, minFirst: Int = 14, maxFirst: Int = 44): List<String> {
+    private val FIRST_CLAUSE_CONNECTIVE = Regex(
+        """(?:지만|는데|니까|이라서|라서|이라|아서|어서|해서|면서|며|거든|거나|므로|고),?\s+"""
+    )
+    private val FIRST_CLAUSE_PARTICLE = Regex(
+        """(?:에서는|에는|에서|으로|은|는),?\s+"""
+    )
+
+    fun splitFirstClause(sentence: String, minFirst: Int = 14, maxFirst: Int = 48): List<String> {
         if (sentence.length <= 36) return listOf(sentence)
         for (m in CLAUSE_PUNCT.findAll(sentence)) {
             val cut = m.range.first + 1
@@ -83,13 +90,19 @@ internal object KoreanTurnPolicy {
                 return listOf(sentence.substring(0, cut).trim(), sentence.substring(restStart).trim())
             }
         }
-        if (sentence.length > 48) {
-            for (m in CLAUSE_KO.findAll(sentence)) {
-                val cut = m.range.first
-                val restStart = m.range.last + 1
-                if (cut in 16..46 && sentence.length - restStart >= 12) {
-                    return listOf(sentence.substring(0, cut).trim(), sentence.substring(restStart).trim())
+        for (rx in listOf(FIRST_CLAUSE_CONNECTIVE, FIRST_CLAUSE_PARTICLE)) {
+            for (m in rx.findAll(sentence)) {
+                val first = sentence.substring(0, m.range.last + 1).trim()
+                val rest = sentence.substring(m.range.last + 1).trim()
+                if (first.length in minFirst..maxFirst && rest.length >= 12) {
+                    return listOf(first, rest)
                 }
+            }
+        }
+        if (sentence.length > 50) {
+            val spaceIdx = sentence.lastIndexOf(' ', startIndex = maxFirst.coerceAtMost(sentence.lastIndex))
+            if (spaceIdx >= minFirst && sentence.length - (spaceIdx + 1) >= 12) {
+                return listOf(sentence.substring(0, spaceIdx).trim(), sentence.substring(spaceIdx + 1).trim())
             }
         }
         return listOf(sentence)
