@@ -153,14 +153,19 @@ internal fun normalizeForGlasses(samples: FloatArray): FloatArray {
         if (a > peak) peak = a
         sumSq += s.toDouble() * s.toDouble()
     }
-    if (peak < 0.01f) return samples
     val rms = kotlin.math.sqrt(sumSq / samples.size).toFloat().coerceAtLeast(1e-4f)
-    val byRms = 0.22f / rms
-    val byPeak = 0.95f / peak
-    val gain = minOf(maxOf(byPeak, minOf(byRms, byPeak * 1.8f)), 4.0f).coerceAtLeast(1.0f)
+    if (peak < 0.01f) {
+        LocalTtsManager.lastGainStats = String.format(Locale.US, "pk=%.2f rms=%.2f g=1.00(quiet)", peak, rms)
+        return samples
+    }
+    val targetRms = 0.26f
+    val byRms = targetRms / rms
+    val byPeak = 0.94f / peak
+    val gain = minOf(maxOf(byPeak, byRms), 3.5f).coerceAtLeast(1.0f)
+    LocalTtsManager.lastGainStats = String.format(Locale.US, "pk=%.2f rms=%.2f g=%.2f", peak, rms, gain)
     if (gain <= 1.02f) return samples
     val out = FloatArray(samples.size)
-    val knee = 0.75f
+    val knee = 0.65f
     val range = 0.96f - knee
     for (i in samples.indices) {
         val x = samples[i] * gain
@@ -205,6 +210,7 @@ fun formatLocalBytes(bytes: Long): String {
 typealias LocalTtsStateMap = Map<String, LocalTtsPackState>
 
 object LocalTtsManager {
+    @Volatile internal var lastGainStats: String = ""
     private const val DIR_NAME = "local_tts"
     private const val INSTALLED_MARKER = ".installed"
     private const val SPEAKERS_MARKER = ".speakers"

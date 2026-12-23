@@ -2723,6 +2723,7 @@ class Assistant(
             cur != null && !cur.interrupted && !cur.turnId.startsWith("cue-")
         }
         private var activeBurst: AudioBurst? = null
+        private var lastBurst: AudioBurst? = null
         private val openedTurns: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
 
         override val isSpeaking: Boolean
@@ -2784,8 +2785,10 @@ class Assistant(
                         prev.chunks.close()
                     }
                     val sub = if (openedTurns.add(turnId)) turnId else UUID.randomUUID().toString()
-                    AudioBurst(sub, turnId, rate, question, answer, cur?.done).also {
+                    val prev = cur ?: lastBurst
+                    AudioBurst(sub, turnId, rate, question, answer, prev?.done).also {
                         activeBurst = it
+                        lastBurst = it
                         it.start()
                     }
                 }
@@ -2815,6 +2818,7 @@ class Assistant(
             cur.interrupted = true
             cur.closing = true
             cur.chunks.close()
+            cur.abortTrack()
             cur.job?.cancel()
         }
 
@@ -2828,13 +2832,30 @@ class Assistant(
         ) {
             val chunks = Channel<ShortArray>(Channel.UNLIMITED)
             val done = CompletableDeferred<Unit>()
+            private val trackLock = Any()
+            private var activeTrack: AudioTrack? = null
             @Volatile var closing = false
             @Volatile var interrupted = false
             var job: Job? = null
 
+            fun abortTrack() {
+                synchronized(trackLock) {
+                    activeTrack?.let { runCatching { it.pause(); it.flush() } }
+                }
+            }
+
             fun start() {
                 job = scope.launch {
-                    previousDone?.await()
+                    try {
+                        previousDone?.await()
+                    } catch (e: CancellationException) {
+                        done.complete(Unit)
+                        throw e
+                    }
+                    if (interrupted) {
+                        done.complete(Unit)
+                        return@launch
+                    }
                     if (liveAi.manual) {
                         playViaAudioTrack()
                         return@launch
@@ -2947,31 +2968,48 @@ class Assistant(
                 }
                 var sentSamples = 0L
                 val l = link
+                val am = context.getSystemService(android.media.AudioManager::class.java)
+                val musicVol = am?.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) ?: -1
+                val musicMax = am?.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC) ?: -1
+                val outs = am?.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)
+                    ?.joinToString { "${it.type}:${it.productName}" }.orEmpty()
+                say("Live AI audio: rate=$rate vol=$musicVol/$musicMax outs=[$outs]")
                 try {
+                    if (interrupted) return
+                    synchronized(trackLock) { activeTrack = track }
+                    if (interrupted) return
                     track.play()
                     l?.let { setPhase(it, AssistantPhase.SPEAKING) }
+                    val slice = (rate / 20).coerceAtLeast(1024)
                     for (pcm in chunks) {
                         if (interrupted) break
                         if (pcm.isEmpty()) continue
-                        withContext(Dispatchers.IO) {
-                            track.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
+                        var off = 0
+                        while (off < pcm.size && !interrupted) {
+                            val count = minOf(slice, pcm.size - off)
+                            val written = withContext(Dispatchers.IO) {
+                                track.write(pcm, off, count, AudioTrack.WRITE_BLOCKING)
+                            }
+                            if (written <= 0) break
+                            off += written
+                            sentSamples += written
                         }
-                        sentSamples += pcm.size
                     }
                 } catch (_: CancellationException) {
                 } catch (e: Exception) {
                     say("Live AI: local audio playout failed: ${e.message}")
                 } finally {
                     withContext(NonCancellable) {
+                        val t = synchronized(trackLock) { activeTrack.also { activeTrack = null } } ?: track
                         runCatching {
                             if (interrupted) {
-                                track.pause()
-                                track.flush()
+                                t.pause()
+                                t.flush()
                             }
-                            track.stop()
+                            t.stop()
                         }
                         if (!interrupted && sentSamples > 0L) delay(220L)
-                        runCatching { track.release() }
+                        runCatching { t.release() }
                         val sentMs = sentSamples * 1000L / rate
                         if (sentMs > 0) update(turnId) { it.copy(sentMs = it.sentMs + sentMs) }
                         l?.let { setPhase(it, AssistantPhase.LISTENING) }

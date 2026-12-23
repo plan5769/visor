@@ -1001,7 +1001,7 @@ internal class LiveModelSession(
                     try {
                         val pcm = synth(a)
                         if (closed.get() || pcm.samples.isEmpty()) return@launch
-                        playout.note("Live AI: 오프라인 음성 출력 (${a.length}자, ${pcm.rate}Hz)")
+                        playout.note("Live AI: 오프라인 음성 출력 (${a.length}자, ${pcm.rate}Hz, ${LocalTtsManager.lastGainStats})")
                         playout.pushAudio(turnId, pcm.samples, pcm.rate, q, a)
                         playout.finishAudio(turnId)
                     } catch (cancel: CancellationException) {
