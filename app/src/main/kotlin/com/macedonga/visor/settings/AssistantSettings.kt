@@ -648,16 +648,16 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                     } else null,
                     if (liveProvider != null) row {
                         val liveVoiceValue = when {
-                            isLocalLiveVoice(activeLiveVoice) -> "오프라인(내장) 음성"
                             liveProvider == Provider.GEMINI -> {
                                 val normalized = normalizeGeminiVoiceId(activeLiveVoice)
                                 if (normalized.isEmpty()) {
                                     val followId = normalizeGeminiVoiceId(config.ttsVoice).ifBlank { "Kore" }
-                                    "일반 모델 따라가기 ($followId)"
+                                    if (isLocalLiveVoice(activeLiveVoice)) "자동 전환 ($followId)" else "일반 모델 따라가기 ($followId)"
                                 } else {
                                     koreanVoicePreset(normalized)?.label ?: normalized
                                 }
                             }
+                            isLocalLiveVoice(activeLiveVoice) -> "모델 기본 음성 (자동)"
                             else -> {
                                 activeLiveVoice.trim().ifEmpty {
                                     liveProvider.liveDefaultVoice.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_default_model, it) }
@@ -666,21 +666,23 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                             }
                         }
                         val liveVoiceSub = when {
-                            isLocalLiveVoice(activeLiveVoice) ->
-                                "기기 내장 오프라인 TTS · 일반 음성 설정 따라감"
                             liveProvider == Provider.GEMINI -> {
                                 val normalized = normalizeGeminiVoiceId(activeLiveVoice)
                                 val rawTrim = activeLiveVoice.trim()
                                 when {
+                                    isLocalLiveVoice(activeLiveVoice) ->
+                                        "라이브는 모델 네이티브 음성 사용 (일반 대화 오프라인 TTS 유지) · 탭해서 변경"
                                     rawTrim.isNotEmpty() && normalized.isEmpty() ->
                                         "기존 값($rawTrim) 대신 일반 모델 음성 자동 적용 · 선택형 · 미리듣기"
                                     rawTrim.isNotEmpty() && rawTrim != normalized ->
                                         "자동 보정: $rawTrim → $normalized · 선택형 · 미리듣기"
                                     else ->
-                                        "오프라인(내장) · 일반 모델 따라가기 · 한국어 추천 10종 · 미리듣기"
+                                        "일반 모델 따라가기 · 한국어 추천 10종 · 미리듣기"
                                 }
                             }
-                            else -> "오프라인(내장) 또는 선택형 보이스 목록"
+                            isLocalLiveVoice(activeLiveVoice) ->
+                                "라이브는 모델 네이티브 음성 사용 · 탭해서 변경"
+                            else -> "선택형 보이스 목록 · 모델 네이티브 음성"
                         }
                         ValueRow(
                             stringResource(R.string.ai_tts_voice),
