@@ -113,7 +113,9 @@ enum class Need(val title: Int, val why: Int) {
     }
 }
 
-fun missingNeeds(context: Context): List<Need> = Need.entries.filter { !it.granted(context) }
+private val MANIFEST_DISABLED_NEEDS = setOf(Need.LISTENER, Need.LOCATION_ALWAYS, Need.SMS, Need.CALLS, Need.CALL_CONTROL)
+
+fun missingNeeds(context: Context): List<Need> = Need.entries.filter { it !in MANIFEST_DISABLED_NEEDS && !it.granted(context) }
 
 // A browser or a file manager installed it, not a store or adb.
 private fun installedFromFile(context: Context): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -151,7 +153,7 @@ fun PhoneAccessScreen(model: PhoneAccessModel = hiltViewModel()) {
     SettingsPage(stringResource(R.string.topic_phone), light = 0.35f) {
         item(key = "needs") {
             Rows(
-                *Need.entries.map { need ->
+                *Need.entries.filterNot { it in MANIFEST_DISABLED_NEEDS }.map { need ->
                     @Composable {
                         val granted = remember(tick) { need.granted(context) }
                         val restricted = remember(tick) { !granted && need.restricted(context) }

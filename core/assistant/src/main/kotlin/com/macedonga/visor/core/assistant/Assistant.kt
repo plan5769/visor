@@ -258,6 +258,9 @@ class Assistant(
     @Volatile
     private var liveCameraOn = false
 
+    @Volatile
+    private var activeLiveSession: LiveModelSession? = null
+
     private val cameraOnPhrase = Regex(
         """^(?:(?:안경\s*)?(?:카메라|비전)\s*(?:을|를)?\s*(?:좀\s*)?(?:켜\s*주세요|켜\s*줘|켜라|켜|온|on|시작|보여\s*줘|찍어\s*줘|찍어)|(?:사진|화면)\s*(?:을|를)?\s*(?:좀\s*)?(?:찍어\s*줘|찍어|보여\s*줘|봐\s*줘)|(?:turn\s+on\s+(?:the\s+)?camera|camera\s+on|enable\s+camera|take\s+(?:a\s+)?photo))[.!?,~\s]*$""",
         RegexOption.IGNORE_CASE,
@@ -307,6 +310,7 @@ class Assistant(
                 if (!liveCameraOn) {
                     liveCameraOn = true
                     camera.on()
+                    activeLiveSession?.sendContextNote("[System] Camera was just turned ON by the wearer. Wait for JPEG frames before describing what you see.")
                     say("Live AI camera turned on by voice: \"$cleaned\"")
                 }
                 return true
@@ -315,6 +319,7 @@ class Assistant(
                 if (liveCameraOn) {
                     liveCameraOn = false
                     camera.off()
+                    activeLiveSession?.sendContextNote("[System] Camera is now OFF. No video frames are being sent; do not describe any visual scene.")
                     say("Live AI camera turned off by voice: \"$cleaned\"")
                 }
                 return true
@@ -2541,6 +2546,7 @@ class Assistant(
             onUserTranscript = ::handleLiveUserSpeech,
             localSynthesizer = if (protocol == LiveProtocol.GEMINI) null else ::synthesizeLocalLive,
         )
+        activeLiveSession = session
         session.onSessionReady = { playLiveEntryFeedback(livePlayout, session, "라이브 모드 시작") }
         session.start()
         return session

@@ -215,9 +215,7 @@ class PhoneLine @Inject constructor(
         val fix = position.fix()?.takeIf { now - it.time < recentMs } ?: position.freshFix(FIX_MS) ?: position.fix()?.takeIf { now - it.time < STALE_MS }
             ?: return Result.failure(
                 IllegalStateException(
-                    "The phone could not tell where it is just now." + if (!context.allows(Manifest.permission.ACCESS_BACKGROUND_LOCATION)) {
-                        " With Visor in the background, Android needs Location set to Allow all the time, in Visor, Settings > Phone access."
-                    } else "",
+                    "The phone could not tell where it is just now. Open Visor briefly on the phone so Android can refresh the location.",
                 ),
             )
         return Result.success(fix)

@@ -438,6 +438,20 @@ internal class LiveModelSession(
         maybeLogUplink()
     }
 
+    fun sendContextNote(text: String) {
+        val socket = ws ?: return
+        if (!ready || closed.get() || text.isBlank()) return
+        if (protocol == LiveProtocol.GEMINI) {
+            val part = JSONObject().put("text", text)
+            val turn = JSONObject().put("role", "user").put("parts", JSONArray().put(part))
+            val msg = JSONObject().put(
+                "clientContent",
+                JSONObject().put("turns", JSONArray().put(turn)).put("turnComplete", false),
+            )
+            socket.send(msg.toString())
+        }
+    }
+
     private suspend fun refreshFrames() {
         if (!vision) return
         while (scope.isActive && !closed.get()) {
