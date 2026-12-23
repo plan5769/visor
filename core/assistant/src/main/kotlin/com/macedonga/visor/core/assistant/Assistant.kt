@@ -283,12 +283,12 @@ class Assistant(
         sessionRef?.sendContextNote("[System] Camera was turned ON ($reason). Wait for actual JPEG frames before describing anything.")
         say("Live AI camera turned on ($reason)")
         scope.launch {
-            delay(5_000L)
+            delay(25_000L)
             if (liveCameraOn && activeLiveSession === sessionRef && (sessionRef?.lastVideoAtMs() ?: 0L) < requestedAt) {
                 liveCameraOn = false
                 camera.off()
                 sessionRef?.sendContextNote("[System] Camera stream failed to open (0 frames received). Camera is OFF; tell the wearer briefly that the glasses camera could not connect.")
-                say("Live AI camera watchdog: 0 frames after 5s; rolled back to OFF")
+                say("Live AI camera watchdog: 0 frames after 25s; rolled back to OFF")
             }
         }
     }
