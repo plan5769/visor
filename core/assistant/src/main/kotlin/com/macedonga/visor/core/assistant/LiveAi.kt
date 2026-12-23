@@ -224,7 +224,7 @@ internal class LiveAi(
             val key = activeQuotaKey
             quotaLocks[key] = QuotaLock(System.currentTimeMillis() + 60_000L, rawReason)
             host.note("Live AI: quota exceeded for [$key], pausing auto-retry for 60s (no fallback to chat)")
-            end("quota exceeded", returnToConversation = false)
+            end("quota exceeded", returnToConversation = true)
             return
         }
         fallbackToEars(locale, rawReason)
@@ -268,7 +268,7 @@ internal class LiveAi(
                     if (lock != null) {
                         val sec = ((lock.untilMs - now) / 1000L).coerceAtLeast(1L)
                         host.note("Live AI: quota cooldown for [$activeQuotaKey] (${sec}s left) - ${lock.reason}")
-                        end("quota cooldown", returnToConversation = false)
+                        end("quota cooldown", returnToConversation = true)
                         return@launch
                     }
                     host.openLiveSession(locale) {
@@ -293,7 +293,7 @@ internal class LiveAi(
                     val lock = activeQuotaLock()
                     if (lock != null) {
                         host.note("Live AI: quota cooldown active for [$activeQuotaKey]; skipping chat fallback")
-                        end("quota cooldown", returnToConversation = false)
+                        end("quota cooldown", returnToConversation = true)
                     } else {
                         fallbackToEars(locale, "no live model ready")
                     }

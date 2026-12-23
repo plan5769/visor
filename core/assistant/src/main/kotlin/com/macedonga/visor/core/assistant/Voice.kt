@@ -433,10 +433,16 @@ internal class StreamingOpusEncoder(fromRate: Int) {
         val packets = ArrayList<OpusPacket>()
         var offset = 0
         while (offset < pending.size) {
-            val take = minOf(FRAME_BYTES, pending.size - offset) and 1.inv()
-            if (take <= 0) break
-            feed(pending, offset, take, eos = false, packets)
-            offset += take
+            val rem = pending.size - offset
+            if (rem >= FRAME_BYTES) {
+                feed(pending, offset, FRAME_BYTES, eos = false, packets)
+                offset += FRAME_BYTES
+            } else {
+                val padded = ByteArray(FRAME_BYTES)
+                System.arraycopy(pending, offset, padded, 0, rem and 1.inv())
+                feed(padded, 0, FRAME_BYTES, eos = false, packets)
+                offset = pending.size
+            }
         }
         pending = ByteArray(0)
         feed(ByteArray(0), 0, 0, eos = true, packets)

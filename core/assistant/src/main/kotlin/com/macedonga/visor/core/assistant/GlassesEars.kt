@@ -92,6 +92,7 @@ class GlassesEars(
     @Volatile private var lastVoiceFrameMs = 0L
     @Volatile private var lastSegmentAtMs = 0L
     @Volatile private var noiseFloorAbs = 120
+    private val vadGate = VoiceActivityGate()
 
     fun hasRecentSpeechActivity(windowMs: Long = 900L): Boolean =
         accepting && !closed && lastSpeechActivityMs > 0L && (System.currentTimeMillis() - lastSpeechActivityMs) in 0..windowMs
@@ -100,6 +101,7 @@ class GlassesEars(
         if (!accepting || closed) return false
         if (pendingPartialText.isNotBlank() && nowMs - lastSpeechActivityMs in 0..1_600L) return true
         if (utteranceStarted && nowMs - lastSpeechActivityMs in 0..1_200L) return true
+        if (vadGate.isSpeechActive(nowMs, afterMs = lastSegmentAtMs + 120L)) return true
         if (lastVoiceFrameMs > lastSegmentAtMs + 120L && nowMs - lastVoiceFrameMs in 0..1_100L) return true
         return false
     }
@@ -175,6 +177,7 @@ class GlassesEars(
             }
             if (p > peakAbs) peakAbs = p
             val avgAbs = (sumAbs / samples.size).toInt()
+            vadGate.onPcmFrame(samples)
             val voiceThreshold = maxOf(450, (noiseFloorAbs * 7) / 2)
             if (avgAbs >= voiceThreshold) {
                 lastVoiceFrameMs = System.currentTimeMillis()
@@ -266,7 +269,8 @@ class GlassesEars(
         tag = SpeechModels.pick(locale)
         val (read, write) = ParcelFileDescriptor.createPipe().also { pipe = it; readEnd = it[0] }
         // On the phone if it holds the language, else the phone's usual recogniser.
-        val onDevice = !noMatchFallbackUsed && tag !in notOnDevice && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+        // Prefer standard network/hybrid recognizer for higher Korean accuracy; fall back to on-device only if needed.
+        val onDevice = noMatchFallbackUsed && tag !in notOnDevice && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
         val r = recognizer ?: (
             if (onDevice) SpeechRecognizer.createOnDeviceSpeechRecognizer(context) else SpeechRecognizer.createSpeechRecognizer(context)
             ).also {

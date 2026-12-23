@@ -374,7 +374,7 @@ object LocalTtsManager {
                 val samples = audio.samples
                 if (samples.isEmpty()) throw SpeechError("오프라인 TTS가 빈 오디오를 반환했습니다")
                 val rate = audio.sampleRate.takeIf { it > 0 } ?: 44_100
-                SpeechPcm(floatToPcm16(samples), rate).also { pcm ->
+                SpeechPcm(applySoftTail(floatToPcm16(samples), rate), rate).also { pcm ->
                     if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] = pcm }
                 }
             }
@@ -389,6 +389,18 @@ object LocalTtsManager {
     ) {
         val pcm = synthesize(context, modelId, voiceId, sample, allowFallback = false)
         playAloud(pcm)
+    }
+
+    private fun applySoftTail(pcm: ShortArray, rate: Int): ShortArray {
+        if (pcm.isEmpty()) return pcm
+        val fadeSamples = (rate * 12 / 1000).coerceIn(1, pcm.size)
+        val start = pcm.size - fadeSamples
+        for (i in 0 until fadeSamples) {
+            val gain = (fadeSamples - 1 - i).toFloat() / fadeSamples.toFloat()
+            pcm[start + i] = (pcm[start + i] * gain).toInt().toShort()
+        }
+        val padSamples = (rate * 160 / 1000).coerceAtLeast(0)
+        return pcm.copyOf(pcm.size + padSamples)
     }
 
     private fun ensureLoadedLocked(context: Context, pack: LocalTtsPack): OfflineTts {
