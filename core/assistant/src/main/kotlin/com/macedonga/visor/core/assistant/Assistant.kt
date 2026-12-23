@@ -269,6 +269,29 @@ class Assistant(
         """^(?:(?:안경\s*)?(?:카메라|비전)\s*(?:을|를)?\s*(?:좀\s*)?(?:꺼\s*주세요|꺼\s*줘|꺼라|꺼|오프|off|종료|중지|닫아\s*줘|닫아)|(?:turn\s+off\s+(?:the\s+)?camera|camera\s+off|disable\s+camera))[.!?,~\s]*$""",
         RegexOption.IGNORE_CASE,
     )
+    private val visualQueryPhrase = Regex(
+        """(?:뭐가\s*보여|뭐\s*보여|보여\s*줘|앞에\s*뭐|이게\s*뭐|이거\s*뭐|주변\s*보|카메라\s*보|what\s+do\s+you\s+see|what\s+is\s+this|look\s+at)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun turnOnLiveCamera(reason: String) {
+        if (liveCameraOn || _translateMode.value) return
+        liveCameraOn = true
+        val requestedAt = System.currentTimeMillis()
+        val sessionRef = activeLiveSession
+        camera.on()
+        sessionRef?.sendContextNote("[System] Camera was turned ON ($reason). Wait for actual JPEG frames before describing anything.")
+        say("Live AI camera turned on ($reason)")
+        scope.launch {
+            delay(5_000L)
+            if (liveCameraOn && activeLiveSession === sessionRef && (sessionRef?.lastVideoAtMs() ?: 0L) < requestedAt) {
+                liveCameraOn = false
+                camera.off()
+                sessionRef?.sendContextNote("[System] Camera stream failed to open (0 frames received). Camera is OFF; tell the wearer briefly that the glasses camera could not connect.")
+                say("Live AI camera watchdog: 0 frames after 5s; rolled back to OFF")
+            }
+        }
+    }
 
     private fun handleLiveUserSpeech(text: String): Boolean {
         val cleaned = withoutWakeWord(text).trim()
@@ -307,24 +330,11 @@ class Assistant(
         }
         if (liveAi.active && !_translateMode.value) {
             if (cameraOnPhrase.matches(cleaned)) {
-                if (!liveCameraOn) {
-                    liveCameraOn = true
-                    val requestedAt = System.currentTimeMillis()
-                    val sessionRef = activeLiveSession
-                    camera.on()
-                    sessionRef?.sendContextNote("[System] Camera was just turned ON by the wearer. Wait for JPEG frames before describing what you see.")
-                    say("Live AI camera turned on by voice: \"$cleaned\"")
-                    scope.launch {
-                        delay(5_000L)
-                        if (liveCameraOn && activeLiveSession === sessionRef && (sessionRef?.lastVideoAtMs() ?: 0L) < requestedAt) {
-                            liveCameraOn = false
-                            camera.off()
-                            sessionRef?.sendContextNote("[System] Camera stream failed to open (0 frames received). Camera is OFF; tell the wearer briefly that the glasses camera could not connect.")
-                            say("Live AI camera watchdog: 0 frames after 5s; rolled back to OFF")
-                        }
-                    }
-                }
+                turnOnLiveCamera("voice: $cleaned")
                 return true
+            }
+            if (!liveCameraOn && visualQueryPhrase.containsMatchIn(cleaned)) {
+                turnOnLiveCamera("visual query: $cleaned")
             }
             if (cameraOffPhrase.matches(cleaned)) {
                 if (liveCameraOn) {
@@ -2560,7 +2570,10 @@ class Assistant(
             localSynthesizer = if (protocol == LiveProtocol.GEMINI) null else ::synthesizeLocalLive,
         )
         activeLiveSession = session
-        session.onSessionReady = { playLiveEntryFeedback(livePlayout, session, "라이브 모드 시작") }
+        session.onSessionReady = {
+            playLiveEntryFeedback(livePlayout, session, "라이브 모드 시작")
+            if (!_translateMode.value) turnOnLiveCamera("auto on Live AI start")
+        }
         session.start()
         return session
     }
@@ -4036,7 +4049,7 @@ private const val MODE_LIVE_AI = 2L
 private const val SEGMENT_BYTES = 1_024
 
 private const val LIVE_AI_NOTE =
-    "This is Live AI: a continuous spoken conversation. Camera frames are only sent when the camera is explicitly turned on."
+    "This is Live AI: a continuous spoken conversation. NEVER guess, invent, or describe any visual scene unless you have actually received a camera image frame in this session. If no camera frame has arrived yet, say clearly that you cannot see anything right now."
 
 private const val LIVE_AI_BRIEF = " Answer briefly and naturally; speak only about what matters to the question."
 
