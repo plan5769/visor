@@ -2486,7 +2486,7 @@ class Assistant(
                     if (liveAiDetailed()) LIVE_AI_DETAILED else LIVE_AI_BRIEF
             else -> liveAiNote()
         }
-        val toolset = brain.liveTools(locale, note, hasCamera = hasCamera, capturePhoto = capturePhoto)
+        val toolset = brain.liveTools(locale, note, hasCamera = hasCamera, capturePhoto = capturePhoto, cameraAction = cameraAction)
         val livePlayout = LiveAudioPlayout()
         val noFrame: suspend () -> ByteArray? = { null }
         playToneCue(livePlayout, intArrayOf(587, 880))

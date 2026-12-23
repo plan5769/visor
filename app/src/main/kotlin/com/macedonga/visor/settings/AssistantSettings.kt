@@ -1830,24 +1830,8 @@ private fun LiveVoiceSheet(
             val otherIds = geminiLiveVoiceIds().filter { v ->
                 v.lowercase() !in presetIds && (needle.isEmpty() || needle in v.lowercase())
             }
-            val localMatched = needle.isEmpty() || "오프라인".contains(needle) || "내장".contains(needle) || "local".contains(needle)
             LazyColumn(Modifier.heightIn(max = 560.dp)) {
-                if (localMatched) {
-                    item(key = "live_local") {
-                        VoicePreviewRow(
-                            name = "오프라인(내장) 음성",
-                            detail = localVoiceDetail,
-                            selected = isLocalSelected,
-                            playing = previewing == LIVE_VOICE_LOCAL,
-                            onPreview = { playLocalItem() },
-                            onPick = {
-                                previewJob?.cancel()
-                                onPick(LIVE_VOICE_LOCAL)
-                                onDismiss()
-                            },
-                        )
-                    }
-                }
+
                 if (needle.isEmpty()) {
                     val modelDefaultId = normalizeGeminiVoiceId(provider.liveDefaultVoice).ifBlank { "Puck" }
                     val modelDefaultLabel = koreanVoicePreset(modelDefaultId)?.label ?: modelDefaultId
@@ -1945,20 +1929,7 @@ private fun LiveVoiceSheet(
             val defaultVoice = provider.liveDefaultVoice
             val options = selectableLiveVoicesFor(provider, normalizedCurrent)
             LazyColumn(Modifier.heightIn(max = 560.dp)) {
-                item(key = "live_local_non_gemini") {
-                    VoicePreviewRow(
-                        name = "오프라인(내장) 음성",
-                        detail = localVoiceDetail,
-                        selected = isLocalSelected,
-                        playing = previewing == LIVE_VOICE_LOCAL,
-                        onPreview = { playLocalItem() },
-                        onPick = {
-                            previewJob?.cancel()
-                            onPick(LIVE_VOICE_LOCAL)
-                            onDismiss()
-                        },
-                    )
-                }
+
                 item(key = "live_default") {
                     ModelRow(
                         name = defaultVoice.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_default_model, it) }

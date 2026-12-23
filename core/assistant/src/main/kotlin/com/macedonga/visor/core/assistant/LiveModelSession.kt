@@ -488,7 +488,10 @@ internal class LiveModelSession(
         }
         val tools = JSONArray()
         if (!isLiveTranslate) {
-            if (webSearch) tools.put(JSONObject().put("googleSearch", JSONObject()))
+            val hasMcpWebSearch = (0 until toolset.geminiDeclarations.length()).any {
+                toolset.geminiDeclarations.optJSONObject(it)?.optString("name") == "web_search"
+            }
+            if (webSearch && !hasMcpWebSearch) tools.put(JSONObject().put("googleSearch", JSONObject()))
             if (toolset.geminiDeclarations.length() > 0) {
                 tools.put(JSONObject().put("functionDeclarations", toolset.geminiDeclarations))
             }
