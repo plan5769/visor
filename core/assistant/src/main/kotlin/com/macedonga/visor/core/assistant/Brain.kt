@@ -356,7 +356,9 @@ class Brain(
             if (c.instructions.isNotBlank()) " " + c.instructions else ""
         val openAi = JSONArray()
         val gemini = JSONArray()
+        val disabledLiveTools = setOf("call", "send_text", "messages", "reply_message", "recent_calls")
         for ((name, help, schema) in allSpecs) {
+            if (name in disabledLiveTools) continue
             openAi.put(
                 JSONObject().put("type", "function").put("name", name).put("description", help)
                     .put("parameters", JSONObject(schema.toString()).apply { remove("\$schema") }),

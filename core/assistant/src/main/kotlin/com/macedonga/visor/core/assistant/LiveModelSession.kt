@@ -532,7 +532,7 @@ internal class LiveModelSession(
             .put("inputAudioTranscription", JSONObject())
             .put("outputAudioTranscription", JSONObject())
         if (!isLiveTranslate) {
-            setup.put("contextWindowCompression", JSONObject().put("slidingWindow", JSONObject()))
+            setup.put("contextWindowCompression", JSONObject().put("triggerTokens", "6000").put("slidingWindow", JSONObject().put("targetTokens", "3000")))
             setup.put("sessionResumption", JSONObject().apply { resumptionHandle?.let { put("handle", it) } })
         }
         if (tools.length() > 0) setup.put("tools", tools)

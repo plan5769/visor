@@ -292,6 +292,29 @@ class Assistant(
             }
         }
     }
+    private val visualQueryPhrase = Regex(
+        """(?:뭐가\s*보여|뭐\s*보여|보여\s*줘|앞에\s*뭐|이게\s*뭐|이거\s*뭐|주변\s*보|카메라\s*보|what\s+do\s+you\s+see|what\s+is\s+this|look\s+at)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun turnOnLiveCamera(reason: String) {
+        if (liveCameraOn || _translateMode.value) return
+        liveCameraOn = true
+        val requestedAt = System.currentTimeMillis()
+        val sessionRef = activeLiveSession
+        camera.on()
+        sessionRef?.sendContextNote("[System] Camera was turned ON ($reason). Wait for actual JPEG frames before describing anything.")
+        say("Live AI camera turned on ($reason)")
+        scope.launch {
+            delay(5_000L)
+            if (liveCameraOn && activeLiveSession === sessionRef && (sessionRef?.lastVideoAtMs() ?: 0L) < requestedAt) {
+                liveCameraOn = false
+                camera.off()
+                sessionRef?.sendContextNote("[System] Camera stream failed to open (0 frames received). Camera is OFF; tell the wearer briefly that the glasses camera could not connect.")
+                say("Live AI camera watchdog: 0 frames after 5s; rolled back to OFF")
+            }
+        }
+    }
 
     private fun handleLiveUserSpeech(text: String): Boolean {
         val cleaned = withoutWakeWord(text).trim()
