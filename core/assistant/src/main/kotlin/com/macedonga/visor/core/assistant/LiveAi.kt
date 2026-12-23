@@ -214,6 +214,19 @@ internal class LiveAi(
         // If s0 mic chunks do not arrive shortly (e.g. started from Home button), fall back to phone/headset AudioRecord.
         manualMicJob?.cancel()
         if (!active || interaction != id) return
+        val airId = UUID.randomUUID().toString()
+        keepalive?.cancel()
+        keepalive = scope.launch {
+            host.note("Live AI: starting manual keepalive (air=$airId)")
+            for ((event, body) in serverHello(airId)) {
+                if (!active || interaction != id) return@launch
+                host.event(event, body)
+                delay(20)
+            }
+            if (!active || interaction != id) return@launch
+            keepAirSession("AsrStartListening", airId)
+            keepAlive(airId, allowManual = true)
+        }
         manualMicJob = scope.launch(Dispatchers.IO) {
             delay(350L)
             var tryBt = true
@@ -748,11 +761,11 @@ internal class LiveAi(
     }
 
     /** FrameKeepAlive and KeepWearableAirSessionAlive, as the app keeps a session it is serving. */
-    private suspend fun keepAlive() {
-        while (scope.isActive && active && !manual) {
+    private suspend fun keepAlive(airId: String = interaction, allowManual: Boolean = false) {
+        while (scope.isActive && active && (allowManual || !manual)) {
             delay(KEEPALIVE_MS)
             host.event(EV_FRAME_KEEP_ALIVE, ThriftWriter().i64(1, System.currentTimeMillis()).i32(2, nonce.getAndIncrement()).done())
-            keepAirSession("LiveAiSession", interaction)
+            keepAirSession("LiveAiSession", airId)
         }
     }
 
