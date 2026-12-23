@@ -143,7 +143,7 @@ class AssistantModeController @Inject constructor(
                         val already = svc.isPackageEnabled(META_PACKAGE)
                         if (!already) svc.setPackageEnabled(META_PACKAGE, true) == 0 else true
                     }
-                }.getOrDefault(false)
+                }.getOrNull() == true
                 if (enabled) {
                     msg = "Meta AI 모드 활성화 완료"
                 } else {
