@@ -30,6 +30,7 @@ import com.macedonga.visor.core.connection.GlassesLink
 import com.macedonga.visor.core.connection.GlassesState
 import com.macedonga.visor.core.connection.GlassesTarget
 import com.macedonga.visor.outside.AssistantModeController
+import com.macedonga.visor.setup.Provisioner
 import com.macedonga.visor.outside.MetaSwitchActivity
 import kotlinx.coroutines.delay
 import com.macedonga.visor.core.identity.Diagnosis
@@ -124,6 +125,9 @@ class GlassesService : Service() {
     lateinit var developer: DeveloperMode
 
     @Inject
+    lateinit var provisioner: Provisioner
+
+    @Inject
     lateinit var glassesSettings: GlassesSettings
 
     @Inject
@@ -206,7 +210,22 @@ class GlassesService : Service() {
         val justStarted = !started
         if (!started) {
             started = true
+            provisioner.status
             assistant.onSwitchToMetaVoice = { GlassesService.switchToMeta(this) }
+            scope.launch {
+                var lastAutoReissueAtMs = 0L
+                connection.state.collect { state ->
+                    if (modeController.isMetaMode.value) return@collect
+                    if (state.diagnosis != Diagnosis.EVICTED || state.link == LinkState.READY) return@collect
+                    if (provisioner.status.value is Provisioner.Status.Running) return@collect
+                    val address = (state.target?.link as? GlassesLink.Bluetooth)?.address ?: return@collect
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now - lastAutoReissueAtMs < 60_000L) return@collect
+                    lastAutoReissueAtMs = now
+                    log.add("Service: EVICTED detected in Visor mode, requesting fresh key for $address")
+                    provisioner.startWithFreshKey(address)
+                }
+            }
             if (!modeController.isMetaMode.value && intent?.action != ACTION_MODE_VISOR) {
                 linkStarted = true
                 connection.start(scope, targetFrom(intent))
