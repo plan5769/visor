@@ -331,7 +331,7 @@ class Brain(
         val c = config()
         val box = try {
             hub.toolbox { server, t ->
-                val isOci = server.startsWith("oci", ignoreCase = true) || t.name.startsWith("oci__", ignoreCase = true)
+                val isOci = server.toString().contains("oci", ignoreCase = true) || t.name.startsWith("oci__", ignoreCase = true)
                 !isOci && t.name != "web_search"
             }
         } catch (e: CancellationException) {
