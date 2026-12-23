@@ -1518,7 +1518,9 @@ class Assistant(
                 val matchesLive = completedId.isEmpty() ||
                     completedId == liveAi.interaction ||
                     completedId == liveAi.sessionId
-                if (liveAi.active && !liveAi.manual && matchesLive) {
+                if (liveAi.active && liveAi.manual) {
+                    liveAi.onGlassesMicClosed()
+                } else if (liveAi.active && !liveAi.manual && matchesLive) {
                     liveAi.end("the glasses completed the interaction")
                 }
             }

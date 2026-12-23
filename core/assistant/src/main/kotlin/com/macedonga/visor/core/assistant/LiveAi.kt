@@ -102,6 +102,7 @@ internal class LiveAi(
     private var manualMicJob: Job? = null
     @Volatile private var startingLive = false
     @Volatile private var s0MicSeen = false
+    @Volatile private var lastS0MicAtMs = 0L
     private val earlyPcm = ArrayDeque<ShortArray>()
 
     private var keepalive: Job? = null
@@ -135,6 +136,7 @@ internal class LiveAi(
         heardAudio = false
         micChunks = 0
         s0MicSeen = false
+        lastS0MicAtMs = 0L
         startedAtMs = System.currentTimeMillis()
         _phase.value = LiveAiPhase.STARTING
         host.cameraOn()
@@ -155,6 +157,7 @@ internal class LiveAi(
         heardAudio = false
         micChunks = 0
         s0MicSeen = false
+        lastS0MicAtMs = 0L
         startedAtMs = System.currentTimeMillis()
         _phase.value = LiveAiPhase.STARTING
         for ((event, body) in serverHello(id)) {
@@ -191,6 +194,7 @@ internal class LiveAi(
         heardAudio = false
         micChunks = 0
         s0MicSeen = false
+        lastS0MicAtMs = 0L
         startedAtMs = System.currentTimeMillis()
         _phase.value = LiveAiPhase.STARTING
         host.note("Live AI: manual start ($reason)")
@@ -200,8 +204,13 @@ internal class LiveAi(
         manualMicJob?.cancel()
         manualMicJob = scope.launch(Dispatchers.IO) {
             delay(MANUAL_MIC_FALLBACK_MS)
-            if (!active || !manual || interaction != id || s0MicSeen) return@launch
-            captureLocalMic(id)
+            while (scope.isActive && active && manual && interaction == id) {
+                val idleMs = System.currentTimeMillis() - lastS0MicAtMs
+                if (lastS0MicAtMs == 0L || idleMs >= S0_IDLE_FALLBACK_MS) {
+                    if (!captureLocalMic(id)) break
+                }
+                delay(400L)
+            }
         }
     }
 
@@ -404,10 +413,10 @@ internal class LiveAi(
         }
     }
 
-    private fun captureLocalMic(id: String) {
+    private fun captureLocalMic(id: String): Boolean {
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             host.note("Live AI: microphone permission is needed for manual Live AI")
-            return
+            return false
         }
         val minBuf = AudioRecord.getMinBufferSize(
             LOCAL_MIC_RATE,
@@ -416,7 +425,7 @@ internal class LiveAi(
         )
         if (minBuf <= 0) {
             host.note("Live AI: invalid AudioRecord buffer size ($minBuf)")
-            return
+            return false
         }
         val recorder = runCatching {
             AudioRecord(
@@ -428,33 +437,41 @@ internal class LiveAi(
             )
         }.getOrElse {
             host.note("Live AI: could not open microphone (${it.message})")
-            return
+            return false
         }
         if (recorder.state != AudioRecord.STATE_INITIALIZED) {
             recorder.release()
             host.note("Live AI: microphone failed to initialize")
-            return
+            return false
         }
         host.note("Live AI: listening via phone/Bluetooth microphone")
         val buf = ShortArray(LOCAL_MIC_CHUNK_SAMPLES)
+        var keepWatching = true
         try {
             recorder.startRecording()
-            while (scope.isActive && active && manual && interaction == id && !s0MicSeen) {
+            while (
+                scope.isActive && active && manual && interaction == id &&
+                (lastS0MicAtMs == 0L || System.currentTimeMillis() - lastS0MicAtMs >= S0_IDLE_FALLBACK_MS)
+            ) {
                 val read = recorder.read(buf, 0, buf.size)
                 if (read > 0) {
                     feedLocalPcm(if (read == buf.size) buf.copyOf() else buf.copyOf(read))
                 } else if (read < 0) {
                     host.note("Live AI: microphone read error ($read)")
+                    keepWatching = false
                     break
                 }
             }
-        } catch (_: CancellationException) {
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             host.note("Live AI: microphone capture stopped (${e.message})")
+            keepWatching = false
         } finally {
             runCatching { recorder.stop() }
             runCatching { recorder.release() }
         }
+        return keepWatching
     }
 
     private fun startEars(locale: Locale): GlassesEars =
@@ -495,8 +512,7 @@ internal class LiveAi(
     fun onMic(chunk: ByteArray) {
         if (!active) return
         s0MicSeen = true
-        manualMicJob?.cancel()
-        manualMicJob = null
+        lastS0MicAtMs = System.currentTimeMillis()
         if (micChunks++ < 3) host.note("Live AI: microphone chunk ${chunk.size} bytes ${chunk.toHexString(0, minOf(24, chunk.size))}")
         ensurePipelineBootstrapped(interaction)
         if (!heardAudio && interaction.isNotEmpty() && !manual) {
@@ -511,6 +527,12 @@ internal class LiveAi(
         } else {
             ears?.hear(chunk)
         }
+    }
+
+    /** Called when the glasses close a 3p interaction so manual Live AI switches immediately to local mic. */
+    fun onGlassesMicClosed() {
+        if (!active || !manual) return
+        lastS0MicAtMs = 0L
     }
 
     /** The camera's first frame, acknowledged as the video payload. */
@@ -592,6 +614,7 @@ internal class LiveAi(
         heardAudio = false
         micChunks = 0
         s0MicSeen = false
+        lastS0MicAtMs = 0L
         manual = false
         startedAtMs = 0L
         if (wasActive) host.cameraOff()
@@ -606,6 +629,7 @@ internal class LiveAi(
         const val MAX_EARLY_CHUNKS = 400
         const val START_GRACE_MS = 1_500L
         const val MANUAL_MIC_FALLBACK_MS = 1_200L
+        const val S0_IDLE_FALLBACK_MS = 2_000L
         const val LOCAL_MIC_RATE = 16_000
         const val LOCAL_MIC_CHUNK_SAMPLES = 640
         val LIVE_AI_STOP_PHRASE = Regex(
