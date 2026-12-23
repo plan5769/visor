@@ -81,13 +81,6 @@ internal object KoreanTurnPolicy {
         """(?:에서는|에는|에서|으로|은|는),?\s+"""
     )
 
-    private val FIRST_CLAUSE_CONNECTIVE = Regex(
-        """(?:지만|는데|니까|이라서|라서|이라|아서|어서|해서|면서|며|거든|거나|므로|고),?\s+"""
-    )
-    private val FIRST_CLAUSE_PARTICLE = Regex(
-        """(?:에서는|에는|에서|으로|은|는),?\s+"""
-    )
-
     fun splitFirstClause(sentence: String, minFirst: Int = 14, maxFirst: Int = 48): List<String> {
         if (sentence.length <= 36) return listOf(sentence)
         for (m in CLAUSE_PUNCT.findAll(sentence)) {
