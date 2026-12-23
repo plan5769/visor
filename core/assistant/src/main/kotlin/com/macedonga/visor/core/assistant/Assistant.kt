@@ -208,7 +208,7 @@ class Assistant(
         override val useLiveModel: Boolean
             get() = _translateMode.value || translateTargetLang != null || store.config.value.activeLiveConfig.hasLiveModel
 
-        override suspend fun openLiveSession(locale: Locale, onFailed: () -> Unit): LiveModelSession? =
+        override suspend fun openLiveSession(locale: Locale, onFailed: (String) -> Unit): LiveModelSession? =
             startLiveModelSession(locale, onFailed)
 
         override fun cameraOn() {
@@ -231,7 +231,13 @@ class Assistant(
             val l = link
             if (l != null && store.config.value.enabled) {
                 setPhase(l, AssistantPhase.LISTENING)
+            } else {
+                _phase.value = if (!store.config.value.enabled) AssistantPhase.OFF else AssistantPhase.WAITING
             }
+        }
+
+        override fun onQuotaExceeded(cooldown: Boolean, reason: String, remainingSec: Long) {
+            announceQuotaNotice(cooldown, reason, remainingSec)
         }
     }, display)
 
@@ -2321,7 +2327,7 @@ class Assistant(
         }
     }
 
-    private suspend fun startLiveModelSession(locale: Locale, onFailed: () -> Unit): LiveModelSession? {
+    private suspend fun startLiveModelSession(locale: Locale, onFailed: (String) -> Unit): LiveModelSession? {
         val c = store.config.value
         val chatCfg = c.activeChatConfig
         val liveCfg = c.activeLiveConfig
@@ -2405,13 +2411,13 @@ class Assistant(
                 toolset,
                 translatePlayout,
                 { null },
-                onSessionFailed = {
+                onSessionFailed = { detail ->
                     playToneCue(translatePlayout, intArrayOf(440, 311), isError = true)
                     if (translateEpoch.get() == myEpoch) {
                         _translateMode.value = false
                         activeTranslateLang = null
                     }
-                    onFailed()
+                    onFailed(detail)
                 },
                 systemPromptOverride = prompt,
                 onUserTranscript = ::handleLiveUserSpeech,
@@ -2454,9 +2460,9 @@ class Assistant(
             toolset,
             livePlayout,
             frameGrabber,
-            onSessionFailed = {
+            onSessionFailed = { detail ->
                 playToneCue(livePlayout, intArrayOf(440, 311), isError = true)
-                onFailed()
+                onFailed(detail)
             },
             onUserTranscript = ::handleLiveUserSpeech,
             localSynthesizer = ::synthesizeLocalLive,
@@ -2554,6 +2560,124 @@ class Assistant(
             } else {
                 playToneCue(playout, intArrayOf(880, 1047))
             }
+        }
+    }
+
+    @Volatile private var lastQuotaNoticeAtMs = 0L
+
+    private fun announceQuotaNotice(cooldown: Boolean, reason: String, remainingSec: Long) {
+        val now = System.currentTimeMillis()
+        if (now - lastQuotaNoticeAtMs < 2_500L) return
+        lastQuotaNoticeAtMs = now
+        val msg = when {
+            cooldown && remainingSec > 0L -> "API 한도 초과 대기 중입니다. 약 ${remainingSec}초 후 다시 시도해 주세요. 대화 모드로 돌아갑니다."
+            cooldown -> "API 한도 초과 대기 중입니다. 잠시 후 다시 시도해 주세요. 대화 모드로 돌아갑니다."
+            else -> "API 한도가 초과되어 라이브 모드를 종료하고 대화 모드로 돌아갑니다."
+        }
+        say("Live AI quota notice: $msg ($reason)")
+        scope.launch(Dispatchers.IO) {
+            val cueNow = System.currentTimeMillis()
+            if (cueNow - lastErrorCueAtMs >= 600L) {
+                lastErrorCueAtMs = cueNow
+                playPcmViaAudioTrack(generateChime24k(intArrayOf(440, 311)), 24_000)
+            }
+            val c = store.config.value
+            val pcm = if (c.tts == TtsPath.LOCAL) {
+                runCatching { LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, msg) }.getOrNull()
+            } else null
+            if (pcm != null && pcm.samples.isNotEmpty()) {
+                playPcmViaAudioTrack(pcm.samples, pcm.rate)
+            } else {
+                speakQuotaFallbackTts(msg)
+            }
+        }
+    }
+
+    private suspend fun playPcmViaAudioTrack(samples: ShortArray, rate: Int) {
+        if (samples.isEmpty() || rate <= 0) return
+        val minBuf = AudioTrack.getMinBufferSize(
+            rate,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        )
+        if (minBuf <= 0) return
+        val track = runCatching {
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(rate)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build(),
+                )
+                .setBufferSizeInBytes(maxOf(minBuf * 2, rate / 5 * 2))
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+        }.getOrNull() ?: return
+        try {
+            track.play()
+            withContext(Dispatchers.IO) {
+                track.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
+            }
+            kotlinx.coroutines.delay(180L)
+        } finally {
+            runCatching { track.stop() }
+            runCatching { track.release() }
+        }
+    }
+
+    private suspend fun speakQuotaFallbackTts(text: String) {
+        val done = CompletableDeferred<Unit>()
+        var tts: android.speech.tts.TextToSpeech? = null
+        withContext(Dispatchers.Main) {
+            try {
+                tts = android.speech.tts.TextToSpeech(context.applicationContext) { status ->
+                    val engine = tts
+                    if (status != android.speech.tts.TextToSpeech.SUCCESS || engine == null) {
+                        done.complete(Unit)
+                        return@TextToSpeech
+                    }
+                    engine.setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build(),
+                    )
+                    val langRes = engine.setLanguage(Locale.KOREAN)
+                    if (langRes == android.speech.tts.TextToSpeech.LANG_MISSING_DATA ||
+                        langRes == android.speech.tts.TextToSpeech.LANG_NOT_SUPPORTED
+                    ) {
+                        engine.language = Locale.getDefault()
+                    }
+                    engine.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {}
+                        override fun onDone(utteranceId: String?) { done.complete(Unit) }
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) { done.complete(Unit) }
+                        override fun onError(utteranceId: String?, errorCode: Int) { done.complete(Unit) }
+                    })
+                    val rc = engine.speak(
+                        text,
+                        android.speech.tts.TextToSpeech.QUEUE_FLUSH,
+                        null,
+                        "quota-${UUID.randomUUID()}",
+                    )
+                    if (rc != android.speech.tts.TextToSpeech.SUCCESS) done.complete(Unit)
+                }
+            } catch (_: Exception) {
+                done.complete(Unit)
+            }
+        }
+        withTimeoutOrNull(8_000L) { done.await() }
+        withContext(Dispatchers.Main) {
+            runCatching { tts?.stop() }
+            runCatching { tts?.shutdown() }
         }
     }
 

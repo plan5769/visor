@@ -297,10 +297,14 @@ internal class LiveModelSession(
                 return
             }
             val lower = detail.lowercase()
-            if ("inactivity" in lower || "not found" in lower || "expired" in lower) {
+            val isQuotaClose = listOf(
+                "quota", "billing", "429", "402", "resource_exhausted",
+                "depleted", "credits", "rate limit", "rate_limit", "too many requests",
+            ).any { it in lower }
+            if (isQuotaClose || "inactivity" in lower || "not found" in lower || "expired" in lower) {
                 resumptionHandle = null
             }
-            if (protocol == LiveProtocol.GEMINI && resumptionHandle != null) {
+            if (!isQuotaClose && protocol == LiveProtocol.GEMINI && resumptionHandle != null) {
                 playout.note("Live AI: reconnecting Gemini session ($detail)")
                 connect(resuming = true)
             } else {
@@ -520,11 +524,28 @@ internal class LiveModelSession(
         json.optJSONObject("error")?.let { err ->
             val msg = err.optString("message").ifEmpty { err.toString() }
             val code = err.optInt("code", 0)
-            if (code == 429 || msg.contains("quota", ignoreCase = true) || msg.contains("RESOURCE_EXHAUSTED", ignoreCase = true) || msg.contains("429")) {
+            val status = err.optString("status")
+            val fatalMsg = buildString {
+                if (code > 0) append("HTTP ").append(code).append(' ')
+                if (status.isNotBlank()) append(status).append(": ")
+                append(msg)
+            }.trim()
+            val isQuotaErr = code == 429 || code == 402 || listOf(
+                "quota", "billing", "resource_exhausted", "429",
+                "depleted", "credits", "rate limit", "rate_limit", "too many requests",
+            ).any { fatalMsg.contains(it, ignoreCase = true) }
+            if (isQuotaErr) {
+                resumptionHandle = null
                 reportGeminiLiveFreeUsage(tokens = 0, requests = 1, exhausted = true)
             }
-            if (!readyDeferred.isCompleted) readyDeferred.completeExceptionally(IllegalStateException(msg))
-            else playout.note("Live AI: Gemini error: $msg")
+            if (!readyDeferred.isCompleted) {
+                readyDeferred.completeExceptionally(IllegalStateException(fatalMsg))
+            } else if (isQuotaErr) {
+                playout.note("Live AI: Gemini quota error: $fatalMsg")
+                onSessionFailed(fatalMsg)
+            } else {
+                playout.note("Live AI: Gemini error: $fatalMsg")
+            }
             return
         }
         json.optJSONObject("sessionResumptionUpdate")?.let { upd ->

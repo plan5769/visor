@@ -39,7 +39,7 @@ internal interface LiveAiHost {
     val useLiveModel: Boolean
 
     /** Opens and shakes hands with the configured live audio model, or throws / returns null if unavailable. */
-    suspend fun openLiveSession(locale: Locale, onFailed: () -> Unit): LiveModelSession?
+    suspend fun openLiveSession(locale: Locale, onFailed: (String) -> Unit): LiveModelSession?
 
     /** Opens and closes the [LiveAiCamera]. */
     fun cameraOn()
@@ -51,6 +51,9 @@ internal interface LiveAiHost {
 
     /** Called after Live AI ends and should return to normal conversation mode. */
     fun onReturnedToConversation(why: String) {}
+
+    /** Called when quota exhaustion or cooldown forces Live AI to stop and speak a notice. */
+    fun onQuotaExceeded(cooldown: Boolean, reason: String, remainingSec: Long = 0L) {}
 }
 
 /** The camera stream Live AI sees through, on 51350 as the glasses' MMAI_LIVE app. */
@@ -170,6 +173,16 @@ internal class LiveAi(
      */
     fun startManual(locale: Locale, reason: String) {
         if (active) end("restarting Live AI ($reason)", returnToConversation = false)
+        activeQuotaKey = currentQuotaKey()
+        val now = System.currentTimeMillis()
+        val lock = activeQuotaLock(now)
+        if (lock != null) {
+            val sec = ((lock.untilMs - now) / 1000L).coerceAtLeast(1L)
+            host.note("Live AI: quota cooldown for [$activeQuotaKey] (${sec}s left) - ${lock.reason}")
+            host.onQuotaExceeded(cooldown = true, reason = lock.reason, remainingSec = sec)
+            host.onReturnedToConversation("quota cooldown (${sec}s left)")
+            return
+        }
         manual = true
         pendingLocale = locale
         val id = "manual-${UUID.randomUUID()}"
@@ -216,15 +229,18 @@ internal class LiveAi(
 
     private fun isQuotaFailure(reason: String?): Boolean {
         val r = reason.orEmpty().lowercase()
-        return "quota" in r || "billing" in r || "429" in r || "resource_exhausted" in r || "depleted" in r || "credits" in r || "depleted" in r || "credits" in r
+        return "quota" in r || "billing" in r || "429" in r || "402" in r ||
+            "resource_exhausted" in r || "depleted" in r || "credits" in r ||
+            "rate limit" in r || "rate_limit" in r || "too many requests" in r
     }
 
     private fun handleLiveFailure(locale: Locale, rawReason: String) {
         if (isQuotaFailure(rawReason)) {
             val key = activeQuotaKey
             quotaLocks[key] = QuotaLock(System.currentTimeMillis() + 60_000L, rawReason)
-            host.note("Live AI: quota exceeded for [$key], pausing auto-retry for 60s (no fallback to chat)")
-            end("quota exceeded", returnToConversation = true)
+            host.note("Live AI: quota exceeded for [$key], pausing auto-retry for 60s (no fallback to chat): $rawReason")
+            host.onQuotaExceeded(cooldown = false, reason = rawReason, remainingSec = 60L)
+            end("quota exceeded: $rawReason", returnToConversation = true)
             return
         }
         fallbackToEars(locale, rawReason)
@@ -268,13 +284,14 @@ internal class LiveAi(
                     if (lock != null) {
                         val sec = ((lock.untilMs - now) / 1000L).coerceAtLeast(1L)
                         host.note("Live AI: quota cooldown for [$activeQuotaKey] (${sec}s left) - ${lock.reason}")
-                        end("quota cooldown", returnToConversation = true)
+                        host.onQuotaExceeded(cooldown = true, reason = lock.reason, remainingSec = sec)
+                        end("quota cooldown (${sec}s left)", returnToConversation = true)
                         return@launch
                     }
-                    host.openLiveSession(locale) {
+                    host.openLiveSession(locale) { detail ->
                         val same = active && interaction == id && pipelineEpoch == myEpoch
                         if (same) {
-                            scope.launch { handleLiveFailure(locale, "live audio dropped") }
+                            scope.launch { handleLiveFailure(locale, detail.ifBlank { "live audio dropped" }) }
                         }
                     }
                 } catch (e: CancellationException) {
@@ -292,8 +309,10 @@ internal class LiveAi(
                 if (opened == null) {
                     val lock = activeQuotaLock()
                     if (lock != null) {
+                        val sec = ((lock.untilMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(1L)
                         host.note("Live AI: quota cooldown active for [$activeQuotaKey]; skipping chat fallback")
-                        end("quota cooldown", returnToConversation = true)
+                        host.onQuotaExceeded(cooldown = true, reason = lock.reason, remainingSec = sec)
+                        end("quota cooldown (${sec}s left)", returnToConversation = true)
                     } else {
                         fallbackToEars(locale, "no live model ready")
                     }
@@ -556,8 +575,12 @@ internal class LiveAi(
 
     /** The glasses ended it, or the link went: stop listening and close the camera. */
     fun end(why: String, returnToConversation: Boolean = true) {
-        if (!active) return
-        host.note("Live AI: ended ($why)")
+        val wasActive = active
+        val wasManual = manual
+        val hadState = wasActive || wasManual || interaction.isNotEmpty() || sessionId.isNotEmpty() ||
+            liveSession != null || liveStartJob != null || manualMicJob != null || ears != null
+        synchronized(pipelineLock) { ++pipelineEpoch }
+        if (wasActive) host.note("Live AI: ended ($why)")
         _phase.value = LiveAiPhase.OFF
         keepalive?.cancel()
         keepalive = null
@@ -569,8 +592,8 @@ internal class LiveAi(
         s0MicSeen = false
         manual = false
         startedAtMs = 0L
-        host.cameraOff()
-        if (returnToConversation) host.onReturnedToConversation(why)
+        if (wasActive) host.cameraOff()
+        if (returnToConversation && hadState) host.onReturnedToConversation(why)
     }
 
     private companion object {
