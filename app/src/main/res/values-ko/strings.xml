@@ -25,6 +25,11 @@
     <string name="key_refused_meta_ai_text">먼저 Meta AI 앱을 삭제하세요. 그렇지 않으면 다시 연결을 가져갑니다.</string>
     <string name="key_refused_uninstall_meta_ai">Meta AI 앱 삭제</string>
     <string name="key_refused_set_up_again">다시 설정</string>
+    <string name="key_refused_reissue_title">새 키로 재발급</string>
+    <string name="key_refused_reissue_text">기존 키 대신 새 P-256 소유자 키를 발급해 안경을 다시 등록합니다. 실패해도 기존 키와 설정은 유지됩니다. Meta AI 앱이 실행 중이면 먼저 강제 중지하세요.</string>
+    <string name="key_refused_reissue_action">새 키로 재발급</string>
+    <string name="key_refused_set_up_keep_key">다시 설정 (기존 키 유지)</string>
+    <string name="key_refused_reissue_no_meta_text">기존 키로 다시 설정하거나, 연결이 계속 안 되면 새 P-256 소유자 키를 발급할 수 있습니다. 새 키 등록이 성공하기 전까지 기존 키는 유지됩니다.</string>
     <string name="home_import">가져오기</string>
     <string name="home_place_media">갤러리</string>
     <string name="home_place_live">라이브 보기</string>

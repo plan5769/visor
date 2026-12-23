@@ -188,15 +188,17 @@ class OnboardingViewModel @Inject constructor(
     private var firstRun = false
     // Setting a known pair up again: it is taken as soon as it is found, bonded or heard, with nothing to pick.
     private var wanted: String? = null
+    private var freshKey = false
 
     /** True once [begin] has run on this model. */
     var begun = false
         private set
 
     /** A fresh setup: from the welcome on the first run, otherwise from the first page with something to do. */
-    fun begin(welcome: Boolean, changeOwner: Boolean, address: String? = null) {
+    fun begin(welcome: Boolean, changeOwner: Boolean, address: String? = null, freshKey: Boolean = false) {
         begun = true
         wanted = address
+        this.freshKey = freshKey
         history.clear()
         asked = emptySet()
         loginOpened = false
@@ -333,7 +335,7 @@ class OnboardingViewModel @Inject constructor(
             } finally {
                 bonding = false
             }
-            provisioner.start(address)
+            if (freshKey) provisioner.startWithFreshKey(address) else provisioner.start(address)
         }
     }
 
@@ -351,6 +353,7 @@ fun OnboardingScreen(
     welcome: Boolean,
     login: Boolean,
     address: String? = null,
+    freshKey: Boolean = false,
     onLogin: () -> Unit,
     onRestore: () -> Unit = {},
     onEventLog: () -> Unit,
@@ -359,7 +362,7 @@ fun OnboardingScreen(
     model: OnboardingViewModel = hiltViewModel(),
 ) {
     // Once per model: back from the login page it goes on where it was.
-    if (!model.begun) model.begin(welcome, login, address)
+    if (!model.begun) model.begin(welcome, login, address, freshKey)
     val debugPage by StageDebug.onboardingPage.collectAsStateWithLifecycle()
     LaunchedEffect(debugPage) { debugPage?.let { p -> Page.entries.firstOrNull { it.name == p }?.let(model::go) } }
 

@@ -1,6 +1,8 @@
 package com.macedonga.visor.home
 
 import android.Manifest
+import androidx.compose.foundation.layout.Arrangement
+import com.macedonga.visor.core.connection.GlassesLink
 import android.app.Activity
 import android.content.Context
 import android.provider.ContactsContract
@@ -244,6 +246,7 @@ fun HomeScreen(
     returning: HomeReturn,
     onSetUp: () -> Unit,
     onChangeOwner: (address: String?) -> Unit,
+    onReissueKey: (address: String?) -> Unit = onChangeOwner,
     onMedia: () -> Unit,
     onLive: () -> Unit,
     onMetaAi: () -> Unit,
@@ -661,13 +664,27 @@ fun HomeScreen(
                                 model.pairs.connect(pair.serial)
                             }),
                         )
-                        disconnected -> ActionPill(stringResource(R.string.glasses_connect), {
-                            haptics.toggle()
-                            GlassesService.start(context)
-                        })
+                        disconnected -> Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ActionPill(stringResource(R.string.glasses_connect), {
+                                haptics.toggle()
+                                GlassesService.start(context)
+                            })
+                            if (paired == true && allowed) {
+                                val btAddress = (state.target?.link as? GlassesLink.Bluetooth)?.address
+                                ReissueKeyPill(
+                                    onFreshKey = { onReissueKey(btAddress) },
+                                    onKeepKey = { onChangeOwner(btAddress) },
+                                )
+                            }
+                        }
                         else -> StatusPill(
                             state, mood, lastBattery, paired = paired, allowed = allowed,
                             onAllow = { ask.launch(Need.NEARBY.ask(context)) }, onSetUp = onSetUp, onChangeOwner = onChangeOwner,
+                            onFreshKey = onReissueKey,
+                            showReissue = paired == true && allowed && unanswered && state.link != LinkState.READY,
                             band = state.device?.bandBattery ?: ours?.battery,
                             bandCharging = state.device?.bandCharging ?: (ours?.charging == true),
                         )

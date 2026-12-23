@@ -26,6 +26,11 @@
     <string name="key_refused_meta_ai_text">Uninstall it first, or it takes them again.</string>
     <string name="key_refused_uninstall_meta_ai">Uninstall the Meta AI app</string>
     <string name="key_refused_set_up_again">Set up again</string>
+    <string name="key_refused_reissue_title">Reissue key</string>
+    <string name="key_refused_reissue_text">Creates a new P-256 owner key and registers these glasses again. If setup fails, your existing key and settings stay unchanged. Force-stop Meta AI first if it is running.</string>
+    <string name="key_refused_reissue_action">Reissue new key</string>
+    <string name="key_refused_set_up_keep_key">Set up again (keep key)</string>
+    <string name="key_refused_reissue_no_meta_text">You can set up again with your current key, or issue a new P-256 owner key if the current key keeps failing. Your old key stays intact until the new one succeeds.</string>
     <string name="home_import">Import</string>
     <string name="home_place_media">Gallery</string>
     <string name="home_place_live">Live view</string>

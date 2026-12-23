@@ -165,6 +165,8 @@ fun StatusPill(
     onAllow: () -> Unit = {},
     onSetUp: () -> Unit = {},
     onChangeOwner: (address: String?) -> Unit,
+    onFreshKey: ((address: String?) -> Unit)? = null,
+    showReissue: Boolean = false,
     // The Display's Neural Band, when Visor has read it.
     band: Int? = null,
     bandCharging: Boolean = false,
@@ -173,8 +175,14 @@ fun StatusPill(
         !allowed -> return ActionPill(stringResource(R.string.home_allow_bluetooth), onAllow, modifier)
         paired == false -> return ActionPill(stringResource(R.string.home_set_up), onSetUp, modifier)
         // Nearby and refusing the key would otherwise look asleep, with nothing to do about it.
-        state.diagnosis == Diagnosis.EVICTED && state.link != LinkState.READY ->
-            return RefusedPill({ onChangeOwner((state.target?.link as? GlassesLink.Bluetooth)?.address) }, modifier)
+        state.diagnosis == Diagnosis.EVICTED && state.link != LinkState.READY -> {
+            val btAddress = (state.target?.link as? GlassesLink.Bluetooth)?.address
+            return RefusedPill(
+                onChangeOwner = { onChangeOwner(btAddress) },
+                onFreshKey = onFreshKey?.let { fn -> { fn(btAddress) } },
+                modifier = modifier,
+            )
+        }
     }
     val colors = Visor.colors
     val shown = shownBattery(mood, state.device?.battery, state.device?.case?.levelPercent(), remembered)
@@ -183,8 +191,11 @@ fun StatusPill(
     val case = shown.case
     val charging = here && state.device?.battery?.charging == true
     val caseCharging = here && state.device?.case?.charging == true
+    val btAddress = (state.target?.link as? GlassesLink.Bluetooth)?.address
+    val freshAction = onFreshKey.takeIf { showReissue && state.link != LinkState.READY && state.target != null }
+    val pillContent: @Composable (Modifier) -> Unit = { pillModifier ->
     Row(
-        modifier
+        pillModifier
             .clip(RoundedCornerShape(50))
             .background(colors.surface)
             .animateContentSize(spring(dampingRatio = 0.8f, stiffness = 300f))
@@ -215,6 +226,22 @@ fun StatusPill(
                 }
             }
         }
+    }
+    }
+    if (freshAction != null) {
+        Column(
+            modifier = modifier,
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            pillContent(Modifier)
+            ReissueKeyPill(
+                onFreshKey = { freshAction(btAddress) },
+                onKeepKey = { onChangeOwner(btAddress) },
+            )
+        }
+    } else {
+        pillContent(modifier)
     }
 }
 
@@ -904,9 +931,13 @@ private fun metaAiInstalled(context: Context): Boolean = try {
     false
 }
 
-/** A refused key; with the Meta AI app installed, the likely cause, its sheet offers to remove it, then set up again. */
+/** A refused key; offers to remove Meta AI (if installed), set up keeping the key, or issue a new owner key. */
 @Composable
-private fun RefusedPill(onChangeOwner: () -> Unit, modifier: Modifier) {
+private fun RefusedPill(
+    onChangeOwner: () -> Unit,
+    onFreshKey: (() -> Unit)? = null,
+    modifier: Modifier,
+) {
     val context = LocalContext.current
     var metaAi by remember { mutableStateOf(metaAiInstalled(context)) }
     // Checked again on the way back, since uninstalling it happens in the system's own page.
@@ -916,17 +947,92 @@ private fun RefusedPill(onChangeOwner: () -> Unit, modifier: Modifier) {
     }
     // Closed again whenever Meta AI comes or goes, so a reinstall never opens it by itself.
     var explaining by remember(metaAi) { mutableStateOf(false) }
-    if (!metaAi) return RefusedCapsule(stringResource(R.string.key_refused_set_up_again), onChangeOwner, modifier)
-    RefusedCapsule(stringResource(R.string.home_key_refused_meta_ai), { explaining = true }, modifier)
+    if (!metaAi && onFreshKey == null) return RefusedCapsule(stringResource(R.string.key_refused_set_up_again), onChangeOwner, modifier)
+    val capsuleText = if (metaAi) stringResource(R.string.home_key_refused_meta_ai) else stringResource(R.string.key_refused_set_up_again)
+    RefusedCapsule(capsuleText, { explaining = true }, modifier)
     if (explaining) {
         VisorSheet({ explaining = false }) {
-            SheetTitle(stringResource(R.string.key_refused_meta_ai_title), stringResource(R.string.key_refused_meta_ai_text))
+            if (metaAi) {
+                SheetTitle(stringResource(R.string.key_refused_meta_ai_title), stringResource(R.string.key_refused_meta_ai_text))
+                Column(Modifier.padding(horizontal = SIDE), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    WidePill(stringResource(R.string.key_refused_uninstall_meta_ai), { openAppPage(context, META_AI_PACKAGE) }, Modifier.fillMaxWidth())
+                    WidePill(stringResource(R.string.key_refused_set_up_again), {
+                        explaining = false
+                        onChangeOwner()
+                    }, Modifier.fillMaxWidth(), quiet = true)
+                    if (onFreshKey != null) {
+                        WidePill(stringResource(R.string.key_refused_reissue_action), {
+                            explaining = false
+                            onFreshKey()
+                        }, Modifier.fillMaxWidth(), quiet = true)
+                    }
+                }
+            } else {
+                SheetTitle(stringResource(R.string.key_refused_reissue_title), stringResource(R.string.key_refused_reissue_no_meta_text))
+                Column(Modifier.padding(horizontal = SIDE), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    WidePill(stringResource(R.string.key_refused_reissue_action), {
+                        explaining = false
+                        onFreshKey?.invoke()
+                    }, Modifier.fillMaxWidth())
+                    WidePill(stringResource(R.string.key_refused_set_up_keep_key), {
+                        explaining = false
+                        onChangeOwner()
+                    }, Modifier.fillMaxWidth(), quiet = true)
+                }
+            }
+        }
+    }
+}
+
+/** Compact pill on Home that confirms before running setup with a brand new P-256 owner key. */
+@Composable
+fun ReissueKeyPill(
+    onFreshKey: () -> Unit,
+    onKeepKey: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    var confirming by remember { mutableStateOf(false) }
+    Row(
+        modifier
+            .clip(RoundedCornerShape(50))
+            .background(Visor.colors.surface)
+            .clickable { confirming = true }
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            stringResource(R.string.key_refused_reissue_action),
+            style = Visor.type.label,
+            color = Visor.colors.textSecondary,
+            maxLines = 1,
+        )
+    }
+    if (confirming) {
+        VisorSheet({ confirming = false }) {
+            SheetTitle(
+                stringResource(R.string.key_refused_reissue_title),
+                stringResource(R.string.key_refused_reissue_text),
+            )
             Column(Modifier.padding(horizontal = SIDE), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                WidePill(stringResource(R.string.key_refused_uninstall_meta_ai), { openAppPage(context, META_AI_PACKAGE) }, Modifier.fillMaxWidth())
-                WidePill(stringResource(R.string.key_refused_set_up_again), {
-                    explaining = false
-                    onChangeOwner()
-                }, Modifier.fillMaxWidth(), quiet = true)
+                WidePill(
+                    stringResource(R.string.key_refused_reissue_action),
+                    {
+                        confirming = false
+                        onFreshKey()
+                    },
+                    Modifier.fillMaxWidth(),
+                )
+                if (onKeepKey != null) {
+                    WidePill(
+                        stringResource(R.string.key_refused_set_up_keep_key),
+                        {
+                            confirming = false
+                            onKeepKey()
+                        },
+                        Modifier.fillMaxWidth(),
+                        quiet = true,
+                    )
+                }
             }
         }
     }

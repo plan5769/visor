@@ -84,7 +84,7 @@ data object DeviceKey : NavKey
 
 /** The setup: from the welcome on the first run, otherwise straight to what is left to do. */
 @Serializable
-data class OnboardingKey(val welcome: Boolean = false, val login: Boolean = false, val address: String? = null) : NavKey
+data class OnboardingKey(val welcome: Boolean = false, val login: Boolean = false, val address: String? = null, val freshKey: Boolean = false) : NavKey
 
 @Serializable
 data object LoginKey : NavKey
@@ -243,6 +243,7 @@ fun VisorNav(opens: Flow<String>, markAtLaunch: Boolean) {
                             returning = homeReturn,
                             onSetUp = { backStack.add(OnboardingKey()) },
                             onChangeOwner = { backStack.add(OnboardingKey(login = true, address = it)) },
+                            onReissueKey = { backStack.add(OnboardingKey(login = true, address = it, freshKey = true)) },
                             onMedia = { backStack.add(MediaKey) },
                             onLive = {
                                 homeReturn.toTop = true
@@ -266,6 +267,7 @@ fun VisorNav(opens: Flow<String>, markAtLaunch: Boolean) {
                             welcome = key.welcome,
                             login = key.login,
                             address = key.address,
+                            freshKey = key.freshKey,
                             onLogin = { backStack.add(LoginKey) },
                             onRestore = { backStack.add(BackupKey(onboarding = true)) },
                             onEventLog = { backStack.add(EventLogKey) },
