@@ -309,9 +309,20 @@ class Assistant(
             if (cameraOnPhrase.matches(cleaned)) {
                 if (!liveCameraOn) {
                     liveCameraOn = true
+                    val requestedAt = System.currentTimeMillis()
+                    val sessionRef = activeLiveSession
                     camera.on()
-                    activeLiveSession?.sendContextNote("[System] Camera was just turned ON by the wearer. Wait for JPEG frames before describing what you see.")
+                    sessionRef?.sendContextNote("[System] Camera was just turned ON by the wearer. Wait for JPEG frames before describing what you see.")
                     say("Live AI camera turned on by voice: \"$cleaned\"")
+                    scope.launch {
+                        delay(5_000L)
+                        if (liveCameraOn && activeLiveSession === sessionRef && (sessionRef?.lastVideoAtMs() ?: 0L) < requestedAt) {
+                            liveCameraOn = false
+                            camera.off()
+                            sessionRef?.sendContextNote("[System] Camera stream failed to open (0 frames received). Camera is OFF; tell the wearer briefly that the glasses camera could not connect.")
+                            say("Live AI camera watchdog: 0 frames after 5s; rolled back to OFF")
+                        }
+                    }
                 }
                 return true
             }

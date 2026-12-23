@@ -438,6 +438,8 @@ internal class LiveModelSession(
         maybeLogUplink()
     }
 
+    fun lastVideoAtMs(): Long = lastVideoSentAtMs
+
     fun sendContextNote(text: String) {
         val socket = ws ?: return
         if (!ready || closed.get() || text.isBlank()) return
