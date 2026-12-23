@@ -621,6 +621,8 @@ class Assistant(
         translateTargetLang = null
         activeTranslateLang = null
         _translateMode.value = false
+        liveCameraOn = false
+        activeLiveSession = null
         liveAi.end(reason, returnToConversation = returnToConversation)
     }
 

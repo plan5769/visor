@@ -275,7 +275,15 @@ class Brain(
             }
         }
         val searched = search && !searchFellBack && !store.cannotSearch(c)
-        val text = (if (searched) spoken(said) else said).replace(VISOR_NOTE, "").trim()
+        var text = (if (searched) spoken(said) else said).replace(VISOR_NOTE, "").trim()
+        if (text.isEmpty() && turn.toolsRan) {
+            val retryQ = question.ifBlank { fallbackQuestion }.trim()
+            if (retryQ.isNotEmpty()) {
+                val emptyTurn = Turn(Toolbox(emptyList(), ""), photo = null, glasses = null, capturePhoto = null, cameraAction = null, apps = emptyList())
+                val retrySaid = runCatching { ask(c, systemFor(false), recent, retryQ, image, null, tokens, false, emptyTurn) }.getOrDefault("")
+                text = retrySaid.replace(VISOR_NOTE, "").trim()
+            }
+        }
         check(text.isNotEmpty()) { "the model gave an empty answer" }
         Reply(text, turn.remembered, turn.actions, turn.ends, heardAudio = usedAudio)
     }
