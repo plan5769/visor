@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import rikka.shizuku.Shizuku
@@ -45,7 +46,7 @@ class AssistantModeController @Inject constructor(
 ) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val initialMode = if (prefs.getString(KEY_MODE, "VISOR") == "META") AssistantMode.META else AssistantMode.VISOR
-    private val initialStrict = prefs.getBoolean(KEY_STRICT_DISABLE, false)
+    private val initialStrict = false
 
     private val _state = MutableStateFlow(
         AssistantModeState(
@@ -116,11 +117,11 @@ class AssistantModeController @Inject constructor(
     }
 
     fun setStrictDisable(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_STRICT_DISABLE, enabled).apply()
+        prefs.edit().putBoolean(KEY_STRICT_DISABLE, false).apply()
         _state.update {
             it.copy(
-                strictDisable = enabled,
-                lastMessage = if (enabled) "차단 강도: 완전 차단(disable-user)" else "차단 강도: 강제 중지(force-stop)",
+                strictDisable = false,
+                lastMessage = "잠김 방지를 위해 disable-user 비활성화됨 (force-stop만 사용)",
             )
         }
         AssistantModeTile.ask(context)
@@ -138,22 +139,26 @@ class AssistantModeController @Inject constructor(
         var msg = "Meta AI 모드 (Visor 대기 중)"
         if (isPackageInstalled(META_PACKAGE)) {
             if (shizukuStatus == ShizukuStatus.READY) {
-                val enabled = runCatching {
-                    withUserService { svc ->
-                        val already = svc.isPackageEnabled(META_PACKAGE)
-                        if (!already) svc.setPackageEnabled(META_PACKAGE, true) == 0 else true
-                    }
-                }.getOrNull() == true
-                if (enabled) {
+                val enableCode = runCatching {
+                    withUserService { svc -> svc.setPackageEnabled(META_PACKAGE, true) }
+                }.getOrNull()
+                if (enableCode == 0) {
+                    delay(400L)
                     msg = "Meta AI 모드 활성화 완료"
                 } else {
-                    msg = "Shizuku로 Meta AI 활성화 실패 — 앱 정보 확인 필요"
+                    msg = "Shizuku로 Meta AI 활성화 실패(${enableCode ?: "null"}) — 앱 설정에서 사용 설정 필요"
                 }
+            } else {
+                msg = "Meta AI 모드 (Shizuku 미연결 — 비활성화 상태면 앱 설정에서 사용 설정)"
             }
             if (launchMetaApp) {
-                val launched = openMetaApp()
+                val launched = openMetaApp() || run {
+                    delay(300L)
+                    openMetaApp()
+                }
                 if (!launched) {
-                    msg = "Meta AI 실행 불가 — 비활성화 상태면 Shizuku/앱 설정에서 활성화하세요"
+                    msg = "Meta AI 실행 불가 — 설정에서 사용 설정 필요"
+                    openMetaAppInfo()
                 }
             }
         } else {
@@ -169,11 +174,11 @@ class AssistantModeController @Inject constructor(
         _state.update { it.copy(mode = AssistantMode.VISOR, busy = true, lastMessage = "Visor 모드로 전환 중...") }
         AssistantModeTile.ask(context)
 
-        val strict = _state.value.strictDisable
+        prefs.edit().putBoolean(KEY_STRICT_DISABLE, false).apply()
         val shizukuStatus = refreshShizukuStatus()
         val msg = when {
             !isPackageInstalled(META_PACKAGE) -> "Visor 모드 활성화 (Meta AI 미설치)"
-            shizukuStatus == ShizukuStatus.READY -> suppressMetaWithShizuku(strict)
+            shizukuStatus == ShizukuStatus.READY -> suppressMetaWithShizuku(false)
             else -> "Visor 모드 활성화 (Shizuku 미연결 — 수동 강제중지 필요)"
         }
         assistantConfig.update { it.copy(enabled = true) }
@@ -188,7 +193,7 @@ class AssistantModeController @Inject constructor(
             updateMessage(m)
             return m
         }
-        val m = suppressMetaWithShizuku(_state.value.strictDisable)
+        val m = suppressMetaWithShizuku(false)
         updateMessage(m)
         return m
     }
@@ -196,7 +201,7 @@ class AssistantModeController @Inject constructor(
     private suspend fun suppressMetaWithShizuku(strictDisable: Boolean): String = withContext(Dispatchers.IO) {
         val res = withUserService { svc ->
             val stopCode = svc.forceStopPackage(META_PACKAGE)
-            val disCode = if (strictDisable) svc.setPackageEnabled(META_PACKAGE, false) else 0
+            val disCode = 0
             stopCode to disCode
         } ?: return@withContext "Shizuku UserService 연결 시간 초과"
         val (stopCode, disCode) = res
