@@ -146,6 +146,10 @@ class Brain(
     @Volatile
     var messaging: Messaging? = null
 
+    /** Optional event-log callback for token usage diagnostics across free and paid keys. */
+    @Volatile
+    var onUsage: ((String) -> Unit)? = null
+
     private fun config() = store.config.value
 
     /** The wearer's own wake phrase, when one is enrolled on the glasses. */
@@ -796,14 +800,18 @@ class Brain(
                 } == true
                 try {
                     val res = post(targetUrl, mapOf("x-goog-api-key" to kt), b, readTimeoutMs = readTimeoutMs)
+                    val u = res.optJSONObject("usageMetadata")
+                    val pTok = u?.optInt("promptTokenCount", 0) ?: 0
+                    val cTok = u?.optInt("candidatesTokenCount", 0) ?: 0
+                    val thTok = u?.optInt("thoughtsTokenCount", 0) ?: 0
+                    val caTok = u?.optInt("cachedContentTokenCount", 0) ?: 0
+                    val tok = u?.optInt("totalTokenCount", 0) ?: 0
+                    val detail = "src=gen in=$pTok out=$cTok th=$thTok cache=$caTok tot=$tok $reqMeta"
+                    if (tok > 0 || pTok > 0) {
+                        val tier = if (isFreeKey) "free" else "paid"
+                        onUsage?.invoke("Brain tokens ($tier/$targetId): $detail")
+                    }
                     if (isFreeKey && panelBase.isNotEmpty()) {
-                        val u = res.optJSONObject("usageMetadata")
-                        val pTok = u?.optInt("promptTokenCount", 0) ?: 0
-                        val cTok = u?.optInt("candidatesTokenCount", 0) ?: 0
-                        val thTok = u?.optInt("thoughtsTokenCount", 0) ?: 0
-                        val caTok = u?.optInt("cachedContentTokenCount", 0) ?: 0
-                        val tok = u?.optInt("totalTokenCount", 0) ?: 0
-                        val detail = "src=gen in=$pTok out=$cTok th=$thTok cache=$caTok tot=$tok $reqMeta"
                         FreeUsageReporter.report(panelBase, tokens = tok, requests = 1, exhausted = false, authToken = c.phraseApiKey, detail = detail)
                     }
                     res

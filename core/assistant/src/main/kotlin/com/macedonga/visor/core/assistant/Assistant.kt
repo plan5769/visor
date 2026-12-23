@@ -1168,6 +1168,7 @@ class Assistant(
         set(value) {
             field = value
             brain.messaging = value
+            brain.onUsage = { say(it) }
         }
 
     // A reply asked for and not yet dictated: the next request's words are its text.
