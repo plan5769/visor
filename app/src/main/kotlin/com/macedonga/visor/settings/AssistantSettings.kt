@@ -744,7 +744,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                     } else null,
                     if (trProvider != null) row {
                         val trVoiceValue = when {
-                            isLocalLiveVoice(activeTranslateVoice) -> "오프라인(내장) 음성"
+                            isLocalLiveVoice(activeTranslateVoice) -> "자동 전환 (모델 네이티브)"
                             trProvider == Provider.GEMINI -> {
                                 val normalized = normalizeGeminiVoiceId(activeTranslateVoice)
                                 if (normalized.isEmpty()) {
@@ -763,11 +763,11 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                         }
                         val trVoiceSub = when {
                             isLocalLiveVoice(activeTranslateVoice) ->
-                                "기기 내장 오프라인 TTS · 일반 음성 설정 따라감"
+                                "라이브는 모델 네이티브 음성 사용 (전용 번역은 원화자 톤 미러링) · 탭해서 변경"
                             activeTranslateVoice.trim().isEmpty() ->
-                                "오프라인(내장) · 일반 모델 따라가기 · 미리듣기"
+                                "화자 미러링/일반 모델 따라가기 · 미리듣기"
                             else ->
-                                "직접 지정됨 · 오프라인(내장) 선택 가능 · 미리듣기"
+                                "직접 지정됨 · 모델 네이티브 음성 · 미리듣기"
                         }
                         ValueRow(
                             stringResource(R.string.ai_tts_voice),
@@ -1810,9 +1810,9 @@ private fun LiveVoiceSheet(
         SheetTitle(
             title,
             if (isGemini) {
-                "오프라인(내장) 음성, 일반 모델 따라가기 또는 원하는 보이스를 선택하세요. 오른쪽 ▶ 미리듣기로 비교할 수 있습니다."
+                "일반 모델 따라가기 또는 원하는 네이티브 보이스를 선택하세요. 오른쪽 ▶ 미리듣기로 비교할 수 있습니다."
             } else {
-                "오프라인(내장) 음성, 제공업체 기본값 또는 지원 보이스를 선택하세요."
+                "제공업체 기본값 또는 지원되는 네이티브 보이스를 선택하세요."
             },
         )
         if (previewError != null) {
