@@ -224,17 +224,21 @@ class Assistant(
         override fun onUserSpeech(text: String): Boolean = handleLiveUserSpeech(text)
 
         override fun onReturnedToConversation(why: String) {
+            val wasTranslate = _translateMode.value
+            liveModeSwitching = false
             translateEpoch.incrementAndGet()
             translateTargetLang = null
             activeTranslateLang = null
             _translateMode.value = false
             liveCameraOn = false
+            activeLiveSession = null
             val l = link
             if (l != null && store.config.value.enabled) {
                 setPhase(l, AssistantPhase.LISTENING)
             } else {
                 _phase.value = if (!store.config.value.enabled) AssistantPhase.OFF else AssistantPhase.WAITING
             }
+            announceLiveModeOff(wasTranslate, why)
         }
 
         override fun onQuotaExceeded(cooldown: Boolean, reason: String, remainingSec: Long) {
@@ -243,6 +247,10 @@ class Assistant(
     }, display)
 
     @Volatile private var activeTranslateLang: String? = null
+    private val TRANSLATE_EXPLICIT_EXIT = Regex(
+        "(?:번역|통역|라이브|제미나이|대화\\s*모드|live\\s*ai|live\\s*mode|translate|translation|interpreter|conversation\\s*mode)",
+        RegexOption.IGNORE_CASE,
+    )
 
     @Volatile
     var onSwitchToMetaVoice: (() -> Unit)? = null
@@ -257,6 +265,8 @@ class Assistant(
 
     @Volatile
     private var liveCameraOn = false
+    @Volatile private var liveModeSwitching = false
+    @Volatile private var lastExitCueAtMs = 0L
 
     @Volatile
     private var activeLiveSession: LiveModelSession? = null
@@ -304,7 +314,7 @@ class Assistant(
             }
             return true
         }
-        if (isLiveExitCommand(cleaned)) {
+        if (isLiveExitCommand(cleaned) && (!_translateMode.value || TRANSLATE_EXPLICIT_EXIT.containsMatchIn(cleaned))) {
             say("Live AI voice exit matched: \"$cleaned\"")
             scope.launch { stopLiveAi("stopped by voice: $cleaned") }
             return true
@@ -406,7 +416,7 @@ class Assistant(
         prevHold?.cancel()
         prevJob?.cancel(CancellationException(reason))
         if (prevJob != null || prevHold != null) say("Preempted previous turn ($prevId): $reason")
-        if (resetPhase && l != null && link === l && !liveAi.active && store.config.value.enabled) {
+        if (resetPhase && l != null && link === l && !liveAi.active && !liveModeSwitching && store.config.value.enabled) {
             setPhase(l, AssistantPhase.LISTENING)
         }
     }
@@ -435,7 +445,7 @@ class Assistant(
                                 isToolInFlight = false
                             }
                         }
-                        if (link === l && !liveAi.active && store.config.value.enabled) {
+                        if (link === l && !liveAi.active && !liveModeSwitching && store.config.value.enabled) {
                             setPhase(l, AssistantPhase.LISTENING)
                         }
                     }
@@ -562,10 +572,14 @@ class Assistant(
             if (translateLang != null && _translateMode.value && activeTranslateLang == translateLang) return
             if (translateLang == null && !_translateMode.value) return
         }
-        translateEpoch.incrementAndGet()
+        val wasActive = liveAi.active
+        val myEpoch = translateEpoch.incrementAndGet()
+        liveModeSwitching = true
         translateTargetLang = translateLang
         activeTranslateLang = translateLang
         _translateMode.value = translateLang != null
+        liveCameraOn = false
+        activeLiveSession = null
         val label = if (translateLang != null) "실시간 통역 시작 (한국어 ↔ $translateLang)" else "Live AI 시작"
         cancelActiveTurn(l, "Live AI voice trigger: $rawWords", resetPhase = false)
         if (diary.turn(interaction) == null) {
@@ -576,37 +590,54 @@ class Assistant(
         } else {
             say("Korean/voice Live AI trigger matched: \"$rawWords\"")
         }
+        if (wasActive) {
+            liveAi.end("switching mode via voice trigger", returnToConversation = false)
+        }
         scope.launch {
-            l.m0?.let { m0 ->
-                runCatching { sendNetEvent(l, m0, voiceComplete(interaction, "", listen = false, card = null)) }
+            try {
+                l.m0?.let { m0 ->
+                    runCatching { sendNetEvent(l, m0, voiceComplete(interaction, "", listen = false, card = null)) }
+                }
+                kotlinx.coroutines.delay(150)
+                if (translateEpoch.get() != myEpoch) return@launch
+                val why = if (translateLang != null) "translate: $rawWords" else "voice: $rawWords"
+                liveAi.startManual(spoken(l), why)
+            } finally {
+                if (translateEpoch.get() == myEpoch) liveModeSwitching = false
             }
-            kotlinx.coroutines.delay(150)
-            val why = if (translateLang != null) "translate: $rawWords" else "voice: $rawWords"
-            liveAi.startManual(spoken(l), why)
         }
     }
 
     /** Manually start Live AI from the app UI without waiting for glasses mode 2. */
     fun startManualLiveAi(reason: String = "manual") {
         if (liveAi.active && liveAi.manual && !_translateMode.value && reason.startsWith("voice")) return
-        val wasTranslating = _translateMode.value && liveAi.active
-        translateEpoch.incrementAndGet()
+        val wasActive = liveAi.active
+        val myEpoch = translateEpoch.incrementAndGet()
         translateTargetLang = null
         activeTranslateLang = null
         _translateMode.value = false
+        liveCameraOn = false
+        activeLiveSession = null
         val l = link
         ears?.stop()
         ears = null
         cancelActiveTurn(l, "manual Live AI ($reason)", resetPhase = false)
         l?.partnerSessions?.values?.forEach(l::end)
         l?.currentPartner = null
-        if (wasTranslating) {
+        if (wasActive) {
+            liveModeSwitching = true
             liveAi.end("switching to Live AI", returnToConversation = false)
             scope.launch {
-                kotlinx.coroutines.delay(150)
-                liveAi.startManual(l?.let(::spoken) ?: locale, reason)
+                try {
+                    kotlinx.coroutines.delay(150)
+                    if (translateEpoch.get() != myEpoch) return@launch
+                    liveAi.startManual(l?.let(::spoken) ?: locale, reason)
+                } finally {
+                    if (translateEpoch.get() == myEpoch) liveModeSwitching = false
+                }
             }
         } else {
+            liveModeSwitching = false
             liveAi.startManual(l?.let(::spoken) ?: locale, reason)
         }
     }
@@ -615,10 +646,12 @@ class Assistant(
     fun startManualTranslate(targetLang: String = "영어", reason: String = "manual translate") {
         if (liveAi.active && liveAi.manual && _translateMode.value && activeTranslateLang == targetLang && reason.startsWith("voice")) return
         val wasActive = liveAi.active
-        translateEpoch.incrementAndGet()
+        val myEpoch = translateEpoch.incrementAndGet()
         translateTargetLang = targetLang
         activeTranslateLang = targetLang
         _translateMode.value = true
+        liveCameraOn = false
+        activeLiveSession = null
         val l = link
         ears?.stop()
         ears = null
@@ -626,30 +659,54 @@ class Assistant(
         l?.partnerSessions?.values?.forEach(l::end)
         l?.currentPartner = null
         if (wasActive) {
+            liveModeSwitching = true
             liveAi.end("switching to translate mode", returnToConversation = false)
             scope.launch {
-                kotlinx.coroutines.delay(150)
-                liveAi.startManual(l?.let(::spoken) ?: locale, reason)
+                try {
+                    kotlinx.coroutines.delay(150)
+                    if (translateEpoch.get() != myEpoch) return@launch
+                    liveAi.startManual(l?.let(::spoken) ?: locale, reason)
+                } finally {
+                    if (translateEpoch.get() == myEpoch) liveModeSwitching = false
+                }
             }
         } else {
+            liveModeSwitching = false
             liveAi.startManual(l?.let(::spoken) ?: locale, reason)
         }
     }
 
     /** Stop an active Live AI or Translate Mode session from the app UI. */
     fun stopLiveAi(reason: String = "stopped by user", returnToConversation: Boolean = true) {
+        val wasSwitching = liveModeSwitching
+        val wasTranslate = _translateMode.value
+        liveModeSwitching = false
         translateEpoch.incrementAndGet()
         translateTargetLang = null
         activeTranslateLang = null
-        _translateMode.value = false
         liveCameraOn = false
         activeLiveSession = null
+        if (!liveAi.active && !wasSwitching) {
+            _translateMode.value = false
+            liveAi.end(reason, returnToConversation = returnToConversation)
+            return
+        }
         liveAi.end(reason, returnToConversation = returnToConversation)
+        _translateMode.value = false
+        if (returnToConversation && wasSwitching) {
+            val l = link
+            if (l != null && store.config.value.enabled) {
+                setPhase(l, AssistantPhase.LISTENING)
+            } else {
+                _phase.value = if (!store.config.value.enabled) AssistantPhase.OFF else AssistantPhase.WAITING
+            }
+            announceLiveModeOff(wasTranslate, reason)
+        }
     }
 
     /** Toggle Live AI on/off from the Home card button. */
     fun toggleManualLiveAi() {
-        if (liveAi.active && !_translateMode.value) {
+        if ((liveAi.active || liveModeSwitching) && !_translateMode.value) {
             stopLiveAi("toggled off in app")
         } else {
             startManualLiveAi("started from home")
@@ -658,7 +715,7 @@ class Assistant(
 
     /** Toggle real-time translate mode on/off from the Home card button. */
     fun toggleTranslateMode(targetLang: String = "영어") {
-        if (liveAi.active && _translateMode.value) {
+        if ((liveAi.active || liveModeSwitching) && _translateMode.value) {
             stopLiveAi("translate toggled off in app")
         } else {
             startManualTranslate(targetLang, "started translate from home")
@@ -1478,10 +1535,10 @@ class Assistant(
                     l.streamIds[interaction] = stream
                     l.latestStream = stream
                 }
-                if (liveAi.active) liveAi.onMicHeader(interaction, hex(payload)) else listen(l, interaction)
+                if (liveAi.active) liveAi.onMicHeader(interaction, hex(payload)) else if (!liveModeSwitching) listen(l, interaction)
             }
             // The microphone: Live AI's, or one turn's, which the server may have to recognise itself.
-            MT_STREAM_AUDIO, 0 -> if (liveAi.active) liveAi.onMic(payload) else ears?.hear(payload)
+            MT_STREAM_AUDIO, 0 -> if (liveAi.active) liveAi.onMic(payload) else if (!liveModeSwitching) ears?.hear(payload)
             MT_STREAM_END -> {
                 l.listening?.let { l.partnerSessions[it] }?.microphoneEnded = true
                 micEnded?.complete(Unit)
@@ -1611,7 +1668,7 @@ class Assistant(
     private suspend fun startInteraction(l: Link, m0: Int, blob: ByteArray) {
         val fields = runCatching { Thrift.loads(blob) }.getOrDefault(emptyMap())
         // Keep manual Live AI / Translate isolated from glasses-initiated 3p sessions.
-        if (liveAi.active && liveAi.manual) {
+        if ((liveAi.active && liveAi.manual) || liveModeSwitching) {
             say("Ignoring StartInteraction (${fields[1].asText()}, useCase=${fields[5]}) while manual Live AI/Translate is active")
             return
         }
@@ -2456,6 +2513,7 @@ class Assistant(
                     activeTranslateLang = null
                 }
                 say("Translate mode failed: ${chosenProvider.title} API key is missing")
+                playToneCue(LiveAudioPlayout(), intArrayOf(440, 311), isError = true)
                 return null
             }
             val translateModel = trModelRaw.ifBlank {
@@ -2498,8 +2556,7 @@ class Assistant(
             val dirLabel = if (isDedicatedTranslate) "외국어 → 한국어" else "한국어 ↔ $targetLang"
             say("Translate mode: opening $translateModel ($dirLabel)")
             val translatePlayout = LiveAudioPlayout()
-            val spokenCue = if (isDedicatedTranslate) "외국어 한국어 통역 시작" else "한국어 $targetLang 통역 시작"
-            playToneCue(translatePlayout, intArrayOf(523, 659, 784))
+            val spokenCue = "번역모드가 켜졌습니다."
             val session = LiveModelSession(
                 scope,
                 translateConfig,
@@ -2509,17 +2566,18 @@ class Assistant(
                 { null },
                 onSessionFailed = { detail ->
                     playToneCue(translatePlayout, intArrayOf(440, 311), isError = true)
+                    onFailed(detail)
                     if (translateEpoch.get() == myEpoch) {
                         _translateMode.value = false
                         activeTranslateLang = null
                     }
-                    onFailed(detail)
                 },
                 systemPromptOverride = prompt,
                 onUserTranscript = ::handleLiveUserSpeech,
                 localSynthesizer = if (translateConfig.liveProvider?.let { liveProtocolFor(it, translateModel) } == LiveProtocol.GEMINI) null else ::synthesizeLocalLive,
                 translationTargetCode = "ko",
             )
+            activeLiveSession = session
             session.onSessionReady = { playLiveEntryFeedback(translatePlayout, session, spokenCue) }
             session.start()
             return session
@@ -2554,7 +2612,6 @@ class Assistant(
         val toolset = brain.liveTools(locale, note, hasCamera = hasCamera, capturePhoto = capturePhoto, cameraAction = cameraAction)
         val livePlayout = LiveAudioPlayout()
         val noFrame: suspend () -> ByteArray? = { null }
-        playToneCue(livePlayout, intArrayOf(587, 880))
         val session = LiveModelSession(
             scope,
             liveCfg,
@@ -2571,7 +2628,7 @@ class Assistant(
         )
         activeLiveSession = session
         session.onSessionReady = {
-            playLiveEntryFeedback(livePlayout, session, "라이브 모드 시작")
+            playLiveEntryFeedback(livePlayout, session, "라이브 모드가 켜졌습니다.")
         }
         session.start()
         return session
@@ -2643,10 +2700,65 @@ class Assistant(
     private fun splitSpeechChunks(text: String, maxLen: Int = 90, splitFirst: Boolean = true): List<String> =
         KoreanTurnPolicy.splitSpeechChunks(text, maxLen, splitFirst)
 
+    private suspend fun speakCueMessage(text: String) {
+        val c = store.config.value
+        val pcm = if (c.tts == TtsPath.LOCAL) {
+            runCatching { LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, text) }.getOrNull()
+        } else null
+        if (pcm != null && pcm.samples.isNotEmpty()) {
+            playPcmViaAudioTrack(pcm.samples, pcm.rate)
+        } else {
+            speakQuotaFallbackTts(text)
+        }
+    }
+
+    private fun announceLiveModeOff(wasTranslate: Boolean, reason: String) {
+        val r = reason.lowercase()
+        if ("quota" in r || "switching to" in r || "switching mode" in r ||
+            "voice switch to meta" in r || "assistant disabled" in r || "restarting live ai" in r
+        ) return
+        val now = System.currentTimeMillis()
+        if (now - lastExitCueAtMs < 800L) return
+        lastExitCueAtMs = now
+        val msg = if (wasTranslate) "번역모드가 꺼졌습니다." else "라이브 모드가 꺼졌습니다."
+        say("Mode cue (off): $msg ($reason)")
+        scope.launch(Dispatchers.IO) {
+            val cueNow = System.currentTimeMillis()
+            if (cueNow - lastErrorCueAtMs >= 1_500L) {
+                playPcmViaAudioTrack(generateChime24k(intArrayOf(587, 440)), 24_000)
+            }
+            speakCueMessage(msg)
+        }
+    }
+
     private fun playLiveEntryFeedback(playout: LivePlayout, session: LiveModelSession, spokenKo: String) {
-        val until = System.currentTimeMillis() + 350L
+        lastExitCueAtMs = 0L
+        val until = System.currentTimeMillis() + 1_800L
         if (until > session.muteInputUntilMs) session.muteInputUntilMs = until
         playToneCue(playout, intArrayOf(784, 1047))
+        if (spokenKo.isBlank()) return
+        scope.launch(Dispatchers.IO) {
+            if (activeLiveSession !== session) return@launch
+            val c = store.config.value
+            val pcm = if (c.tts == TtsPath.LOCAL) {
+                runCatching { LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, spokenKo) }.getOrNull()
+            } else null
+            if (activeLiveSession !== session) return@launch
+            if (pcm != null && pcm.samples.isNotEmpty()) {
+                val estMs = (pcm.samples.size * 1000L) / pcm.rate.coerceAtLeast(1) + 450L
+                val muteUntil = System.currentTimeMillis() + estMs
+                if (muteUntil > session.muteInputUntilMs) session.muteInputUntilMs = muteUntil
+                val cueId = "cue-tts-${UUID.randomUUID()}"
+                playout.pushAudio(cueId, pcm.samples, pcm.rate, "", "")
+                playout.finishAudio(cueId)
+            } else {
+                val muteUntil = System.currentTimeMillis() + 2_200L
+                if (muteUntil > session.muteInputUntilMs) session.muteInputUntilMs = muteUntil
+                kotlinx.coroutines.delay(220L)
+                if (activeLiveSession !== session) return@launch
+                speakQuotaFallbackTts(spokenKo)
+            }
+        }
     }
 
     @Volatile private var lastQuotaNoticeAtMs = 0L
