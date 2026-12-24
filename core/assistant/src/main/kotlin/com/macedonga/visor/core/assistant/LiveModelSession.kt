@@ -1026,7 +1026,10 @@ internal class LiveModelSession(
                         if (endIdx >= 1) {
                             val piece = curText.substring(0, endIdx + 1).trim()
                             pendingTtsText.delete(0, endIdx + 1)
-                            if (piece.isNotEmpty()) {
+                            // R1_OUTTR_FRAGMENT_GUARD: drop single-char/filler fragments in translate mode
+                            val normPiece = piece.replace(Regex("[^\\p{L}\\p{N}]+"), "")
+                            val validPiece = piece.isNotEmpty() && (!isLiveTranslate || normPiece.length >= 2)
+                            if (validPiece) {
                                 val turn = currentTurn ?: TurnState(photo = if (vision) latestFrame else null).also { currentTurn = it }
                                 streamedTtsInTurn = true
                                 readySentence = Triple(turn.id, turn.question.toString().trim(), piece)

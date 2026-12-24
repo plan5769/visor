@@ -2289,7 +2289,8 @@ class Assistant(
     private suspend fun glassesCall(l: Link, full: String, input: JSONObject): ToolResult {
         if (l.m0 == null) return ToolResult("the glasses are not connected", true)
         val json = mcp(l, "tools/call", JSONObject().put("name", full).put("arguments", input), MCP_WAIT_MS)
-        say(if (json == null) "The glasses did not answer $full" else "The glasses answered $full")
+        // R2_PHOTO_TIMEOUT_TAG
+        say(if (json == null) "The glasses did not answer $full (pending=${pending != null}, link=${link != null})" else "The glasses answered $full")
         return json?.let(::glassesResult) ?: ToolResult("no answer from the glasses", true)
     }
 
