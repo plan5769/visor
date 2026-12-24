@@ -57,7 +57,7 @@ private val VISUAL = Regex("(?<!\\p{L})(" + VISUAL_WORDS.joinToString("|") { Reg
  * Whatever the glasses sent, as a JPEG a model takes: the file may be a bare JPEG or HEIC, or
  * packed behind the assistant's event data, so it is searched for an image and re-encoded.
  */
-internal fun toModelJpeg(bytes: ByteArray, maxSide: Int = 1568, quality: Int = 85): ByteArray? {
+internal fun toModelJpeg(bytes: ByteArray, maxSide: Int = 768, quality: Int = 72): ByteArray? {
     val (decoded, at) = decodeAt(bytes, 0, maxSide)?.let { it to 0 }
         ?: indexOf(bytes, byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte()))?.let { i -> decodeAt(bytes, i, maxSide)?.let { it to i } }
         ?: indexOf(bytes, "ftyp".toByteArray())?.takeIf { it >= 4 }?.let { i -> decodeAt(bytes, i - 4, maxSide)?.let { it to i - 4 } }
