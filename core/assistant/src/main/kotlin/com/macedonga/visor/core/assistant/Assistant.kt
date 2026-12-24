@@ -324,7 +324,11 @@ class Assistant(
             }
             return true
         }
-        if (isLiveExitCommand(cleaned) && (!_translateMode.value || TRANSLATE_EXPLICIT_EXIT.containsMatchIn(cleaned))) {
+        val isMultilingualExit = _translateMode.value && Regex(
+            "(stop|exit|end|quit)\\s+(translat\\w*|interpret\\w*)|通訳(を)?(終了|やめて|止めて|オフ)|停止翻译|结束翻译|退出翻译",
+            RegexOption.IGNORE_CASE,
+        ).containsMatchIn(cleaned)
+        if ((isLiveExitCommand(cleaned) && (!_translateMode.value || TRANSLATE_EXPLICIT_EXIT.containsMatchIn(cleaned))) || isMultilingualExit) {
             say("Live AI voice exit matched: \"$cleaned\"")
             scope.launch { stopLiveAi("stopped by voice: $cleaned") }
             return true
@@ -1496,6 +1500,10 @@ class Assistant(
         if (speechTag(locale) == lastSpeech) return
         lastSpeech = speechTag(locale)
         SpeechModels.prepare(context, locale, ::say)
+        val srcTag = normalizeTranslateLangTag(store.config.value.translateSourceLang)
+        if (srcTag != "auto" && !srcTag.equals(speechTag(locale), ignoreCase = true)) {
+            SpeechModels.prepare(context, Locale.forLanguageTag(srcTag), ::say)
+        }
     }
 
     // --- bring-up ------------------------------------------------------------
@@ -2610,7 +2618,8 @@ class Assistant(
             val dstKo = translateLangKo(dstTag)
             val targetIso = Locale.forLanguageTag(dstTag).language.ifBlank { "ko" }
             val hasLocalTtsPack = LocalTtsManager.firstInstalledPack(context) != null
-            val useOfflineTranslate = srcTag != "auto" && c.translateOfflineStt && hasLocalTtsPack
+            val canLocalTtsForTarget = hasLocalTtsPack && targetIso == "ko"
+            val useOfflineTranslate = srcTag != "auto" && c.translateOfflineStt && canLocalTtsForTarget
             val isDedicatedTranslate = "translate" in translateModel.lowercase()
             val prompt = if (isDedicatedTranslate) {
                 val srcHint = if (srcTag == "auto") "all spoken foreign speech" else "spoken $srcEn speech"
@@ -2641,11 +2650,12 @@ class Assistant(
                 },
                 systemPromptOverride = prompt,
                 onUserTranscript = ::handleLiveUserSpeech,
-                localSynthesizer = if (hasLocalTtsPack) { t -> synthesizeLocalLive(t, 1.25f) } else null,
+                localSynthesizer = if (canLocalTtsForTarget) { t -> synthesizeLocalLive(t, 1.25f) } else null,
                 translationTargetCode = targetIso,
                 offlineSttContext = if (useOfflineTranslate) context else null,
                 offlineSttLocale = if (useOfflineTranslate) Locale.forLanguageTag(srcTag) else null,
                 offlineTranslator = if (useOfflineTranslate) { t -> brain.translateFast(t, srcEn, dstEn) } else null,
+                isTranslateSession = true,
             )
             activeLiveSession = session
             session.onSessionReady = { playLiveEntryFeedback(translatePlayout, session, spokenCue) }
@@ -3443,7 +3453,8 @@ class Assistant(
                 var lastStatLogMs = System.currentTimeMillis()
                 val startUnderruns = runCatching { track.underrunCount }.getOrDefault(-1)
                 val isCue = turnId.startsWith("cue-")
-                val useAdaptiveSpeed = !isCue && _translateMode.value
+                val isLocalTtsTurn = activeLiveSession?.isUsingLocalTts == true
+                val useAdaptiveSpeed = !isCue && !isLocalTtsTurn && _translateMode.value
                 var curSpeed = 1.0f
                 var speedSupported = true
                 var speedSwitches = 0

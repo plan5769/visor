@@ -969,6 +969,8 @@ internal class LiveModelSession(
                 val (pcm, outTr, txt) = synchronized(stateLock) {
                     val snap = Triple(diagTurnPcmBytes, diagTurnOutTr.toString(), diagTurnText.toString())
                     diagTurnPcmBytes = 0
+                    pendingGatePcm.clear()
+                    pendingGateBytes = 0
                     diagFirstPcmAtMs = 0L
                     diagLastInTrAtMs = 0L
                     diagTurnOutTr.setLength(0)
@@ -1085,6 +1087,8 @@ internal class LiveModelSession(
                 val (pcm, outTr, txt) = synchronized(stateLock) {
                     val snap = Triple(diagTurnPcmBytes, diagTurnOutTr.toString(), diagTurnText.toString())
                     diagTurnPcmBytes = 0
+                    pendingGatePcm.clear()
+                    pendingGateBytes = 0
                     diagFirstPcmAtMs = 0L
                     diagLastInTrAtMs = 0L
                     diagTurnOutTr.setLength(0)
@@ -1426,28 +1430,50 @@ internal class LiveModelSession(
         }
     }
 
-    private fun appendAssistantTranscript(text: String, replace: Boolean) = synchronized(stateLock) {
-        val cur = currentTurn
-        val turn = if (cur == null || cur.done) {
-            TurnState(photo = if (vision) latestFrame else null).also { currentTurn = it }
-        } else cur
-        if (replace) {
-            if (turn.answer.isEmpty()) turn.answer.append(text)
-        } else {
-            turn.answer.append(text)
+    private fun appendAssistantTranscript(text: String, replace: Boolean) {
+        val toFlush: List<Pair<ByteArray, Int>> = synchronized(stateLock) {
+            val cur = currentTurn
+            val turn = if (cur == null || cur.done) {
+                TurnState(photo = if (vision) latestFrame else null).also { currentTurn = it }
+            } else cur
+            if (replace) {
+                if (turn.answer.isEmpty()) turn.answer.append(text)
+            } else {
+                turn.answer.append(text)
+            }
+            syncTurnLocked(turn)
+            if (pendingGatePcm.isNotEmpty() && turn.answer.isNotBlank()) {
+                val list = pendingGatePcm.toList()
+                pendingGatePcm.clear()
+                pendingGateBytes = 0
+                list
+            } else {
+                emptyList()
+            }
         }
-        syncTurnLocked(turn)
+        for ((pcmBytes, pcmRate) in toFlush) {
+            emitPcmBytes(pcmBytes, pcmRate, bypassGate = true)
+        }
     }
 
-    private fun emitPcmBytes(raw: ByteArray, rate: Int) {
+    private fun emitPcmBytes(raw: ByteArray, rate: Int, bypassGate: Boolean = false) {
         if (useLocalTts || raw.isEmpty() || closed.get()) return
-        if (isDedicatedTranslate) {
-            val hasOutText = synchronized(stateLock) {
+        if (isTranslateSession && !bypassGate) {
+            val held = synchronized(stateLock) {
                 val t = currentTurn
-                (t != null && !t.done && t.answer.isNotBlank()) ||
+                val hasOutText = (t != null && !t.done && t.answer.isNotBlank()) ||
                     (diagLastOutTrAtMs > 0L && System.currentTimeMillis() - diagLastOutTrAtMs < 1_500L)
+                if (!hasOutText) {
+                    if (pendingGateBytes < 24_000 * 2) {
+                        pendingGatePcm.addLast(raw.copyOf() to rate)
+                        pendingGateBytes += raw.size
+                    }
+                    true
+                } else {
+                    false
+                }
             }
-            if (!hasOutText) return
+            if (held) return
         }
         val samples: ShortArray
         val turnId: String
@@ -1582,6 +1608,8 @@ internal class LiveModelSession(
         val interruptedQ = synchronized(stateLock) {
             pendingTtsText.setLength(0)
             streamedTtsInTurn = false
+            pendingGatePcm.clear()
+            pendingGateBytes = 0
             carryByte = -1
             val cur = currentTurn
             val q = cur?.question?.toString()?.trim().orEmpty()
