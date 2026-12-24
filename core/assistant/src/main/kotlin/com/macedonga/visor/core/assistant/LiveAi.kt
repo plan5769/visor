@@ -105,8 +105,10 @@ internal class LiveAi(
     @Volatile private var lastS0MicAtMs = 0L
     @Volatile internal var usingCommAudio = false
         private set
-    @Volatile private var localMicActive = false
-    @Volatile private var hsActive = false
+    @Volatile internal var localMicActive = false
+        private set
+    @Volatile internal var hsActive = false
+        private set
     @Volatile private var routeOwnerId = ""
     private val micRouteLock = Any()
     private val earlyPcm = ArrayDeque<ShortArray>()

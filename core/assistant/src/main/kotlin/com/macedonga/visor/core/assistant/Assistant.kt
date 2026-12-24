@@ -2730,30 +2730,68 @@ class Assistant(
         }
     }
 
+    private fun resampleMonoPcm(samples: ShortArray, srcRate: Int, dstRate: Int): ShortArray {
+        if (samples.isEmpty() || srcRate <= 0 || dstRate <= 0 || srcRate == dstRate) return samples
+        val outLen = ((samples.size.toLong() * dstRate) / srcRate).toInt().coerceAtLeast(1)
+        val out = ShortArray(outLen)
+        val ratio = srcRate.toDouble() / dstRate.toDouble()
+        for (i in 0 until outLen) {
+            val pos = i * ratio
+            val idx = pos.toInt()
+            val frac = pos - idx
+            val s0 = samples[idx.coerceAtMost(samples.lastIndex)].toDouble()
+            val s1 = samples[(idx + 1).coerceAtMost(samples.lastIndex)].toDouble()
+            out[i] = (s0 + (s1 - s0) * frac).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
+        return out
+    }
+
     private fun playLiveEntryFeedback(playout: LivePlayout, session: LiveModelSession, spokenKo: String) {
         lastExitCueAtMs = 0L
-        val until = System.currentTimeMillis() + 1_800L
+        val until = System.currentTimeMillis() + 2_800L
         if (until > session.muteInputUntilMs) session.muteInputUntilMs = until
-        playToneCue(playout, intArrayOf(784, 1047))
-        if (spokenKo.isBlank()) return
         scope.launch(Dispatchers.IO) {
-            if (activeLiveSession !== session) return@launch
             val c = store.config.value
-            val pcm = if (c.tts == TtsPath.LOCAL) {
+            val pcm = if (spokenKo.isNotBlank() && c.tts == TtsPath.LOCAL) {
                 runCatching { LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, spokenKo) }.getOrNull()
             } else null
             if (activeLiveSession !== session) return@launch
+            val waitStart = System.currentTimeMillis()
+            if (liveAi.manual) {
+                while (activeLiveSession === session && System.currentTimeMillis() - waitStart < 2_200L) {
+                    if (liveAi.hsActive || (liveAi.localMicActive && !liveAi.usingCommAudio)) break
+                    kotlinx.coroutines.delay(40L)
+                }
+            }
+            if (activeLiveSession !== session) return@launch
+            val waitedMs = System.currentTimeMillis() - waitStart
+            if (liveAi.hsActive) kotlinx.coroutines.delay(500L)
+            if (activeLiveSession !== session) return@launch
+            if (spokenKo.isBlank()) {
+                playToneCue(playout, intArrayOf(784, 1047))
+                return@launch
+            }
             if (pcm != null && pcm.samples.isNotEmpty()) {
-                val estMs = (pcm.samples.size * 1000L) / pcm.rate.coerceAtLeast(1) + 450L
-                val muteUntil = System.currentTimeMillis() + estMs
+                val preRoll = ShortArray(24_000 * 180 / 1000)
+                val chime = generateChime24k(intArrayOf(784, 1047))
+                val gap = ShortArray(24_000 * 240 / 1000)
+                val tts24 = resampleMonoPcm(pcm.samples, pcm.rate, 24_000)
+                val combined = ShortArray(preRoll.size + chime.size + gap.size + tts24.size)
+                System.arraycopy(chime, 0, combined, preRoll.size, chime.size)
+                System.arraycopy(tts24, 0, combined, preRoll.size + chime.size + gap.size, tts24.size)
+                val totalMs = combined.size * 1000L / 24_000L
+                val muteUntil = System.currentTimeMillis() + totalMs + 350L
                 if (muteUntil > session.muteInputUntilMs) session.muteInputUntilMs = muteUntil
+                say("Live AI entry cue: waited=${waitedMs}ms hs=${liveAi.hsActive} localMic=${liveAi.localMicActive} comm=${liveAi.usingCommAudio} srcRate=${pcm.rate} totalMs=$totalMs")
                 val cueId = "cue-tts-${UUID.randomUUID()}"
-                playout.pushAudio(cueId, pcm.samples, pcm.rate, "", "")
+                playout.pushAudio(cueId, combined, 24_000, "", "")
                 playout.finishAudio(cueId)
             } else {
                 val muteUntil = System.currentTimeMillis() + 2_200L
                 if (muteUntil > session.muteInputUntilMs) session.muteInputUntilMs = muteUntil
-                kotlinx.coroutines.delay(220L)
+                say("Live AI entry cue (fallback): waited=${waitedMs}ms hs=${liveAi.hsActive} comm=${liveAi.usingCommAudio}")
+                playToneCue(playout, intArrayOf(784, 1047))
+                kotlinx.coroutines.delay(450L)
                 if (activeLiveSession !== session) return@launch
                 speakQuotaFallbackTts(spokenKo)
             }
