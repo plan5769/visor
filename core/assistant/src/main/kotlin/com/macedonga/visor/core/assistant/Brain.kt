@@ -545,8 +545,9 @@ class Brain(
         if (turn.canEnd) add(Triple(END_TOOL, END_HELP, NO_INPUT))
         if (turn.capturePhoto != null) add(Triple(PHOTO_TOOL, PHOTO_HELP, NO_INPUT))
         if (turn.cameraAction != null) cameraTools(c).forEach { add(Triple(it.tool, it.help, NO_INPUT)) }
-        addAll(phoneTools.tools)
-        addAll(handsetTools.tools)
+        val disabledTools = setOf("now_playing", "recent_calls", "find_phone", "phone_status", "location")
+        addAll(phoneTools.tools.filterNot { it.first in disabledTools })
+        addAll(handsetTools.tools.filterNot { it.first in disabledTools })
         turn.box.tools.forEach { add(Triple(it.name, it.help(), it.tool.schema)) }
         turn.glasses?.tools?.forEach { add(Triple(it.short, it.help, it.schema)) }
         // Apps' tools come last; one named like a tool above gets a "_" more, as two apps' tools do.
