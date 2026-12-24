@@ -101,7 +101,8 @@ internal class LiveAi(
     private var liveStartJob: Job? = null
     private var manualMicJob: Job? = null
     @Volatile private var startingLive = false
-    @Volatile private var s0MicSeen = false
+    @Volatile internal var s0MicSeen = false
+        private set
     @Volatile private var lastS0MicAtMs = 0L
     @Volatile internal var usingCommAudio = false
         private set
@@ -114,6 +115,7 @@ internal class LiveAi(
     private val earlyPcm = ArrayDeque<ShortArray>()
 
     private var keepalive: Job? = null
+    @Volatile private var activeAirId = ""
     private var heardAudio = false
     private val nonce = AtomicInteger(1)
     private var micChunks = 0
@@ -162,6 +164,7 @@ internal class LiveAi(
         manual = false
         pendingLocale = locale
         interaction = id
+        activeAirId = id
         heardAudio = false
         micChunks = 0
         s0MicSeen = false
@@ -216,6 +219,7 @@ internal class LiveAi(
         manualMicJob?.cancel()
         if (!active || interaction != id) return
         val airId = UUID.randomUUID().toString()
+        activeAirId = airId
         keepalive?.cancel()
         keepalive = scope.launch {
             host.note("Live AI: starting manual keepalive (air=$airId)")
@@ -786,6 +790,8 @@ internal class LiveAi(
     fun end(why: String, returnToConversation: Boolean = true) {
         val wasActive = active
         val wasManual = manual
+        val prevInteraction = interaction
+        val prevAirId = activeAirId
         val hadState = wasActive || wasManual || interaction.isNotEmpty() || sessionId.isNotEmpty() ||
             liveSession != null || liveStartJob != null || manualMicJob != null || ears != null
         synchronized(pipelineLock) { ++pipelineEpoch }
@@ -793,7 +799,34 @@ internal class LiveAi(
         _phase.value = LiveAiPhase.OFF
         keepalive?.cancel()
         keepalive = null
+        activeAirId = ""
         stopAudioInputs()
+        if (wasActive && (prevAirId.isNotEmpty() || prevInteraction.isNotEmpty())) {
+            scope.launch {
+                val closeId = prevAirId.ifEmpty { prevInteraction }
+                if (closeId.isNotEmpty() && !closeId.startsWith("manual-")) {
+                    runCatching {
+                        host.event(
+                            EV_MWA_VOICE_INTERACTION_COMPLETE,
+                            interactionComplete(closeId, "", expectsAnswer = false, followUp = false),
+                        )
+                    }
+                    runCatching {
+                        val dropKeep = ThriftWriter().str(1, "LiveAiEnded").i32(2, 0).i32(3, nonce.getAndIncrement())
+                        if (display()) dropKeep.str(4, closeId)
+                        host.event(EV_KEEP_AIR_SESSION_ALIVE, dropKeep.done())
+                    }
+                }
+                if (prevInteraction.isNotEmpty() && prevInteraction != closeId && !prevInteraction.startsWith("manual-")) {
+                    runCatching {
+                        host.event(
+                            EV_MWA_VOICE_INTERACTION_COMPLETE,
+                            interactionComplete(prevInteraction, "", expectsAnswer = false, followUp = false),
+                        )
+                    }
+                }
+            }
+        }
         interaction = ""
         sessionId = ""
         heardAudio = false
@@ -813,7 +846,7 @@ internal class LiveAi(
         const val PAYLOAD_AUDIO = 1
         const val PAYLOAD_VIDEO = 2
         const val KEEPALIVE_MS = 5_000L
-        const val AIR_SESSION_MS = 20_000
+        const val AIR_SESSION_MS = 10_000
         const val MAX_EARLY_CHUNKS = 50
         const val START_GRACE_MS = 1_500L
         const val MANUAL_MIC_FALLBACK_MS = 1_200L

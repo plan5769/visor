@@ -305,6 +305,26 @@ class Brain(
         write(c, c.linesModel.ifBlank { c.answerModel }, system, exchanges, 300)
     }
 
+    /** Lightweight text-only translation for fixed-language offline-STT translate mode (zero audio tokens). */
+    internal suspend fun translateFast(text: String, sourceLang: String, targetLang: String): String = withContext(Dispatchers.IO) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return@withContext ""
+        val c = ready()
+        val fastModel = when {
+            c.provider == Provider.GEMINI -> c.linesModel.ifBlank { "gemini-2.5-flash-lite" }
+            else -> c.linesModel.ifBlank { c.answerModel }
+        }
+        val sys = "Translate from $sourceLang into natural spoken $targetLang only. " +
+            "Output only the short, direct translation with no commentary, quotes, or markdown. " +
+            "If the input is already in $targetLang or meaningless noise, output exactly [SKIP]."
+        val raw = runCatching {
+            write(c, fastModel, sys, clean, 120)
+        }.getOrElse {
+            write(c, c.answerModel, sys, clean, 120)
+        }.trim()
+        if (raw.equals("[SKIP]", ignoreCase = true) || raw.isBlank()) "" else raw
+    }
+
     /** The instructions, tool declarations and runner a live audio-to-audio session shares with text answers. */
     internal suspend fun liveTools(
         locale: Locale,
@@ -386,10 +406,10 @@ class Brain(
 
     /** What the model knows of the wearer, and how to keep it. */
     private fun memoryPrompt(): String {
-        val known = diary.memories.value.takeLast(8)
+        val known = diary.memories.value.takeLast(5)
         return " Use remember/forget only when asked or confirmed for lasting facts." +
             if (known.isEmpty()) "" else
-                " Memory: " + known.joinToString(" ") { "[${it.id}] ${it.text.take(80)}" }.take(600)
+                " Memory: " + known.joinToString(" ") { "[${it.id}] ${it.text.take(70)}" }.take(350)
     }
 
     /** A tool run for the model: remember or forget, or one of the person's servers'. What it is told back. */
@@ -1154,13 +1174,13 @@ class Brain(
         const val MAX_EXCHANGES = 2
         // A tool often looks something up, acts, then answers: room for a few of those.
         const val MAX_TOOL_ROUNDS = 3
-        const val MAX_TOOL_HELP = 70
-        const val MAX_TOOL_OUTPUT = 1_000
-        const val GLASSES_TOKENS = 250
+        const val MAX_TOOL_HELP = 45
+        const val MAX_TOOL_OUTPUT = 600
+        const val GLASSES_TOKENS = 160
         const val THINKING_TOKENS = 1_000
-        const val PHONE_TOKENS = 600
+        const val PHONE_TOKENS = 500
         const val SYSTEM_PROMPT =
-            "You are Visor, a smart glasses voice assistant. Reply in 1-3 short spoken sentences in the wearer's language. " +
+            "You are Visor, a smart glasses voice assistant. Reply in 1-2 brief, direct spoken sentences in the wearer's language unless asked for details. " +
                 "No markdown, lists, emoji, or status tags. Only claim actions after calling a tool. Put full details in save_memo content."
         const val PHONE_PROMPT =
             "You are Visor on the user's phone. Reply briefly in plain text in the user's language without markdown, emoji, or status tags. Only claim actions after calling a tool."

@@ -330,7 +330,11 @@ class Assistant(
             return true
         }
         val parsedLang = parseTranslateTarget(text)
-        val targetLang = if (parsedLang != null || isTranslateStartCommand(cleaned)) "자동" else null
+        val targetLang = when {
+            parsedLang != null -> parsedLang
+            isTranslateStartCommand(cleaned) -> normalizeTranslateLangTag(store.config.value.translateSourceLang)
+            else -> null
+        }
         if (targetLang != null) {
             if (liveAi.active && liveAi.manual && _translateMode.value && activeTranslateLang == targetLang) {
                 return true
@@ -521,19 +525,66 @@ class Assistant(
         }
     }
 
+    private fun normalizeTranslateLangTag(raw: String?): String {
+        val s = raw?.trim()?.lowercase().orEmpty()
+        return when {
+            s.isEmpty() || s == "auto" || s == "자동" -> "auto"
+            s.startsWith("ja") || "일본" in s || "japanese" in s -> "ja-JP"
+            s.startsWith("en") || "영어" in s || "english" in s -> "en-US"
+            s.startsWith("zh") || "중국" in s || "chinese" in s -> "zh-CN"
+            s.startsWith("ko") || "한국" in s || "korean" in s -> "ko-KR"
+            s.startsWith("es") || "스페인" in s || "spanish" in s -> "es-ES"
+            s.startsWith("fr") || "프랑스" in s || "french" in s -> "fr-FR"
+            s.startsWith("de") || "독일" in s || "german" in s -> "de-DE"
+            s.startsWith("vi") || "베트남" in s || "vietnamese" in s -> "vi-VN"
+            s.startsWith("th") || "태국" in s || "thai" in s -> "th-TH"
+            else -> raw?.trim().orEmpty().ifBlank { "auto" }
+        }
+    }
+
+    private fun translateLangKo(tag: String): String = when (normalizeTranslateLangTag(tag)) {
+        "auto" -> "자동 감지"
+        "ja-JP" -> "일본어"
+        "en-US" -> "영어"
+        "zh-CN" -> "중국어"
+        "ko-KR" -> "한국어"
+        "es-ES" -> "스페인어"
+        "fr-FR" -> "프랑스어"
+        "de-DE" -> "독일어"
+        "vi-VN" -> "베트남어"
+        "th-TH" -> "태국어"
+        else -> tag
+    }
+
+    private fun translateLangEn(tag: String): String = when (normalizeTranslateLangTag(tag)) {
+        "auto" -> "auto-detected foreign language"
+        "ja-JP" -> "Japanese"
+        "en-US" -> "English"
+        "zh-CN" -> "Chinese"
+        "ko-KR" -> "Korean"
+        "es-ES" -> "Spanish"
+        "fr-FR" -> "French"
+        "de-DE" -> "German"
+        "vi-VN" -> "Vietnamese"
+        "th-TH" -> "Thai"
+        else -> tag
+    }
+
     private fun parseTranslateTarget(text: String): String? {
         val cleaned = withoutWakeWord(text).trim()
-        if (cleaned.isEmpty() || !TRANSLATE_START_TRIGGER.matches(cleaned)) return null
+        if (cleaned.isEmpty() || isVisualOneShotTranslateRequest(cleaned) || !TRANSLATE_START_TRIGGER.matches(cleaned)) return null
         val s = cleaned.lowercase()
         return when {
-            "일본어" in s || "japanese" in s -> "일본어"
-            "중국어" in s || "chinese" in s -> "중국어"
-            "스페인어" in s || "spanish" in s -> "스페인어"
-            "프랑스어" in s || "french" in s -> "프랑스어"
-            "독일어" in s || "german" in s -> "독일어"
-            "베트남어" in s || "vietnamese" in s -> "베트남어"
-            "태국어" in s || "thai" in s -> "태국어"
-            else -> "영어"
+            "일본어" in s || "japanese" in s -> "ja-JP"
+            "중국어" in s || "chinese" in s -> "zh-CN"
+            "영어" in s || "english" in s -> "en-US"
+            "스페인어" in s || "spanish" in s -> "es-ES"
+            "프랑스어" in s || "french" in s -> "fr-FR"
+            "독일어" in s || "german" in s -> "de-DE"
+            "베트남어" in s || "vietnamese" in s -> "vi-VN"
+            "태국어" in s || "thai" in s -> "th-TH"
+            "자동" in s || "auto" in s -> "auto"
+            else -> null
         }
     }
 
@@ -543,7 +594,7 @@ class Assistant(
         RegexOption.IGNORE_CASE
     )
     private val EXTRA_TRANSLATE_START = Regex(
-        ".*((실시간\\s*)?(통역|번역)\\s*(모드)?\\s*(를|을)?\\s*(켜|키|시작|실행|열어|온|해)|translate\\s*mode\\s*(on|start)).*",
+        ".*((실시간\\s*)?통역\\s*(모드)?\\s*(를|을)?\\s*(켜|키|시작|실행|열어|온|해)|(실시간\\s*)?번역\\s*모드\\s*(를|을)?\\s*(켜|키|시작|실행|열어|온|해)|실시간\\s*번역\\s*(를|을)?\\s*(켜|키|시작|실행|열어|온|해)|(translate|interpreter)\\s*mode\\s*(on|start)).*",
         RegexOption.IGNORE_CASE
     )
     private val EXTRA_LIVE_EXIT = Regex(
@@ -557,8 +608,16 @@ class Assistant(
     private fun isLiveStartCommand(cleaned: String): Boolean =
         LIVE_AI_START_TRIGGER.matches(cleaned) || EXTRA_LIVE_START.matches(cleaned)
 
+    private val VISUAL_ONE_SHOT_TRANSLATE_EXCLUDE = Regex(
+        """(?:사진|찍어|찍어서|캡처|촬영|보는\s*거|보고\s*있는|눈앞|화면|간판|메뉴|글자|문서|영수증|이거\s*번역|저거\s*번역|읽어\s*줘|ocr|photo|picture|snapshot|camera|scan|read\s+this)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun isVisualOneShotTranslateRequest(text: String): Boolean =
+        VISUAL_ONE_SHOT_TRANSLATE_EXCLUDE.containsMatchIn(text)
+
     private fun isTranslateStartCommand(cleaned: String): Boolean =
-        TRANSLATE_START_TRIGGER.matches(cleaned) || EXTRA_TRANSLATE_START.matches(cleaned)
+        !isVisualOneShotTranslateRequest(cleaned) && (TRANSLATE_START_TRIGGER.matches(cleaned) || EXTRA_TRANSLATE_START.matches(cleaned))
 
     private fun shouldStartLiveAi(text: String): Boolean {
         val cleaned = withoutWakeWord(text).trim()
@@ -576,7 +635,7 @@ class Assistant(
         ears?.stop()
         ears = null
         val cleanedWords = withoutWakeWord(rawWords).trim()
-        val translateLang = if (parseTranslateTarget(rawWords) != null || isTranslateStartCommand(cleanedWords)) "자동" else null
+        val translateLang = if (!isVisualOneShotTranslateRequest(cleanedWords)) (parseTranslateTarget(rawWords) ?: if (isTranslateStartCommand(cleanedWords)) normalizeTranslateLangTag(store.config.value.translateSourceLang) else null) else null
         if (liveAi.active && liveAi.manual) {
             if (translateLang != null && _translateMode.value && activeTranslateLang == translateLang) return
             if (translateLang == null && !_translateMode.value) return
@@ -652,9 +711,9 @@ class Assistant(
     }
 
     /** Start dedicated real-time translate mode (auto-detect source -> Korean only) without altering saved Live AI model. */
-    fun startManualTranslate(targetLang: String = "자동", reason: String = "manual translate") {
-        if (liveAi.active && liveAi.manual && _translateMode.value && reason.startsWith("voice")) return
-        val fixedLang = "자동"
+    fun startManualTranslate(targetLang: String = "", reason: String = "manual translate") {
+        val fixedLang = normalizeTranslateLangTag(targetLang.ifBlank { store.config.value.translateSourceLang })
+        if (liveAi.active && liveAi.manual && _translateMode.value && activeTranslateLang == fixedLang && reason.startsWith("voice")) return
         val wasActive = liveAi.active
         val myEpoch = translateEpoch.incrementAndGet()
         translateTargetLang = fixedLang
@@ -2497,7 +2556,9 @@ class Assistant(
         val targetLang = translateTargetLang ?: activeTranslateLang.takeIf { _translateMode.value }
         translateTargetLang = null
         if (targetLang != null) {
-            activeTranslateLang = "자동" 
+            val srcTag = normalizeTranslateLangTag(targetLang.ifBlank { c.translateSourceLang })
+            val dstTag = normalizeTranslateLangTag(c.translateTargetLang).takeIf { it != "auto" } ?: "ko-KR"
+            activeTranslateLang = srcTag 
             _translateMode.value = true
             val myEpoch = translateEpoch.get()
             val trProvider = if (c.isManualFree) c.freeTranslateProvider else c.translateProvider
@@ -2543,23 +2604,26 @@ class Assistant(
                 vision = false,
                 webSearch = false,
             )
+            val srcEn = translateLangEn(srcTag)
+            val dstEn = translateLangEn(dstTag)
+            val srcKo = translateLangKo(srcTag)
+            val dstKo = translateLangKo(dstTag)
+            val targetIso = Locale.forLanguageTag(dstTag).language.ifBlank { "ko" }
+            val hasLocalTtsPack = LocalTtsManager.firstInstalledPack(context) != null
+            val useOfflineTranslate = srcTag != "auto" && c.translateOfflineStt && hasLocalTtsPack
             val isDedicatedTranslate = "translate" in translateModel.lowercase()
             val prompt = if (isDedicatedTranslate) {
-                "Translate all spoken speech into concise, natural Korean only. " +
-                    "Keep sentences short and direct, omit filler words, and use brief conversational endings without commentary or greetings."
+                val srcHint = if (srcTag == "auto") "all spoken foreign speech" else "spoken $srcEn speech"
+                "Translate $srcHint into concise, natural $dstEn only. Keep sentences short and direct, omit filler words, no commentary."
             } else {
-                "You are a real-time one-way simultaneous interpreter. " +
-                    "Automatically detect whatever foreign language is spoken (English, Japanese, Chinese, Spanish, etc.). " +
-                    "Always translate every non-Korean utterance strictly into natural Korean speech only. " +
-                    "Never speak in English, Japanese, or any language other than Korean. " +
-                    "Output only the Korean translation with no commentary, greetings, questions, or replies to instructions. " +
-                    "If the speech is already Korean, background noise, or unintelligible, stay silent and output nothing."
+                val srcHint = if (srcTag == "auto") "Auto-detect the foreign language." else "Listen for $srcEn speech."
+                "You are a simultaneous interpreter. $srcHint Translate strictly into natural $dstEn only, with no commentary or replies. Stay silent if already $dstEn or noise."
             }
             val toolset = brain.liveTools(locale, prompt, hasCamera = false, capturePhoto = null, includeTools = false)
-            val dirLabel = "자동 감지 → 한국어"
+            val dirLabel = "$srcKo → $dstKo" + if (useOfflineTranslate) " [오프라인STT+텍스트]" else ""
             say("Translate mode: opening $translateModel ($dirLabel)")
             val translatePlayout = LiveAudioPlayout()
-            val spokenCue = "번역모드가 켜졌습니다."
+            val spokenCue = if (srcTag == "auto") "통역모드가 켜졌습니다." else "${srcKo} 통역모드가 켜졌습니다."
             val session = LiveModelSession(
                 scope,
                 translateConfig,
@@ -2577,8 +2641,11 @@ class Assistant(
                 },
                 systemPromptOverride = prompt,
                 onUserTranscript = ::handleLiveUserSpeech,
-                localSynthesizer = if (translateConfig.liveProvider?.let { liveProtocolFor(it, translateModel) } == LiveProtocol.GEMINI) null else ::synthesizeLocalLive,
-                translationTargetCode = "ko",
+                localSynthesizer = if (hasLocalTtsPack) { t -> synthesizeLocalLive(t, 1.25f) } else null,
+                translationTargetCode = targetIso,
+                offlineSttContext = if (useOfflineTranslate) context else null,
+                offlineSttLocale = if (useOfflineTranslate) Locale.forLanguageTag(srcTag) else null,
+                offlineTranslator = if (useOfflineTranslate) { t -> brain.translateFast(t, srcEn, dstEn) } else null,
             )
             activeLiveSession = session
             session.onSessionReady = { playLiveEntryFeedback(translatePlayout, session, spokenCue) }
@@ -2623,7 +2690,7 @@ class Assistant(
                 onFailed(detail)
             },
             onUserTranscript = ::handleLiveUserSpeech,
-            localSynthesizer = if (protocol == LiveProtocol.GEMINI) null else ::synthesizeLocalLive,
+            localSynthesizer = if (LocalTtsManager.firstInstalledPack(context) != null) { t -> synthesizeLocalLive(t) } else null,
         )
         activeLiveSession = session
         session.onSessionReady = {
@@ -2719,7 +2786,7 @@ class Assistant(
         val now = System.currentTimeMillis()
         if (now - lastExitCueAtMs < 800L) return
         lastExitCueAtMs = now
-        val msg = if (wasTranslate) "번역모드가 꺼졌습니다." else "라이브 모드가 꺼졌습니다."
+        val msg = if (wasTranslate) "통역모드가 꺼졌습니다." else "라이브 모드가 꺼졌습니다."
         say("Mode cue (off): $msg ($reason)")
         scope.launch(Dispatchers.IO) {
             val cueNow = System.currentTimeMillis()
@@ -2759,7 +2826,7 @@ class Assistant(
             val waitStart = System.currentTimeMillis()
             if (liveAi.manual) {
                 while (activeLiveSession === session && System.currentTimeMillis() - waitStart < 2_200L) {
-                    if (liveAi.hsActive || (liveAi.localMicActive && !liveAi.usingCommAudio)) break
+                    if (liveAi.hsActive || liveAi.s0MicSeen || (liveAi.localMicActive && !liveAi.usingCommAudio)) break
                     kotlinx.coroutines.delay(40L)
                 }
             }
@@ -2957,7 +3024,7 @@ class Assistant(
         }
 
         override fun recordTxPcm(pcmBytes: ByteArray, rate: Int) {
-            if (pcmBytes.isEmpty() || rate <= 0) return
+            if (!store.config.value.diagWavEnabled || pcmBytes.isEmpty() || rate <= 0) return
             synchronized(wavLock) {
                 if (diagClosed) return
                 var buf = diagTxBuf
@@ -3000,6 +3067,7 @@ class Assistant(
         }
 
         private fun flushDiagWavs() {
+            if (!store.config.value.diagWavEnabled) return
             val snap = synchronized(wavLock) {
                 if (diagClosed) return
                 diagClosed = true
@@ -3197,10 +3265,12 @@ class Assistant(
         }
 
         override fun pushAudio(turnId: String, samples: ShortArray, rate: Int, question: String, answer: String) {
-            if (!turnId.startsWith("cue-")) recordRxPcm(samples, rate)
+            if (!turnId.startsWith("cue-") && store.config.value.diagWavEnabled) recordRxPcm(samples, rate)
             val burst = synchronized(lock) {
                 val cur = activeBurst
-                if (cur != null && !cur.closing && cur.turnId == turnId && !cur.interrupted) {
+                if (turnId.startsWith("cue-") && cur != null && !cur.closing && !cur.turnId.startsWith("cue-") && !cur.interrupted) {
+                    null
+                } else if (cur != null && !cur.closing && cur.turnId == turnId && !cur.interrupted) {
                     if (question.isNotEmpty()) cur.question = question
                     if (answer.isNotEmpty()) cur.answer = answer
                     cur
@@ -3217,7 +3287,7 @@ class Assistant(
                         it.start()
                     }
                 }
-            }
+            } ?: return
             burst.chunks.trySend(samples)
         }
 
@@ -3925,9 +3995,9 @@ class Assistant(
     }
 
     /** The answer as audio: Cloud/Gemini TTS whenever selected or configured, with no silent fallback to phone TTS. */
-    private suspend fun synthesizeLocalLive(text: String): SpeechPcm {
+    private suspend fun synthesizeLocalLive(text: String, speed: Float = 1.0f): SpeechPcm {
         val c = store.config.value
-        return LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, text)
+        return LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, text, speedMultiplier = speed)
     }
 
     private suspend fun synthesise(text: String, locale: Locale): List<OpusPacket> {

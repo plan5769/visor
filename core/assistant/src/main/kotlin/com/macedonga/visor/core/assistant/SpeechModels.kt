@@ -140,6 +140,12 @@ object SpeechModels {
     /** The model to hear [locale] with: its own if held, else a held one of the same language, else its own. */
     private fun normTag(tag: String): String = tag.trim().replace('_', '-').lowercase(Locale.ROOT)
 
+    fun isInstalled(tag: String): Boolean {
+        val target = normTag(tag)
+        if (target.isEmpty()) return false
+        return installed.any { normTag(it) == target }
+    }
+
     fun pick(locale: Locale): String {
         val wanted = speechTag(locale)
         val normWanted = normTag(wanted)

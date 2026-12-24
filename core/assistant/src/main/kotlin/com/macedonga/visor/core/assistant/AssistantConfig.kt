@@ -94,6 +94,10 @@ data class AssistantConfig(
     val freeTranslateBaseUrl: String = "https://api.openai.com/v1",
     val freeTranslateModel: String = "",
     val freeTranslateVoice: String = "",
+    val translateSourceLang: String = "auto",
+    val translateTargetLang: String = "ko-KR",
+    val translateOfflineStt: Boolean = true,
+    val diagWavEnabled: Boolean = false,
 ) {
     /** True when the auxiliary OCI / custom OpenAI-compatible server URL is configured. */
     val hasOciServer: Boolean get() = phraseBaseUrl.isNotBlank()
@@ -554,6 +558,10 @@ class AssistantConfigStore(context: Context) {
             .putString("free_translate_base_url", next.freeTranslateBaseUrl)
             .putString("free_translate_model", next.freeTranslateModel)
             .putString("free_translate_voice", next.freeTranslateVoice)
+            .putString("translate_source_lang", next.translateSourceLang)
+            .putString("translate_target_lang", next.translateTargetLang)
+            .putBoolean("translate_offline_stt", next.translateOfflineStt)
+            .putBoolean("diag_wav_enabled", next.diagWavEnabled)
             .putString("key_switch_mode", next.keySwitchMode.name)
             .putBoolean("auto_key_switch", next.autoKeySwitch)
             .putInt("key_retry_minutes", next.keyRetryMinutes)
@@ -628,6 +636,10 @@ class AssistantConfigStore(context: Context) {
             freeTranslateBaseUrl = prefs.getString("free_translate_base_url", d.freeTranslateBaseUrl).orEmpty(),
             freeTranslateModel = prefs.getString("free_translate_model", d.freeTranslateModel).orEmpty(),
             freeTranslateVoice = prefs.getString("free_translate_voice", d.freeTranslateVoice).orEmpty(),
+            translateSourceLang = prefs.getString("translate_source_lang", d.translateSourceLang).orEmpty().ifBlank { "auto" },
+            translateTargetLang = prefs.getString("translate_target_lang", d.translateTargetLang).orEmpty().ifBlank { "ko-KR" },
+            translateOfflineStt = prefs.getBoolean("translate_offline_stt", d.translateOfflineStt),
+            diagWavEnabled = prefs.getBoolean("diag_wav_enabled", d.diagWavEnabled),
             autoKeySwitch = prefs.getBoolean("auto_key_switch", d.autoKeySwitch),
             keyRetryMinutes = prefs.getInt("key_retry_minutes", d.keyRetryMinutes).coerceIn(1, 240),
             model = prefs.getString("model", d.model).orEmpty(),

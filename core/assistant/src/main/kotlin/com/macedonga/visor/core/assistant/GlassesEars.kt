@@ -40,6 +40,8 @@ class GlassesEars(
     private val onConfidence: (Float) -> Unit = {},
     /** Keep the decoded 16 kHz audio for [wav], even if the phone cannot run speech recognition. */
     private val keepAudio: Boolean = false,
+    /** Prefer on-device speech recognition whenever available (e.g. offline fixed-language translate). */
+    private val preferOnDevice: Boolean = false,
 ) {
     private val main = Handler(Looper.getMainLooper())
 
@@ -133,6 +135,8 @@ class GlassesEars(
     private var partialCount = 0
     @Volatile
     private var segEndCount = 0
+    @Volatile
+    private var listenStarted = false
 
     /** From now on audio is taken; the recogniser starts on the main thread and reads what was queued meanwhile. */
     fun start() {
@@ -155,13 +159,21 @@ class GlassesEars(
         }
         accepting = true
         recognizing = canRecognize
-        if (canRecognize) main.post { listen() }
+        listenStarted = false
+    }
+
+    private fun ensureListeningStarted() {
+        if (recognizing && !listenStarted && !closed) {
+            listenStarted = true
+            main.post { listen() }
+        }
     }
 
     /** One chunk from the glasses' s0 microphone stream. */
     fun hear(chunk: ByteArray) {
         if (!accepting) return
         micChunks++
+        ensureListeningStarted()
         decoder?.decode(chunk, ::take)
     }
 
@@ -192,6 +204,7 @@ class GlassesEars(
     /** 16 kHz 16-bit mono PCM, from the glasses' microphone as a headset rather than from s0. */
     fun hearPcm(samples: ShortArray) {
         if (!accepting) return
+        ensureListeningStarted()
         take(samples, headsetMs)
         headsetMs += samples.size * 1000L / RATE
     }
@@ -202,7 +215,7 @@ class GlassesEars(
         accepting = false
         decoder?.drain(::take)
         decoder?.reportOdd()
-        if (recognizing) {
+        if (recognizing && listenStarted) {
             if (!queue.offer(END)) onProblem("ears finish END dropped (queue full, drops=$queueDrops)")
         } else {
             main.post { close() }
@@ -270,7 +283,7 @@ class GlassesEars(
         val (read, write) = ParcelFileDescriptor.createPipe().also { pipe = it; readEnd = it[0] }
         // On the phone if it holds the language, else the phone's usual recogniser.
         // Prefer standard network/hybrid recognizer for higher Korean accuracy; fall back to on-device only if needed.
-        val onDevice = noMatchFallbackUsed && tag !in notOnDevice && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+        val onDevice = (preferOnDevice || noMatchFallbackUsed || SpeechModels.isInstalled(tag)) && tag !in notOnDevice && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
         val r = recognizer ?: (
             if (onDevice) SpeechRecognizer.createOnDeviceSpeechRecognizer(context) else SpeechRecognizer.createSpeechRecognizer(context)
             ).also {

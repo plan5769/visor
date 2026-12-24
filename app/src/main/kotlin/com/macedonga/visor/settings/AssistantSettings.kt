@@ -652,7 +652,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                                 val normalized = normalizeGeminiVoiceId(activeLiveVoice)
                                 if (normalized.isEmpty()) {
                                     val followId = normalizeGeminiVoiceId(config.ttsVoice).ifBlank { "Kore" }
-                                    if (isLocalLiveVoice(activeLiveVoice)) "자동 전환 ($followId)" else "일반 모델 따라가기 ($followId)"
+                                    if (isLocalLiveVoice(activeLiveVoice)) "로컬 오프라인 TTS" else "일반 모델 따라가기 ($followId)"
                                 } else {
                                     koreanVoicePreset(normalized)?.label ?: normalized
                                 }
@@ -744,7 +744,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                     } else null,
                     if (trProvider != null) row {
                         val trVoiceValue = when {
-                            isLocalLiveVoice(activeTranslateVoice) -> "자동 전환 (모델 네이티브)"
+                            isLocalLiveVoice(activeTranslateVoice) -> "로컬 오프라인 TTS (1.25x)"
                             trProvider == Provider.GEMINI -> {
                                 val normalized = normalizeGeminiVoiceId(activeTranslateVoice)
                                 if (normalized.isEmpty()) {
@@ -776,6 +776,36 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                             onClick = { sheet = "translate_voice" },
                         )
                     } else null,
+                    row {
+                        ValueRow(
+                            "통역 출발 언어",
+                            translateLangLabel(config.translateSourceLang),
+                            sub = if (config.translateSourceLang == "auto") "자동 감지 (Live 스트림 + 무음 VAD 차단)" else "고정 언어 (오프라인 STT + 텍스트 번역 절약 가능)",
+                            onClick = { sheet = "translate_source_lang" },
+                        )
+                    },
+                    row {
+                        ValueRow(
+                            "통역 도착 언어",
+                            translateLangLabel(config.translateTargetLang),
+                            sub = "통역 결과를 들려줄 언어",
+                            onClick = { sheet = "translate_target_lang" },
+                        )
+                    },
+                    row {
+                        ToggleRow(
+                            "고정 언어 오프라인 STT 절약 모드 (오디오 토큰 0)",
+                            config.translateOfflineStt,
+                            { on -> model.store.update { it.copy(translateOfflineStt = on) } },
+                        )
+                    },
+                    row {
+                        ToggleRow(
+                            "진단 WAV 녹음 저장 (디버그 전용)",
+                            config.diagWavEnabled,
+                            { on -> model.store.update { it.copy(diagWavEnabled = on) } },
+                        )
+                    },
                 )
             }
         }
@@ -1380,6 +1410,75 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                     },
                     onDismiss = { sheet = null },
                 )
+            }
+        }
+        "translate_source_lang" -> {
+            TranslateLangSheet(
+                title = "통역 출발 언어",
+                options = TRANSLATE_SOURCE_OPTIONS,
+                current = config.translateSourceLang,
+                onPick = { code ->
+                    model.store.update { it.copy(translateSourceLang = code) }
+                    if (code != "auto") {
+                        com.macedonga.visor.core.assistant.SpeechModels.prepare(context, java.util.Locale.forLanguageTag(code)) {}
+                    }
+                },
+                onDismiss = { sheet = null },
+            )
+        }
+        "translate_target_lang" -> {
+            TranslateLangSheet(
+                title = "통역 도착 언어",
+                options = TRANSLATE_TARGET_OPTIONS,
+                current = config.translateTargetLang,
+                onPick = { code -> model.store.update { it.copy(translateTargetLang = code) } },
+                onDismiss = { sheet = null },
+            )
+        }
+    }
+}
+
+private val TRANSLATE_SOURCE_OPTIONS = listOf(
+    "auto" to "자동 감지",
+    "ja-JP" to "일본어 (ja-JP)",
+    "en-US" to "영어 (en-US)",
+    "zh-CN" to "중국어 (zh-CN)",
+    "es-ES" to "스페인어 (es-ES)",
+    "fr-FR" to "프랑스어 (fr-FR)",
+    "de-DE" to "독일어 (de-DE)",
+    "vi-VN" to "베트남어 (vi-VN)",
+    "th-TH" to "태국어 (th-TH)",
+)
+
+private val TRANSLATE_TARGET_OPTIONS = listOf(
+    "ko-KR" to "한국어 (ko-KR)",
+    "en-US" to "영어 (en-US)",
+    "ja-JP" to "일본어 (ja-JP)",
+    "zh-CN" to "중국어 (zh-CN)",
+)
+
+private fun translateLangLabel(code: String): String =
+    TRANSLATE_SOURCE_OPTIONS.firstOrNull { it.first.equals(code, ignoreCase = true) }?.second
+        ?: TRANSLATE_TARGET_OPTIONS.firstOrNull { it.first.equals(code, ignoreCase = true) }?.second
+        ?: code.ifBlank { "자동 감지" }
+
+@Composable
+private fun TranslateLangSheet(
+    title: String,
+    options: List<Pair<String, String>>,
+    current: String,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    VisorSheet(onDismiss) {
+        SheetTitle(title)
+        LazyColumn(Modifier.heightIn(max = 520.dp)) {
+            items(options.size) { i ->
+                val (code, label) = options[i]
+                ModelRow(label, code.takeIf { it != "auto" }, current.equals(code, ignoreCase = true)) {
+                    onPick(code)
+                    onDismiss()
+                }
             }
         }
     }

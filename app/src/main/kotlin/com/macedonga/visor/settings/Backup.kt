@@ -183,6 +183,8 @@ class Backups @Inject constructor(
             .put("translateModel", a.translateModel).put("translateVoice", a.translateVoice)
             .put("freeTranslateProvider", a.freeTranslateProvider?.name.orEmpty()).put("freeTranslateBaseUrl", a.freeTranslateBaseUrl)
             .put("freeTranslateModel", a.freeTranslateModel).put("freeTranslateVoice", a.freeTranslateVoice)
+            .put("translateSourceLang", a.translateSourceLang).put("translateTargetLang", a.translateTargetLang)
+            .put("translateOfflineStt", a.translateOfflineStt).put("diagWavEnabled", a.diagWavEnabled)
             .put("phraseBaseUrl", a.phraseBaseUrl).put("phraseModel", a.phraseModel)
         if (includeKeys) {
             assistantJson
@@ -454,6 +456,10 @@ class Backups @Inject constructor(
                     translateBaseUrl = o.optString("translateBaseUrl", it.translateBaseUrl),
                     translateModel = o.optString("translateModel", it.translateModel),
                     translateVoice = o.optString("translateVoice", it.translateVoice),
+                    translateSourceLang = o.optString("translateSourceLang", it.translateSourceLang),
+                    translateTargetLang = o.optString("translateTargetLang", it.translateTargetLang),
+                    translateOfflineStt = o.optBoolean("translateOfflineStt", it.translateOfflineStt),
+                    diagWavEnabled = o.optBoolean("diagWavEnabled", it.diagWavEnabled),
                     freeTranslateProvider = if (o.has("freeTranslateProvider")) {
                         o.optString("freeTranslateProvider").takeIf { s -> s.isNotEmpty() }
                             ?.let { s -> runCatching { Provider.valueOf(s) }.getOrNull() }

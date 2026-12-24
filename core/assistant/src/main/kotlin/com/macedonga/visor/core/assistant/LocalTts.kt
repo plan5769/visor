@@ -364,6 +364,7 @@ object LocalTtsManager {
         voiceId: String,
         text: String,
         allowFallback: Boolean = true,
+        speedMultiplier: Float = 1.0f,
     ): SpeechPcm {
         val cleanText = text.trim()
         if (cleanText.isEmpty()) throw SpeechError("읽을 텍스트가 비어 있습니다")
@@ -375,7 +376,8 @@ object LocalTtsManager {
                 ?: throw SpeechError("설치된 오프라인 TTS 모델이 없습니다. 설정에서 먼저 다운로드하세요.")
             else -> throw SpeechError("선택한 오프라인 TTS 모델이 설치되어 있지 않습니다.")
         }
-        val cacheKey = "${pack.id}:${pack.defaultLang}:${pack.defaultSpeed}:${pack.defaultNumSteps}:${voiceId.trim().ifEmpty { "0" }}:$cleanText"
+        val effectiveSpeed = (pack.defaultSpeed * speedMultiplier).coerceIn(0.75f, 1.65f)
+        val cacheKey = "${pack.id}:${pack.defaultLang}:$effectiveSpeed:${pack.defaultNumSteps}:${voiceId.trim().ifEmpty { "0" }}:$cleanText"
         if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] }?.let { return it }
         return withContext(Dispatchers.Default) {
             engineMutex.withLock {
@@ -389,7 +391,7 @@ object LocalTtsManager {
                         LocalTtsArch.SUPERTONIC -> {
                             val genConfig = GenerationConfig().apply {
                                 this.sid = sid
-                                this.speed = pack.defaultSpeed
+                                this.speed = effectiveSpeed
                                 this.numSteps = pack.defaultNumSteps
                                 this.extra = mapOf(
                                     "lang" to pack.defaultLang,
@@ -399,7 +401,7 @@ object LocalTtsManager {
                             }
                             engine.generateWithConfig(cleanText, genConfig)
                         }
-                        LocalTtsArch.VITS_MIMIC3 -> engine.generate(cleanText, sid, pack.defaultSpeed)
+                        LocalTtsArch.VITS_MIMIC3 -> engine.generate(cleanText, sid, effectiveSpeed)
                     }
                 } catch (e: UnsatisfiedLinkError) {
                     releaseLocked()

@@ -1,6 +1,8 @@
 package com.macedonga.visor.core.assistant
 
+import android.content.Context
 import com.macedonga.visor.core.assistant.mcp.ToolAction
+import kotlinx.coroutines.channels.Channel
 import com.macedonga.visor.core.connection.objects
 import java.net.URLEncoder
 import java.util.Base64
@@ -94,19 +96,35 @@ internal class LiveModelSession(
     private val onUserTranscript: (String) -> Boolean = { false },
     private val localSynthesizer: (suspend (String) -> SpeechPcm)? = null,
     private val translationTargetCode: String = "ko",
+    private val offlineSttContext: Context? = null,
+    private val offlineSttLocale: Locale? = null,
+    private val offlineTranslator: (suspend (String) -> String)? = null,
 ) {
     @Volatile private var lastCommandTurn: Any? = null
     private val provider = checkNotNull(config.liveProvider) { "no live provider set" }
     private val model = config.effectiveLiveModel
     private val protocol = liveProtocolFor(provider, model)
-    private val forceNativeGemini = protocol == LiveProtocol.GEMINI
-    private val voice = if (forceNativeGemini && isLocalLiveVoice(config.liveVoice)) {
+    private val isDedicatedTranslate = "translate" in model.lowercase()
+    private val useOfflineSttTranslate =
+        offlineSttContext != null && offlineSttLocale != null && offlineTranslator != null && localSynthesizer != null
+    private val useLocalTts = (useOfflineSttTranslate || isLocalLiveVoice(config.liveVoice)) && localSynthesizer != null
+    private val voice = if (protocol == LiveProtocol.GEMINI && isLocalLiveVoice(config.liveVoice)) {
         normalizeGeminiVoiceId(config.ttsVoice).ifBlank { "Kore" }
     } else {
         config.effectiveLiveVoice
     }
-    private val useLocalTts = !forceNativeGemini && isLocalLiveVoice(config.liveVoice) && localSynthesizer != null
     @Volatile private var localTtsJob: Job? = null
+    private var offlineEars: GlassesEars? = null
+    private val uplinkVad = VoiceActivityGate(sampleRate = 16_000, hangoverMs = 1_800L)
+    private val vadPreroll = ArrayDeque<ShortArray>()
+    private var vadPrerollSamples = 0
+    @Volatile private var lastUplinkSendAtMs: Long = 0L
+    @Volatile private var lastVoiceActivityAtMs: Long = 0L
+    private val vadSkippedChunks = AtomicInteger(0)
+    private val pendingTtsText = StringBuilder()
+    private var streamedTtsInTurn = false
+    private val ttsQueue = Channel<Triple<String, String, String>>(Channel.UNLIMITED)
+    private var ttsWorkerJob: Job? = null
     private val key = config.effectiveLiveKey
     private val api = config.effectiveLiveApi
     private val vision = config.vision && provider != Provider.GROK
@@ -159,7 +177,7 @@ internal class LiveModelSession(
         if (now - prev >= 8_000L && lastUplinkLogMs.compareAndSet(prev, now)) {
             val vFrames = sentVideoFrames.getAndSet(0)
             val vAgeMs = if (lastVideoSentAtMs > 0L) now - lastVideoSentAtMs else -1L
-            playout.note("Live AI uplink: sent=${sentChunks.getAndSet(0)} muted=${mutedChunks.getAndSet(0)} vFrames=$vFrames vAgeMs=$vAgeMs")
+            playout.note("Live AI uplink: sent=${sentChunks.getAndSet(0)} muted=${mutedChunks.getAndSet(0)} vadSkip=${vadSkippedChunks.getAndSet(0)} vFrames=$vFrames vAgeMs=$vAgeMs")
         }
     }
 
@@ -254,12 +272,82 @@ internal class LiveModelSession(
     private val pendingCalls = LinkedHashMap<String, CallSpec>()
     private val handledCallIds: MutableSet<String> = Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
 
-    /** Opens the WebSocket and waits for the session handshake (`setupComplete`, `session.started`, or `session.updated`). */
+    private fun startTtsWorkerIfNeeded() {
+        if (!useLocalTts || ttsWorkerJob != null) return
+        val synth = localSynthesizer ?: return
+        ttsWorkerJob = scope.launch {
+            for ((turnId, q, text) in ttsQueue) {
+                if (closed.get()) break
+                if (text.isEmpty()) {
+                    playout.finishAudio(turnId)
+                    continue
+                }
+                try {
+                    val pcm = synth(text)
+                    if (closed.get() || pcm.samples.isEmpty()) continue
+                    val durMs = (pcm.samples.size * 1000L) / pcm.rate.coerceAtLeast(1)
+                    val muteMs = durMs + 380L
+                    muteInputUntilMs = maxOf(muteInputUntilMs, System.currentTimeMillis() + muteMs)
+                    playout.note("Live AI: local TTS (${text.length} chars, ${pcm.rate}Hz, ${LocalTtsManager.lastGainStats}, mute=${muteMs}ms)")
+                    playout.pushAudio(turnId, pcm.samples, pcm.rate, q, text)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (e: Exception) {
+                    playout.note("Live AI: local TTS failed (${e.message})")
+                }
+            }
+        }
+    }
+
+    private fun handleOfflineTranslateUtterance(rawText: String) {
+        val text = rawText.trim()
+        if (text.isEmpty() || closed.get()) return
+        if (onUserTranscript(text)) return
+        val translator = offlineTranslator ?: return
+        val turnId = "tr-${UUID.randomUUID()}"
+        val started = System.currentTimeMillis()
+        scope.launch {
+            try {
+                playout.note("Live AI offlineIn: "$text"")
+                val translated = translator(text).trim()
+                if (closed.get() || translated.isEmpty()) return@launch
+                playout.note("Live AI offlineOut: "$translated" (${System.currentTimeMillis() - started}ms)")
+                playout.recordTurn(turnId, started, text, translated, null, emptyList(), emptyList())
+                ttsQueue.trySend(Triple(turnId, text, translated))
+                ttsQueue.trySend(Triple(turnId, text, ""))
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (e: Exception) {
+                playout.note("Live AI offline translate failed: ${e.message}")
+            }
+        }
+    }
+
+    /** Opens the WebSocket (or offline STT translate pipeline) and waits for readiness. */
     suspend fun start() {
         try {
+            startTtsWorkerIfNeeded()
+            if (useOfflineSttTranslate) {
+                val ctx = checkNotNull(offlineSttContext)
+                val srcLocale = checkNotNull(offlineSttLocale)
+                SpeechModels.prepare(ctx, srcLocale, playout::note)
+                offlineEars = GlassesEars(
+                    ctx,
+                    srcLocale,
+                    onUtterance = { text, _, _ -> handleOfflineTranslateUtterance(text) },
+                    onProblem = { playout.note("Live AI offlineEars: $it") },
+                    preferOnDevice = true,
+                ).also { it.start() }
+                ready = true
+                lastUplinkSendAtMs = System.currentTimeMillis()
+                readyDeferred.complete(Unit)
+                playout.note("Live AI: offline-STT translate listening (${srcLocale.toLanguageTag()} -> $translationTargetCode, zero audio tokens)")
+                onSessionReady?.invoke()
+                return
+            }
             connect(resuming = false)
             withTimeout(HANDSHAKE_TIMEOUT_MS) { readyDeferred.await() }
-            if (vision && "translate" !in model.lowercase()) {
+            if (vision && !isDedicatedTranslate) {
                 videoJob = scope.launch { refreshFrames() }
             }
         } catch (e: Throwable) {
@@ -271,11 +359,53 @@ internal class LiveModelSession(
     /** 16 kHz mono PCM from the glasses' s0 Opus microphone stream. */
     fun hearPcm16k(samples: ShortArray) {
         if (closed.get() || samples.isEmpty()) return
+        val now = System.currentTimeMillis()
+        if (useOfflineSttTranslate) {
+            if (now < muteInputUntilMs) {
+                mutedChunks.incrementAndGet()
+                maybeLogUplink()
+                return
+            }
+            val speechActive = uplinkVad.onPcmFrame(samples, now) || uplinkVad.isSpeechActive(now)
+            if (speechActive) lastVoiceActivityAtMs = now
+            val outSamples = uplinkVad.boostIfQuiet(samples, speechActive)
+            offlineEars?.hearPcm(outSamples)
+            return
+        }
         val bytes = synchronized(micLock) {
-            val resampled = micResampler.push(samples)
-            if (resampled.isEmpty()) return
-            micStaging += pcmToBytes(resampled)
-            if (micStaging.size < minSendBytes) return
+            if (now < muteInputUntilMs) {
+                vadPreroll.clear()
+                vadPrerollSamples = 0
+                mutedChunks.incrementAndGet()
+                maybeLogUplink()
+                return
+            }
+            val speechHit = uplinkVad.onPcmFrame(samples, now)
+            val speechActive = speechHit || uplinkVad.isSpeechActive(now)
+            val needKeepalive = ready && lastUplinkSendAtMs > 0L && (now - lastUplinkSendAtMs) >= VAD_KEEPALIVE_MS
+            if (!speechActive && !needKeepalive) {
+                vadPreroll.addLast(samples.copyOf())
+                vadPrerollSamples += samples.size
+                while (vadPrerollSamples > VAD_PREROLL_MAX_SAMPLES && vadPreroll.isNotEmpty()) {
+                    vadPrerollSamples -= vadPreroll.removeFirst().size
+                }
+                vadSkippedChunks.incrementAndGet()
+                maybeLogUplink()
+                return
+            }
+            if (speechActive) {
+                lastVoiceActivityAtMs = now
+                while (vadPreroll.isNotEmpty()) {
+                    val pre = uplinkVad.boostIfQuiet(vadPreroll.removeFirst(), true)
+                    val resPre = micResampler.push(pre)
+                    if (resPre.isNotEmpty()) micStaging += pcmToBytes(resPre)
+                }
+                vadPrerollSamples = 0
+            }
+            val toFeed = if (speechActive) uplinkVad.boostIfQuiet(samples, true) else samples
+            val resampled = micResampler.push(toFeed)
+            if (resampled.isNotEmpty()) micStaging += pcmToBytes(resampled)
+            if (micStaging.isEmpty() || (!needKeepalive && micStaging.size < minSendBytes)) return
             val chunk = micStaging
             micStaging = ByteArray(0)
             if (!ready) {
@@ -300,10 +430,17 @@ internal class LiveModelSession(
         idleTurnJob?.cancel()
         localTtsJob?.cancel()
         localTtsJob = null
+        ttsWorkerJob?.cancel()
+        ttsWorkerJob = null
+        ttsQueue.close()
+        offlineEars?.stop()
+        offlineEars = null
         synchronized(micLock) {
             earlyAudio.clear()
             earlyBytes = 0
             micStaging = ByteArray(0)
+            vadPreroll.clear()
+            vadPrerollSamples = 0
         }
         if (!readyDeferred.isCompleted) {
             readyDeferred.completeExceptionally(CancellationException("LiveModelSession closed"))
@@ -444,6 +581,7 @@ internal class LiveModelSession(
             earlyBytes = 0
             copy
         }
+        lastUplinkSendAtMs = System.currentTimeMillis()
         readyDeferred.complete(Unit)
         playout.note("Live AI: $model is listening")
         onSessionReady?.invoke()
@@ -471,6 +609,7 @@ internal class LiveModelSession(
             LiveProtocol.OPENAI_REALTIME -> JSONObject().put("type", "input_audio_buffer.append").put("audio", b64)
         }
         socket.send(msg.toString())
+        lastUplinkSendAtMs = System.currentTimeMillis()
         sentChunks.incrementAndGet()
         maybeLogUplink()
     }
@@ -494,19 +633,23 @@ internal class LiveModelSession(
     private suspend fun refreshFrames() {
         if (!vision) return
         while (scope.isActive && !closed.get()) {
-            val jpeg = runCatching { frameProvider() }.getOrNull()
-            if (jpeg != null) {
-                latestFrame = jpeg
-                val socket = ws
-                if (protocol == LiveProtocol.GEMINI && ready && socket != null) {
-                    val b64 = Base64.getEncoder().encodeToString(jpeg)
-                    val msg = JSONObject().put(
-                        "realtimeInput",
-                        JSONObject().put("video", JSONObject().put("mimeType", "image/jpeg").put("data", b64)),
-                    )
-                    socket.send(msg.toString())
-                    lastVideoSentAtMs = System.currentTimeMillis()
-                    sentVideoFrames.incrementAndGet()
+            val now = System.currentTimeMillis()
+            val recentlySpoke = lastVoiceActivityAtMs > 0L && (now - lastVoiceActivityAtMs) <= 15_000L
+            if (lastVideoSentAtMs == 0L || recentlySpoke) {
+                val jpeg = runCatching { frameProvider() }.getOrNull()
+                if (jpeg != null) {
+                    latestFrame = jpeg
+                    val socket = ws
+                    if (protocol == LiveProtocol.GEMINI && ready && socket != null) {
+                        val b64 = Base64.getEncoder().encodeToString(jpeg)
+                        val msg = JSONObject().put(
+                            "realtimeInput",
+                            JSONObject().put("video", JSONObject().put("mimeType", "image/jpeg").put("data", b64)),
+                        )
+                        socket.send(msg.toString())
+                        lastVideoSentAtMs = System.currentTimeMillis()
+                        sentVideoFrames.incrementAndGet()
+                    }
                 }
             }
             delay(GEMINI_VIDEO_INTERVAL_MS)
@@ -571,7 +714,7 @@ internal class LiveModelSession(
             .put("inputAudioTranscription", JSONObject())
             .put("outputAudioTranscription", JSONObject())
         if (!isLiveTranslate) {
-            setup.put("contextWindowCompression", JSONObject().put("triggerTokens", "3000").put("slidingWindow", JSONObject().put("targetTokens", "1500")))
+            setup.put("contextWindowCompression", JSONObject().put("triggerTokens", "1800").put("slidingWindow", JSONObject().put("targetTokens", "900")))
             setup.put("sessionResumption", JSONObject().apply { resumptionHandle?.let { put("handle", it) } })
         }
         if (tools.length() > 0) setup.put("tools", tools)
@@ -856,6 +999,25 @@ internal class LiveModelSession(
                 }
                 outTrLog?.let(playout::note)
                 appendAssistantTranscript(delta, replace = false)
+                if (useLocalTts) {
+                    var readySentence: Triple<String, String, String>? = null
+                    synchronized(stateLock) {
+                        pendingTtsText.append(delta)
+                        val curText = pendingTtsText.toString()
+                        val endIdx = curText.indexOfLast { it == '.' || it == '?' || it == '!' || it == '。' || it == '？' || it == '！' || it == '
+' }
+                        if (endIdx >= 1) {
+                            val piece = curText.substring(0, endIdx + 1).trim()
+                            pendingTtsText.delete(0, endIdx + 1)
+                            if (piece.isNotEmpty()) {
+                                val turn = currentTurn ?: TurnState(photo = if (vision) latestFrame else null).also { currentTurn = it }
+                                streamedTtsInTurn = true
+                                readySentence = Triple(turn.id, turn.question.toString().trim(), piece)
+                            }
+                        }
+                    }
+                    readySentence?.let { ttsQueue.trySend(it) }
+                }
             }
             sc.optJSONObject("modelTurn")?.optJSONArray("parts")?.objects()?.forEach { part ->
                 val textPart = part.optString("text")
@@ -1265,6 +1427,14 @@ internal class LiveModelSession(
 
     private fun emitPcmBytes(raw: ByteArray, rate: Int) {
         if (useLocalTts || raw.isEmpty() || closed.get()) return
+        if (isDedicatedTranslate) {
+            val hasOutText = synchronized(stateLock) {
+                val t = currentTurn
+                (t != null && !t.done && t.answer.isNotBlank()) ||
+                    (diagLastOutTrAtMs > 0L && System.currentTimeMillis() - diagLastOutTrAtMs < 1_500L)
+            }
+            if (!hasOutText) return
+        }
         val samples: ShortArray
         val turnId: String
         val q: String
@@ -1365,27 +1535,25 @@ internal class LiveModelSession(
         }
         if (q.isNotEmpty()) playout.note("Live AI heard: \"$q\"")
         if (useLocalTts) {
-            val synth = localSynthesizer
-            if (synth != null && a.isNotEmpty() && !closed.get()) {
-                localTtsJob?.cancel()
-                localTtsJob = scope.launch {
-                    try {
-                        val pcm = synth(a)
-                        if (closed.get() || pcm.samples.isEmpty()) return@launch
-                        val durMs = (pcm.samples.size * 1000L) / pcm.rate.coerceAtLeast(1)
-                        val muteMs = durMs + 450L
-                        muteInputUntilMs = maxOf(muteInputUntilMs, System.currentTimeMillis() + muteMs)
-                        playout.note("Live AI: local TTS (${a.length} chars, ${pcm.rate}Hz, ${LocalTtsManager.lastGainStats}, mute=${muteMs}ms)")
-                        playout.pushAudio(turnId, pcm.samples, pcm.rate, q, a)
-                        playout.finishAudio(turnId)
-                    } catch (cancel: CancellationException) {
-                        throw cancel
-                    } catch (e: Exception) {
-                        playout.note("Live AI: local TTS failed (${e.message})")
-                    }
-                }
-            } else if (a.isEmpty()) {
+            val (tail, hadStreamed) = synchronized(stateLock) {
+                val rem = pendingTtsText.toString().trim()
+                pendingTtsText.setLength(0)
+                val was = streamedTtsInTurn
+                streamedTtsInTurn = false
+                rem to was
+            }
+            val toSpeak = when {
+                tail.isNotEmpty() -> tail
+                !hadStreamed && a.isNotEmpty() -> a
+                else -> ""
+            }
+            if (toSpeak.isNotEmpty() && !closed.get()) {
+                ttsQueue.trySend(Triple(turnId, q, toSpeak))
+            } else if (!hadStreamed && a.isEmpty()) {
                 playout.note("Live AI: empty outputTranscription (local TTS skipped)")
+            }
+            if ((toSpeak.isNotEmpty() || hadStreamed) && !closed.get()) {
+                ttsQueue.trySend(Triple(turnId, q, ""))
             }
             return
         }
@@ -1396,7 +1564,10 @@ internal class LiveModelSession(
         idleTurnJob?.cancel()
         localTtsJob?.cancel()
         localTtsJob = null
+        while (ttsQueue.tryReceive().isSuccess) Unit
         val interruptedQ = synchronized(stateLock) {
+            pendingTtsText.setLength(0)
+            streamedTtsInTurn = false
             carryByte = -1
             val cur = currentTurn
             val q = cur?.question?.toString()?.trim().orEmpty()
@@ -1435,7 +1606,9 @@ internal class LiveModelSession(
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
         const val DEFAULT_GPT_LIVE_BACKEND = "gpt-6-luna"
         const val HANDSHAKE_TIMEOUT_MS = 12_000L
-        const val GEMINI_VIDEO_INTERVAL_MS = 6_000L
+        const val GEMINI_VIDEO_INTERVAL_MS = 12_000L
+        const val VAD_KEEPALIVE_MS = 85_000L
+        const val VAD_PREROLL_MAX_SAMPLES = 16_000 * 400 / 1000
         const val MAX_TOOL_OUTPUT = 1_000
         const val GPT_LIVE_AUDIO_IDLE_MS = 650L
         const val MIN_VISION_GAP_MS = 2_500L
