@@ -217,7 +217,6 @@ class Brain(
         val nowStamp = " It is ${ZonedDateTime.now().format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH))}."
         val baseSystem = (if (audience == Audience.PHONE) PHONE_PROMPT else SYSTEM_PROMPT) +
             (if (audience == Audience.GLASSES) " The glasses are set to ${locale.getDisplayLanguage(Locale.ENGLISH)}." else "") +
-            MODEL_TOOLS_PROMPT +
             (if (isSynthesis) SYNTHESIS_PROMPT else "") +
             memoryPrompt() +
             phoneTools.prompt + handsetTools.prompt +
@@ -525,8 +524,6 @@ class Brain(
     private fun specs(c: AssistantConfig, turn: Turn): List<Triple<String, String, JSONObject>> = buildList {
         add(Triple("remember", REMEMBER_HELP, schema("fact", FACT_HELP)))
         add(Triple("forget", FORGET_HELP, schema("id", "The fact's id.")))
-        add(Triple(ACTIVE_MODEL_TOOL, ACTIVE_MODEL_HELP, NO_INPUT))
-        add(Triple(SEARCH_MODELS_TOOL, SEARCH_MODELS_HELP, SEARCH_MODELS_SCHEMA))
         if (turn.synthesis && config().hasOciServer) {
             add(Triple(EXTERNAL_AI_TOOL, EXTERNAL_AI_HELP, EXTERNAL_AI_SCHEMA))
         }
@@ -1160,40 +1157,28 @@ class Brain(
             if (out.optString("type") == "object" && props == null) out.remove("required")
             return out
         }
-        const val MAX_EXCHANGES = 4
+        const val MAX_EXCHANGES = 2
         // A tool often looks something up, acts, then answers: room for a few of those.
         const val MAX_TOOL_ROUNDS = 3
-        const val MAX_TOOL_HELP = 200
-        const val GLASSES_TOKENS = 400
+        const val MAX_TOOL_HELP = 70
+        const val GLASSES_TOKENS = 250
         const val THINKING_TOKENS = 4_000
-        const val PHONE_TOKENS = 900
+        const val PHONE_TOKENS = 600
         const val SYSTEM_PROMPT =
-            "You are the voice assistant in a pair of Meta smart glasses, run by the wearer's own app, Visor. " +
-                "Everything you write is spoken aloud through the glasses' speakers, so answer in one to three short, " +
-                "natural sentences unless asked for more. No lists, markdown, emoji, URLs or citations. " +
-                "Reply in the language the wearer speaks. When an image is attached, it is what the wearer is looking at " +
-                "through the glasses' camera right now." + " Never write bracketed status tags like [Visor: ...] or [OCI · ..., done], and never say you saved, searched or changed something unless you called a tool for it in this turn." + " Keep spoken replies to 1-3 short sentences, but when calling save_memo or note tools, write the full detailed analysis, key facts, and context into the tool content argument rather than just a short topic."
+            "You are Visor, a smart glasses voice assistant. Reply in 1-3 short spoken sentences in the wearer's language. " +
+                "No markdown, lists, emoji, or status tags. Only claim actions after calling a tool. Put full details in save_memo content."
         const val PHONE_PROMPT =
-            "You are the assistant of a person who wears Meta smart glasses, run by their own app, Visor. Right now " +
-                "they are writing to you in the app on their phone, often to continue what they asked the glasses; your " +
-                "answer is shown there as text, not spoken. Be direct and brief: a few short paragraphs at most, plain " +
-                "text without markdown or emoji. Reply in the language they write in." + " Never write bracketed status tags like [Visor: ...] or [OCI · ..., done], and never say you saved, searched or changed something unless you called a tool for it in this turn."
+            "You are Visor on the user's phone. Reply briefly in plain text in the user's language without markdown, emoji, or status tags. Only claim actions after calling a tool."
         const val REMEMBER_HELP = "Keep a lasting fact about the wearer for later conversations."
         const val FORGET_HELP = "Drop a fact you remember that is wrong or outdated, or that the wearer asks you to forget."
         const val FACT_HELP = "One short sentence addressed to the wearer, in their language, e.g. \"Your sister is called Giulia.\""
         const val END_TOOL = "end_conversation"
         const val PHOTO_TOOL = "look_at_view"
         const val NO_PHOTO = "This model cannot see what the wearer sees. If the question needs it, say so briefly."
-        const val PHOTO_HELP = "Look at what the wearer sees through the glasses. Use it when their question " +
-            "needs the current view, such as identifying something, reading text or describing their surroundings. " +
-            "Use it whenever the wearer asks to take a photo and describe, explain, or read what they see. Do not use it for general knowledge or a request only to save a photo without describing it. The result includes the image; answer from it. " +
-            "For a photo to keep, use take_photo instead. At most one camera request per question."
-        const val END_HELP = "After each answer the glasses keep listening for another question. Call this when the wearer is " +
-            "done: they say no, that's all, thanks, stop or goodbye, or they turn down what you offered. The glasses then " +
-            "stop listening after this answer. Still answer, in a few words."
+        const val PHOTO_HELP = "Capture and analyze the current glasses view. Use take_photo to only save."
+        const val END_HELP = "End listening when the wearer says thanks, stop, or goodbye."
         val NO_INPUT: JSONObject get() = JSONObject().put("type", "object").put("properties", JSONObject())
-        const val END_PROMPT = " After each answer the glasses keep listening. When the wearer thanks you, says goodbye, " +
-            "says they need nothing more or turns down what you offered, call end_conversation and answer in a few words."
+        const val END_PROMPT = " Call end_conversation when the wearer is done or says goodbye."
 
         fun schema(field: String, help: String): JSONObject = JSONObject().put("type", "object")
             .put("properties", JSONObject().put(field, JSONObject().put("type", "string").put("description", help)))
