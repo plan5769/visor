@@ -308,10 +308,10 @@ internal class LiveModelSession(
         val started = System.currentTimeMillis()
         scope.launch {
             try {
-                playout.note("Live AI offlineIn: "$text"")
+                playout.note("Live AI offlineIn: \"$text\"")
                 val translated = translator(text).trim()
                 if (closed.get() || translated.isEmpty()) return@launch
-                playout.note("Live AI offlineOut: "$translated" (${System.currentTimeMillis() - started}ms)")
+                playout.note("Live AI offlineOut: \"$translated\" (${System.currentTimeMillis() - started}ms)")
                 playout.recordTurn(turnId, started, text, translated, null, emptyList(), emptyList())
                 ttsQueue.trySend(Triple(turnId, text, translated))
                 ttsQueue.trySend(Triple(turnId, text, ""))
@@ -1004,8 +1004,7 @@ internal class LiveModelSession(
                     synchronized(stateLock) {
                         pendingTtsText.append(delta)
                         val curText = pendingTtsText.toString()
-                        val endIdx = curText.indexOfLast { it == '.' || it == '?' || it == '!' || it == '。' || it == '？' || it == '！' || it == '
-' }
+                        val endIdx = curText.indexOfLast { it == '.' || it == '?' || it == '!' || it == '。' || it == '？' || it == '！' || it == '\n' }
                         if (endIdx >= 1) {
                             val piece = curText.substring(0, endIdx + 1).trim()
                             pendingTtsText.delete(0, endIdx + 1)
