@@ -212,7 +212,7 @@ class Assistant(
             startLiveModelSession(locale, onFailed)
 
         override fun cameraOn() {
-            if (!_translateMode.value && store.config.value.activeLiveConfig.vision) camera.on()
+            // Real-time BLE streaming (svc51350) is disabled; Live AI uses on-demand ev73 single-shot photos.
         }
 
         override fun cameraOff() {
@@ -275,21 +275,31 @@ class Assistant(
     )
 
     private fun turnOnLiveCamera(reason: String) {
-        if (liveCameraOn || _translateMode.value) return
-        liveCameraOn = true
-        val requestedAt = System.currentTimeMillis()
-        val sessionRef = activeLiveSession
-        camera.on()
-        sessionRef?.sendContextNote("[System] Camera was turned ON ($reason). Wait for actual JPEG frames before describing anything.")
-        say("Live AI camera turned on ($reason)")
-        scope.launch {
-            delay(25_000L)
-            if (liveCameraOn && activeLiveSession === sessionRef && (sessionRef?.lastVideoAtMs() ?: 0L) < requestedAt) {
-                liveCameraOn = false
-                camera.off()
-                sessionRef?.sendContextNote("[System] Camera stream failed to open (0 frames received). Camera is OFF; tell the wearer briefly that the glasses camera could not connect.")
-                say("Live AI camera watchdog: 0 frames after 25s; rolled back to OFF")
+        // Real-time camera streaming disabled; look_at_view uses single-shot ev73 photo capture.
+        say("Live AI camera stream skipped ($reason); use look_at_view single-shot photo")
+    }
+
+    private suspend fun captureLivePhoto(): ByteArray? {
+        val l = link ?: return null
+        val m0 = l.m0 ?: return null
+        val interaction = UUID.randomUUID().toString()
+        val waiting = PendingImage(interaction)
+        pending = waiting
+        try {
+            val request = ThriftWriter().bool(1, false).bool(2, true).bool(3, false).str(4, interaction).done()
+            val failed = runCatching {
+                l.mux.send(m0, netEvent(EV_REMOTE_IMAGE_CAPTURE_REQUEST, request), messageType = MT_NET_EVENT)
+            }.exceptionOrNull()
+            if (failed != null) {
+                say("Live AI photo: ev73 send failed: ${failed.message}")
+                return null
             }
+            say("Live AI photo: asked glasses with ev73")
+            val image = withTimeoutOrNull(PHOTO_WAIT_MS) { waiting.image.await() }
+            if (image == null) say("Live AI photo: no photo arrived in ${PHOTO_WAIT_MS / 1000}s")
+            return image
+        } finally {
+            if (pending === waiting) pending = null
         }
     }
 
@@ -2538,18 +2548,14 @@ class Assistant(
         }
         val protocol = liveProtocolFor(provider, liveCfg.effectiveLiveModel)
         liveCameraOn = false
-        val frameGrabber: suspend () -> ByteArray? = {
-            if (!liveCameraOn) null else runCatching { liveFrame() }.getOrNull()?.let(::toModelJpeg)
-        }
         val hasCamera = liveCfg.vision && provider != Provider.GROK
-        val capturePhoto = if (hasCamera && protocol != LiveProtocol.GEMINI) frameGrabber else null
-        val note = when {
-            provider == Provider.GROK && liveCfg.vision ->
-                LIVE_AI_BRIEF.trim() + " This voice model cannot see the camera view; if the wearer asks about what they see, say so briefly."
-            !liveCfg.vision ->
-                "This is Live AI: a continuous spoken conversation. Camera use is turned off." +
-                    if (liveAiDetailed()) LIVE_AI_DETAILED else LIVE_AI_BRIEF
-            else -> liveAiNote() + " Camera state is OFF at start (0 frames received). Never claim the camera is always on or describe what you see unless liveCameraOn is true and JPEG frames are actually arriving. If asked whether the camera is on while OFF, answer strictly that it is OFF."
+        val capturePhoto: (suspend () -> ByteArray?)? = if (hasCamera) {
+            { captureLivePhoto() }
+        } else null
+        val note = if (hasCamera) {
+            "Single-shot photo analysis is available via look_at_view."
+        } else {
+            "Camera is off."
         }
         val toolset = brain.liveTools(locale, note, hasCamera = hasCamera, capturePhoto = capturePhoto, cameraAction = cameraAction)
         val livePlayout = LiveAudioPlayout()
@@ -2561,7 +2567,7 @@ class Assistant(
             locale,
             toolset,
             livePlayout,
-            if (hasCamera) frameGrabber else noFrame,
+            noFrame,
             onSessionFailed = { detail ->
                 playToneCue(livePlayout, intArrayOf(440, 311), isError = true)
                 onFailed(detail)

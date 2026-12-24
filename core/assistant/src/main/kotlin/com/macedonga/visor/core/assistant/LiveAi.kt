@@ -213,31 +213,20 @@ internal class LiveAi(
         // If s0 mic chunks do not arrive shortly (e.g. started from Home button), fall back to phone/headset AudioRecord.
         manualMicJob?.cancel()
         if (!active || interaction != id) return
-        val airId = UUID.randomUUID().toString()
         keepalive?.cancel()
-        keepalive = scope.launch {
-            host.note("Live AI: starting manual keepalive (air=$airId)")
-            for ((event, body) in serverHello(airId)) {
-                if (!active || interaction != id) return@launch
-                host.event(event, body)
-                delay(20)
-            }
-            if (!active || interaction != id) return@launch
-            keepAirSession("AsrStartListening", airId)
-            keepAlive(airId, allowManual = true)
-        }
+        keepalive = null
         manualMicJob = scope.launch(Dispatchers.IO) {
-            delay(350L)
+            delay(MANUAL_MIC_FALLBACK_MS)
             var tryBt = true
             while (scope.isActive && active && manual && interaction == id) {
+                if (lastS0MicAtMs > 0L && System.currentTimeMillis() - lastS0MicAtMs < S0_IDLE_FALLBACK_MS) {
+                    delay(400L)
+                    continue
+                }
                 val res = captureLocalMic(id, tryBt)
                 if (res == MIC_DONE) break
                 if (res == MIC_FALLBACK_PHONE) {
                     tryBt = false
-                    if (lastS0MicAtMs > 0L && System.currentTimeMillis() - lastS0MicAtMs < S0_IDLE_FALLBACK_MS) {
-                        delay(400L)
-                        continue
-                    }
                 }
                 delay(500L)
             }

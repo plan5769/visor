@@ -329,41 +329,25 @@ class Brain(
             }
         }
         val c = config()
-        val box = try {
-            hub.toolbox { server, t ->
-                val isOci = server.toString().contains("oci", ignoreCase = true) || t.name.startsWith("oci__", ignoreCase = true)
-                !isOci && t.name != "web_search"
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            Toolbox(emptyList(), "")
-        }
-        val apps = appTools.tools()
-        val described = glasses?.described()
+        val box = Toolbox(emptyList(), "")
+        val apps = emptyList<AppTool>()
+        val described = null
         val seed = Turn(box, glasses = described, capturePhoto = capturePhoto, cameraAction = cameraAction, apps = apps)
-        val allSpecs = specs(c, seed).filterNot { (name, _, _) ->
-            name == ACTIVE_MODEL_TOOL || name == SEARCH_MODELS_TOOL
-        }
-        val system = SYSTEM_PROMPT +
-            " It is ${ZonedDateTime.now().format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH))}." +
-            " The glasses are set to ${locale.getDisplayLanguage(Locale.ENGLISH)}." +
-            memoryPrompt() +
-            " Use declared tools for phone, contact, message, media, glasses, and OCI tasks without asking first when requested; claim an action succeeded only when its tool says so." +
-            box.prompt +
-            (if (capturePhoto != null) PHOTO_PROMPT else "") +
-            (if (note.isNotBlank()) " $note" else "") +
-            if (c.instructions.isNotBlank()) " " + c.instructions else ""
+        val allowedLiveTools = setOf(PHOTO_TOOL, "take_photo", "weather", "media_control")
+        val allSpecs = specs(c, seed).filter { (name, _, _) -> name in allowedLiveTools }
+        val system = "You are Visor on smart glasses. Reply concisely in Korean for speech. " +
+            "Now: ${ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ENGLISH))}. " +
+            (if (capturePhoto != null) "Call look_at_view when asked to see or analyze what is in front of the wearer. " else "") +
+            (if (note.isNotBlank()) note.take(180) else "")
         val openAi = JSONArray()
         val gemini = JSONArray()
-        val disabledLiveTools = setOf("call", "send_text", "messages", "reply_message", "recent_calls")
         for ((name, help, schema) in allSpecs) {
-            if (name in disabledLiveTools) continue
+            val shortHelp = help.take(80)
             openAi.put(
-                JSONObject().put("type", "function").put("name", name).put("description", help)
+                JSONObject().put("type", "function").put("name", name).put("description", shortHelp)
                     .put("parameters", JSONObject(schema.toString()).apply { remove("\$schema") }),
             )
-            gemini.put(JSONObject().put("name", name).put("description", help.take(MAX_TOOL_HELP)).apply { geminiSchema(schema)?.let { put("parameters", it) } })
+            gemini.put(JSONObject().put("name", name).put("description", shortHelp).apply { geminiSchema(schema)?.let { put("parameters", it) } })
         }
         LiveToolset(system, openAi, gemini) { rawName, input, latestFrame ->
             withContext(Dispatchers.IO) {

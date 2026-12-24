@@ -233,9 +233,23 @@ internal class LiveModelSession(
         }
     }
 
+    @Volatile private var voiceHangoverFrames = 0
+
     /** 16 kHz mono PCM from the glasses' s0 Opus microphone stream. */
     fun hearPcm16k(samples: ShortArray) {
         if (closed.get() || samples.isEmpty()) return
+        var peak = 0
+        for (s in samples) {
+            val a = kotlin.math.abs(s.toInt())
+            if (a > peak) peak = a
+        }
+        if (peak >= 400) {
+            voiceHangoverFrames = 15
+        } else if (voiceHangoverFrames > 0) {
+            voiceHangoverFrames--
+        } else {
+            return
+        }
         val bytes = synchronized(micLock) {
             val resampled = micResampler.push(samples)
             if (resampled.isEmpty()) return
@@ -769,6 +783,7 @@ internal class LiveModelSession(
             scope.launch {
                 try {
                     val responses = JSONArray()
+                    var attachedPhoto: ByteArray? = null
                     for (call in calls) {
                         val name = call.optString("name")
                         val id = call.optString("id")
@@ -776,14 +791,26 @@ internal class LiveModelSession(
                         val args = call.optJSONObject("args") ?: JSONObject()
                         val outcome = runToolAndRecord(name, args)
                         if (id.isNotEmpty() && id in cancelledToolIds) continue
+                        if (outcome.photo != null) attachedPhoto = outcome.photo
                         val res = JSONObject()
                             .put("name", name)
                             .put("response", JSONObject().put(if (outcome.result.isError) "error" else "result", outcome.result.text))
                         if (id.isNotEmpty()) res.put("id", id)
                         responses.put(res)
                     }
-                    if (!closed.get() && ws === targetSocket && responses.length() > 0) {
-                        targetSocket.send(JSONObject().put("toolResponse", JSONObject().put("functionResponses", responses)).toString())
+                    if (!closed.get() && ws === targetSocket) {
+                        attachedPhoto?.let { jpeg ->
+                            val b64 = Base64.getEncoder().encodeToString(jpeg)
+                            val mediaMsg = JSONObject().put(
+                                "realtimeInput",
+                                JSONObject().put("video", JSONObject().put("mimeType", "image/jpeg").put("data", b64)),
+                            )
+                            targetSocket.send(mediaMsg.toString())
+                            lastVideoSentAtMs = System.currentTimeMillis()
+                        }
+                        if (responses.length() > 0) {
+                            targetSocket.send(JSONObject().put("toolResponse", JSONObject().put("functionResponses", responses)).toString())
+                        }
                     }
                 } catch (e: CancellationException) {
                     throw e
