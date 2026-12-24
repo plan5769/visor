@@ -311,7 +311,7 @@ class Brain(
 
     internal suspend fun translateFast(text: String, sourceLang: String, targetLang: String): String = withContext(Dispatchers.IO) {
         val clean = text.trim()
-        val norm = clean.lowercase().replace(Regex("[\p{Punct}\s]+"), "")
+        val norm = clean.lowercase().replace(Regex("\\p{Punct}\\s+"), "")
         if (norm.length < 2) return@withContext ""
         val now = System.currentTimeMillis()
         if (norm == lastTranslateInputNorm && (now - lastTranslateAtMs) < 3_500L) return@withContext ""
