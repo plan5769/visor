@@ -3400,9 +3400,7 @@ class Assistant(
                     if (!useAdaptiveSpeed) {
                         runCatching {
                             if (track.playbackParams.speed != 1.0f) {
-                                track.playbackParams = android.media.PlaybackParams()
-                                    .setSpeed(1.0f)
-                                    .setPitch(1.0f)
+                                track.playbackParams = android.media.PlaybackParams().setSpeed(1.0f).setPitch(1.0f)
                             }
                         }
                     }
@@ -3455,233 +3453,201 @@ class Assistant(
                             if (trackBroken) break
                         }
                     } else {
-                        val targetSpeed = 1.25f
-                        val catchupSpeed = 1.40f
-                        val prebufferFrames = (rate.toLong() * 750L) / 1000L
-                        val prebufferMaxWaitMs = 600L
-                        val speedUpMs = 340L
-                        val speedDownMs = 180L
-                        val catchupMs = 850L
-                        val kotlinQueue = kotlin.collections.ArrayDeque<ShortArray>()
-                        var headChunk: ShortArray? = null
-                        var headOff = 0
-                        var kotlinQueuedFrames = 0L
-                        var inTrackFrames = 0L
-                        var lastHead = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(0L)
-                        var burstActive = false
-                        var playingBurst = false
-                        var burstStartMs = 0L
-                        var lastSpeechMs = 0L
-                        var consecQuiet = 0
-                        var inputClosed = false
+                        withContext(Dispatchers.IO) {
+                            val targetSpeed = 1.30f
+                            val catchupSpeed = 1.45f
+                            val prebufferFrames = (rate.toLong() * 750L) / 1000L
+                            val prebufferMaxWaitMs = 580L
+                            val speedUpMs = 550L
+                            val speedDownMs = 240L
+                            val catchupMs = 950L
+                            val maxTrackFrames = if (trCap > 0) trCap.toLong() * 2L else rate.toLong()
+                            val kotlinQueue = kotlin.collections.ArrayDeque<ShortArray>()
+                            var headChunk: ShortArray? = null
+                            var headOff = 0
+                            var kotlinQueuedFrames = 0L
+                            var inTrackFrames = 0L
+                            var lastHead = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(0L)
+                            var burstActive = false
+                            var playingBurst = false
+                            var burstStartMs = 0L
+                            var consecQuiet = 0
+                            var inputClosed = false
 
-                        fun isQuietChunk(pcm: ShortArray): Boolean {
-                            var peak = 0
-                            var sumSq = 0.0
-                            for (sample in pcm) {
-                                val v = kotlin.math.abs(sample.toInt())
-                                if (v > peak) peak = v
-                                sumSq += v.toDouble() * v.toDouble()
-                            }
-                            val rms = kotlin.math.sqrt(sumSq / pcm.size.coerceAtLeast(1))
-                            return rms < 40.0 && peak < 180
-                        }
-
-                        fun updatePlaybackHead() {
-                            val curHead = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(lastHead)
-                            val delta = (curHead - lastHead) and 0xFFFFFFFFL
-                            lastHead = curHead
-                            if (delta in 1L..(rate.toLong() * 5L)) {
-                                inTrackFrames = (inTrackFrames - delta).coerceAtLeast(0L)
-                            }
-                        }
-
-                        fun applySpeed(want: Float, force: Boolean = false) {
-                            if (!speedSupported) return
-                            if (!force && kotlin.math.abs(want - curSpeed) < 0.01f) return
-                            val nowMs = System.currentTimeMillis()
-                            if (!force && nowMs - lastSpeedChangeMs < 200L) return
-                            val applied = runCatching {
-                                track.playbackParams = android.media.PlaybackParams()
-                                    .setSpeed(want)
-                                    .setPitch(1.0f)
-                                    .setAudioFallbackMode(android.media.PlaybackParams.AUDIO_FALLBACK_MODE_FAIL)
-                                track.playbackParams.speed
-                            }
-                            applied.onSuccess { actual ->
-                                if (kotlin.math.abs(want - curSpeed) >= 0.01f) speedSwitches++
-                                curSpeed = actual
-                                lastSpeedChangeMs = nowMs
-                                if (speedSwitches <= 6 || force) {
-                                    val bufMsNow = (kotlinQueuedFrames + inTrackFrames) * 1000L / rate.coerceAtLeast(1)
-                                    say("Live AI speed: want=$want actual=$actual bufMs=$bufMsNow sw=$speedSwitches")
+                            fun isQuietChunk(pcm: ShortArray): Boolean {
+                                var peak = 0
+                                var sumSq = 0.0
+                                for (sample in pcm) {
+                                    val v = kotlin.math.abs(sample.toInt())
+                                    if (v > peak) peak = v
+                                    sumSq += v.toDouble() * v.toDouble()
                                 }
-                            }.onFailure { err ->
-                                speedSupported = false
-                                curSpeed = 1.0f
-                                say("Live AI speed: unsupported (${err.javaClass.simpleName}: ${err.message}); staying 1.0x")
+                                val rms = kotlin.math.sqrt(sumSq / pcm.size.coerceAtLeast(1))
+                                return rms < 40.0 && peak < 180
                             }
-                        }
 
-                        fun handleIncoming(pcm: ShortArray) {
-                            if (pcm.isEmpty()) return
-                            val chunkNow = System.currentTimeMillis()
-                            if (lastChunkAtMs > 0L) {
-                                val gap = chunkNow - lastChunkAtMs
-                                if (gap > maxGapMs) maxGapMs = gap
+                            fun startBurstPlayback() {
+                                playingBurst = true
+                                if (track.playState != AudioTrack.PLAYSTATE_PLAYING) runCatching { track.play() }
+                                lastHead = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(0L)
+                                inTrackFrames = 0L
                             }
-                            lastChunkAtMs = chunkNow
-                            chunkCount++
-                            val cMs = (pcm.size * 1000L / rate.coerceAtLeast(1)).toInt()
-                            if (cMs < minChunkMs) minChunkMs = cMs
-                            if (cMs > maxChunkMs) maxChunkMs = cMs
-                            if (chunkNow - lastStatLogMs >= 5_000L) {
-                                lastStatLogMs = chunkNow
-                                val curU = runCatching { track.underrunCount }.getOrDefault(-1)
-                                val deltaU = if (startUnderruns >= 0 && curU >= 0) curU - startUnderruns else -1
-                                val sentMsNow = sentSamples * 1000L / rate.coerceAtLeast(1)
-                                say("Live AI audioStat: sentMs=$sentMsNow chunks=$chunkCount chunkMs=$minChunkMs..$maxChunkMs underruns=$deltaU maxGapMs=$maxGapMs spd=${String.format(Locale.US, "%.2f", curSpeed)} sw=$speedSwitches skipSil=$skippedSil")
-                            }
-                            val quiet = isQuietChunk(pcm)
-                            if (!quiet) {
-                                consecQuiet = 0
-                                lastSpeechMs = chunkNow
-                                if (!burstActive) {
-                                    burstActive = true
-                                    playingBurst = false
-                                    burstStartMs = chunkNow
+
+                            fun updatePlaybackHead() {
+                                val curHead = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(lastHead)
+                                val delta = (curHead - lastHead) and 0xFFFFFFFFL
+                                lastHead = curHead
+                                if (delta in 1L..(rate.toLong() * 5L)) {
+                                    inTrackFrames = (inTrackFrames - delta).coerceIn(0L, maxTrackFrames)
                                 }
-                                kotlinQueue.addLast(pcm)
-                                kotlinQueuedFrames += pcm.size
-                            } else {
-                                consecQuiet++
-                                if (burstActive && consecQuiet == 1) {
+                            }
+
+                            fun applySpeed(want: Float, force: Boolean = false) {
+                                if (!speedSupported) return
+                                if (!force && kotlin.math.abs(want - curSpeed) < 0.01f) return
+                                val nowMs = System.currentTimeMillis()
+                                if (!force && want > 1.0f && nowMs - lastSpeedChangeMs < 200L) return
+                                val applied = runCatching {
+                                    track.playbackParams = android.media.PlaybackParams()
+                                        .setSpeed(want).setPitch(1.0f)
+                                        .setAudioFallbackMode(android.media.PlaybackParams.AUDIO_FALLBACK_MODE_FAIL)
+                                    track.playbackParams.speed
+                                }.recoverCatching {
+                                    track.playbackParams = android.media.PlaybackParams().setSpeed(want).setPitch(1.0f)
+                                    track.playbackParams.speed
+                                }
+                                applied.onSuccess { actual ->
+                                    if (kotlin.math.abs(want - curSpeed) >= 0.01f) speedSwitches++
+                                    curSpeed = actual
+                                    lastSpeedChangeMs = nowMs
+                                    if (speedSwitches <= 8 || force) {
+                                        val bufMsNow = (kotlinQueuedFrames + inTrackFrames) * 1000L / rate.coerceAtLeast(1)
+                                        say("Live AI speed: want=$want actual=$actual bufMs=$bufMsNow sw=$speedSwitches")
+                                    }
+                                }.onFailure { err ->
+                                    speedSupported = false
+                                    curSpeed = 1.0f
+                                    say("Live AI speed: unsupported (${err.javaClass.simpleName}: ${err.message}); staying 1.0x")
+                                }
+                            }
+
+                            fun handleIncoming(pcm: ShortArray) {
+                                if (pcm.isEmpty()) return
+                                val chunkNow = System.currentTimeMillis()
+                                if (lastChunkAtMs > 0L) {
+                                    val gap = chunkNow - lastChunkAtMs
+                                    if (gap > maxGapMs) maxGapMs = gap
+                                }
+                                lastChunkAtMs = chunkNow
+                                chunkCount++
+                                val cMs = (pcm.size * 1000L / rate.coerceAtLeast(1)).toInt()
+                                if (cMs < minChunkMs) minChunkMs = cMs
+                                if (cMs > maxChunkMs) maxChunkMs = cMs
+                                if (chunkNow - lastStatLogMs >= 5_000L) {
+                                    lastStatLogMs = chunkNow
+                                    val curU = runCatching { track.underrunCount }.getOrDefault(-1)
+                                    val deltaU = if (startUnderruns >= 0 && curU >= 0) curU - startUnderruns else -1
+                                    val sentMsNow = sentSamples * 1000L / rate.coerceAtLeast(1)
+                                    val spdStr = String.format(java.util.Locale.US, "%.2f", curSpeed)
+                                    say("Live AI audioStat: sentMs=$sentMsNow chunks=$chunkCount chunkMs=$minChunkMs..$maxChunkMs underruns=$deltaU maxGapMs=$maxGapMs spd=$spdStr sw=$speedSwitches skipSil=$skippedSil")
+                                }
+                                if (!isQuietChunk(pcm)) {
+                                    consecQuiet = 0
+                                    if (!burstActive) {
+                                        burstActive = true
+                                        playingBurst = false
+                                        burstStartMs = chunkNow
+                                    }
                                     kotlinQueue.addLast(pcm)
                                     kotlinQueuedFrames += pcm.size
-                                    if (!playingBurst) {
-                                        playingBurst = true
-                                        lastHead = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(0L)
+                                } else {
+                                    consecQuiet++
+                                    if (burstActive && consecQuiet == 1) {
+                                        kotlinQueue.addLast(pcm)
+                                        kotlinQueuedFrames += pcm.size
+                                        if (!playingBurst) startBurstPlayback()
+                                    } else {
+                                        skippedSil++
+                                    }
+                                }
+                            }
+
+                            say("Live AI speed: enabled target=$targetSpeed catchup=$catchupSpeed prebufMs=750")
+                            while (!interrupted && !trackBroken) {
+                                val first: ShortArray? = if (!inputClosed) {
+                                    if (!burstActive && headChunk == null && kotlinQueue.isEmpty()) {
+                                        val res = chunks.receiveCatching()
+                                        if (res.isClosed) { inputClosed = true; null } else res.getOrNull()
+                                    } else {
+                                        val imm = chunks.tryReceive()
+                                        if (imm.isSuccess) imm.getOrNull()
+                                        else if (imm.isClosed) { inputClosed = true; null }
+                                        else {
+                                            val polled = kotlinx.coroutines.withTimeoutOrNull(25L) { chunks.receiveCatching() }
+                                            if (polled != null) {
+                                                if (polled.isClosed) { inputClosed = true; null } else polled.getOrNull()
+                                            } else null
+                                        }
+                                    }
+                                } else null
+                                if (first != null) handleIncoming(first)
+                                while (!inputClosed && !interrupted) {
+                                    val more = chunks.tryReceive()
+                                    if (more.isSuccess) more.getOrNull()?.let { handleIncoming(it) }
+                                    else {
+                                        if (more.isClosed) inputClosed = true
+                                        break
+                                    }
+                                }
+                                if (interrupted) break
+                                if (inputClosed && headChunk == null && kotlinQueue.isEmpty()) break
+
+                                val now = System.currentTimeMillis()
+                                if (burstActive && !playingBurst) {
+                                    if (inputClosed || kotlinQueuedFrames >= prebufferFrames || (now - burstStartMs) >= prebufferMaxWaitMs) {
+                                        startBurstPlayback()
+                                    }
+                                }
+
+                                if (playingBurst) {
+                                    updatePlaybackHead()
+                                    val bufMsBefore = (kotlinQueuedFrames + inTrackFrames) * 1000L / rate.coerceAtLeast(1)
+                                    val want = when {
+                                        bufMsBefore >= catchupMs -> catchupSpeed
+                                        bufMsBefore >= speedUpMs -> targetSpeed
+                                        bufMsBefore <= speedDownMs -> 1.0f
+                                        else -> curSpeed
+                                    }
+                                    applySpeed(want)
+
+                                    var trackFull = false
+                                    while (!interrupted && !trackBroken) {
+                                        val arr = headChunk ?: if (kotlinQueue.isNotEmpty()) {
+                                            kotlinQueue.removeFirst().also { headChunk = it; headOff = 0 }
+                                        } else break
+                                        val count = minOf(slice, arr.size - headOff)
+                                        val written = track.write(arr, headOff, count, AudioTrack.WRITE_NON_BLOCKING)
+                                        if (written < 0) { trackBroken = true; break }
+                                        if (written == 0) { trackFull = true; break }
+                                        headOff += written
+                                        sentSamples += written
+                                        inTrackFrames = (inTrackFrames + written).coerceAtMost(maxTrackFrames)
+                                        kotlinQueuedFrames = (kotlinQueuedFrames - written).coerceAtLeast(0L)
+                                        if (headOff >= arr.size) { headChunk = null; headOff = 0 }
+                                    }
+                                    if (trackBroken || interrupted) break
+
+                                    updatePlaybackHead()
+                                    val bufMsAfter = (kotlinQueuedFrames + inTrackFrames) * 1000L / rate.coerceAtLeast(1)
+                                    if (bufMsAfter <= speedDownMs && curSpeed > 1.0f) applySpeed(1.0f)
+                                    if (!inputClosed && headChunk == null && kotlinQueue.isEmpty() && consecQuiet >= 2) {
+                                        applySpeed(1.0f)
+                                        burstActive = false
+                                        playingBurst = false
                                         inTrackFrames = 0L
+                                    } else if (inputClosed && trackFull) {
+                                        kotlinx.coroutines.delay(25L)
                                     }
-                                } else {
-                                    skippedSil++
-                                }
-                            }
-                        }
-
-                        say("Live AI speed: enabled target=$targetSpeed catchup=$catchupSpeed prebufMs=750")
-                        while (!interrupted && !trackBroken) {
-                            val first: ShortArray? = if (!inputClosed) {
-                                if (!burstActive && headChunk == null && kotlinQueue.isEmpty()) {
-                                    val res = chunks.receiveCatching()
-                                    if (res.isClosed) {
-                                        inputClosed = true
-                                        null
-                                    } else {
-                                        res.getOrNull()
-                                    }
-                                } else {
-                                    val imm = chunks.tryReceive()
-                                    if (imm.isSuccess) {
-                                        imm.getOrNull()
-                                    } else if (imm.isClosed) {
-                                        inputClosed = true
-                                        null
-                                    } else {
-                                        val polled = kotlinx.coroutines.withTimeoutOrNull(25L) { chunks.receiveCatching() }
-                                        if (polled != null) {
-                                            if (polled.isClosed) {
-                                                inputClosed = true
-                                                null
-                                            } else {
-                                                polled.getOrNull()
-                                            }
-                                        } else {
-                                            null
-                                        }
-                                    }
-                                }
-                            } else {
-                                null
-                            }
-                            if (first != null) handleIncoming(first)
-                            while (!inputClosed && !interrupted) {
-                                val more = chunks.tryReceive()
-                                if (more.isSuccess) {
-                                    more.getOrNull()?.let { handleIncoming(it) }
-                                } else {
-                                    if (more.isClosed) inputClosed = true
-                                    break
-                                }
-                            }
-                            if (interrupted) break
-                            if (inputClosed && headChunk == null && kotlinQueue.isEmpty()) break
-
-                            val now = System.currentTimeMillis()
-                            if (burstActive && !playingBurst) {
-                                if (inputClosed || kotlinQueuedFrames >= prebufferFrames || (now - burstStartMs) >= prebufferMaxWaitMs) {
-                                    playingBurst = true
-                                    lastHead = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(0L)
-                                    inTrackFrames = 0L
-                                }
-                            }
-
-                            if (playingBurst) {
-                                updatePlaybackHead()
-                                val bufMsBefore = (kotlinQueuedFrames + inTrackFrames) * 1000L / rate.coerceAtLeast(1)
-                                val want = when {
-                                    bufMsBefore >= catchupMs -> catchupSpeed
-                                    bufMsBefore >= speedUpMs -> targetSpeed
-                                    bufMsBefore <= speedDownMs -> 1.0f
-                                    else -> curSpeed
-                                }
-                                applySpeed(want)
-
-                                var trackFull = false
-                                while (!interrupted && !trackBroken) {
-                                    val arr = headChunk ?: if (kotlinQueue.isNotEmpty()) {
-                                        kotlinQueue.removeFirst().also {
-                                            headChunk = it
-                                            headOff = 0
-                                        }
-                                    } else {
-                                        break
-                                    }
-                                    val count = minOf(slice, arr.size - headOff)
-                                    val written = track.write(arr, headOff, count, AudioTrack.WRITE_NON_BLOCKING)
-                                    if (written < 0) {
-                                        trackBroken = true
-                                        break
-                                    }
-                                    if (written == 0) {
-                                        trackFull = true
-                                        break
-                                    }
-                                    headOff += written
-                                    sentSamples += written
-                                    inTrackFrames += written
-                                    kotlinQueuedFrames = (kotlinQueuedFrames - written).coerceAtLeast(0L)
-                                    if (headOff >= arr.size) {
-                                        headChunk = null
-                                        headOff = 0
-                                    }
-                                }
-                                if (trackBroken || interrupted) break
-
-                                updatePlaybackHead()
-                                val bufMsAfter = (kotlinQueuedFrames + inTrackFrames) * 1000L / rate.coerceAtLeast(1)
-                                if (bufMsAfter <= speedDownMs && curSpeed > 1.0f) {
-                                    applySpeed(1.0f)
-                                }
-                                if (!inputClosed && headChunk == null && kotlinQueue.isEmpty() && consecQuiet >= 2 &&
-                                    (inTrackFrames == 0L || now - lastSpeechMs >= 1_500L)
-                                ) {
-                                    applySpeed(1.0f)
-                                    burstActive = false
-                                    playingBurst = false
-                                    inTrackFrames = 0L
-                                } else if (inputClosed && trackFull) {
-                                    kotlinx.coroutines.delay(25L)
                                 }
                             }
                         }
@@ -3698,9 +3664,7 @@ class Assistant(
                         }
                         if (useAdaptiveSpeed && !trackBroken && !isTrackReleased() && kotlin.math.abs(curSpeed - 1.0f) >= 0.01f) {
                             runCatching {
-                                track.playbackParams = android.media.PlaybackParams()
-                                    .setSpeed(1.0f)
-                                    .setPitch(1.0f)
+                                track.playbackParams = android.media.PlaybackParams().setSpeed(1.0f).setPitch(1.0f)
                             }
                         }
                         val hasQueuedNext = synchronized(lock) { activeBurst !== this@AudioBurst && activeBurst != null }
@@ -3709,7 +3673,7 @@ class Assistant(
                             val endU = runCatching { track.underrunCount }.getOrDefault(-1)
                             val deltaU = if (startUnderruns >= 0 && endU >= 0) endU - startUnderruns else -1
                             val sentMsFinal = sentSamples * 1000L / rate.coerceAtLeast(1)
-                            say("Live AI audioStat (end): rate=$rate sentMs=$sentMsFinal chunks=$chunkCount chunkMs=$minChunkMs..$maxChunkMs underruns=$deltaU underrunAbs=$endU maxGapMs=$maxGapMs spd=${String.format(Locale.US, "%.2f", curSpeed)} sw=$speedSwitches skipSil=$skippedSil")
+                            say("Live AI audioStat (end): rate=$rate sentMs=$sentMsFinal chunks=$chunkCount chunkMs=$minChunkMs..$maxChunkMs underruns=$deltaU underrunAbs=$endU maxGapMs=$maxGapMs spd=${String.format(java.util.Locale.US, "%.2f", curSpeed)} sw=$speedSwitches skipSil=$skippedSil")
                         }
                         finishSharedTrackUse(track, drop = trackBroken)
                         synchronized(lock) { if (lastBurst === this@AudioBurst) lastBurst = null }

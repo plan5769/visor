@@ -142,9 +142,11 @@ internal class LiveModelSession(
     private var diagRxMaxRms: Int = 0
     private var diagRxSamples: Long = 0L
     private var diagRxZeros: Long = 0L
+    private val diagT0Ms: Long = System.currentTimeMillis()
     private var diagLastOutTrAtMs: Long = 0L
     private var diagLastActivePcmAtMs: Long = 0L
     private var diagWasSilent: Boolean = true
+    private var diagInTrLines: Int = 0
     private var diagOutTrLines: Int = 0
     private val sessionFailedNotified = java.util.concurrent.atomic.AtomicBoolean(false)
     private val sentChunks = java.util.concurrent.atomic.AtomicInteger(0)
@@ -824,7 +826,17 @@ internal class LiveModelSession(
                 }
             }
             sc.optJSONObject("inputTranscription")?.optString("text")?.takeIf { it.isNotEmpty() }?.let { delta ->
-                diagLastInTrAtMs = System.currentTimeMillis()
+                val nowIn = System.currentTimeMillis()
+                diagLastInTrAtMs = nowIn
+                var inTrLog: String? = null
+                synchronized(stateLock) {
+                    if (diagInTrLines < 80) {
+                        diagInTrLines++
+                        val clean = delta.replace("\n", " ").replace("\r", " ")
+                        inTrLog = "Live AI inTr: t=${nowIn - diagT0Ms} \"$clean\""
+                    }
+                }
+                inTrLog?.let(playout::note)
                 appendUserTranscript(delta, replace = false)
             }
             sc.optJSONObject("outputTranscription")?.optString("text")?.takeIf { it.isNotEmpty() }?.let { delta ->
@@ -834,7 +846,7 @@ internal class LiveModelSession(
                     if (diagOutTrLines < 120) {
                         diagOutTrLines++
                         val nowTr = System.currentTimeMillis()
-                        val tMs = if (sessionReadyAtMs > 0L) nowTr - sessionReadyAtMs else -1L
+                        val tMs = nowTr - diagT0Ms
                         val gapMs = if (diagLastOutTrAtMs > 0L) nowTr - diagLastOutTrAtMs else -1L
                         val actAgo = if (diagLastActivePcmAtMs > 0L) nowTr - diagLastActivePcmAtMs else -1L
                         diagLastOutTrAtMs = nowTr
@@ -1290,13 +1302,13 @@ internal class LiveModelSession(
                 diagRxChunks++
                 if (rms >= 120) {
                     diagRxActive++
+                    val onsetNow = System.currentTimeMillis()
                     if (diagWasSilent) {
                         diagWasSilent = false
-                        val tMs = if (sessionReadyAtMs > 0L) nowRx - sessionReadyAtMs else -1L
-                        activeOnsetLog = "Live AI rxOnset: t=$tMs rms=$rms"
+                        activeOnsetLog = "Live AI rxOnset: t=${onsetNow - diagT0Ms} rms=$rms"
                     }
-                    diagLastActivePcmAtMs = nowRx
-                } else if (rms < 30 && diagLastActivePcmAtMs > 0L && nowRx - diagLastActivePcmAtMs >= 600L) {
+                    diagLastActivePcmAtMs = onsetNow
+                } else if (rms < 30 && diagLastActivePcmAtMs > 0L && System.currentTimeMillis() - diagLastActivePcmAtMs >= 600L) {
                     diagWasSilent = true
                 }
                 if (rms > diagRxMaxRms) diagRxMaxRms = rms
