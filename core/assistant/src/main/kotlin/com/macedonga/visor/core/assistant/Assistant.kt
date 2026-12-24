@@ -3454,13 +3454,35 @@ class Assistant(
                         }
                     } else {
                         withContext(Dispatchers.IO) {
-                            val targetSpeed = 1.30f
+                            val targetSpeed = 1.25f
                             val catchupSpeed = 1.45f
-                            val prebufferFrames = (rate.toLong() * 750L) / 1000L
-                            val prebufferMaxWaitMs = 580L
-                            val speedUpMs = 550L
-                            val speedDownMs = 240L
-                            val catchupMs = 950L
+                            val prebufferFrames = (rate.toLong() * 350L) / 1000L
+                            val prebufferMaxWaitMs = 265L
+                            val speedUpMs = 340L
+                            val speedDownMs = 190L
+                            val catchupMs = 800L
+                            var trimmedMsTotal = 0L
+
+                            fun trimOnsetSilence(pcm: ShortArray): ShortArray {
+                                val maxTrim = (rate * 140) / 1000
+                                val pad = (rate * 8) / 1000
+                                val limit = minOf(pcm.size, maxTrim + pad)
+                                var firstActive = -1
+                                for (i in 0 until limit) {
+                                    if (kotlin.math.abs(pcm[i].toInt()) >= 160) {
+                                        firstActive = i
+                                        break
+                                    }
+                                }
+                                val cut = if (firstActive < 0) {
+                                    minOf(maxTrim, (pcm.size - (rate * 110) / 1000).coerceAtLeast(0))
+                                } else {
+                                    (firstActive - pad).coerceIn(0, maxTrim)
+                                }
+                                if (cut <= (rate * 15) / 1000 || cut >= pcm.size) return pcm
+                                trimmedMsTotal += (cut * 1000L) / rate.coerceAtLeast(1)
+                                return pcm.copyOfRange(cut, pcm.size)
+                            }
                             val maxTrackFrames = if (trCap > 0) trCap.toLong() * 2L else rate.toLong()
                             val kotlinQueue = kotlin.collections.ArrayDeque<ShortArray>()
                             var headChunk: ShortArray? = null
@@ -3549,17 +3571,20 @@ class Assistant(
                                     val deltaU = if (startUnderruns >= 0 && curU >= 0) curU - startUnderruns else -1
                                     val sentMsNow = sentSamples * 1000L / rate.coerceAtLeast(1)
                                     val spdStr = String.format(java.util.Locale.US, "%.2f", curSpeed)
-                                    say("Live AI audioStat: sentMs=$sentMsNow chunks=$chunkCount chunkMs=$minChunkMs..$maxChunkMs underruns=$deltaU maxGapMs=$maxGapMs spd=$spdStr sw=$speedSwitches skipSil=$skippedSil")
+                                    say("Live AI audioStat: sentMs=$sentMsNow chunks=$chunkCount chunkMs=$minChunkMs..$maxChunkMs underruns=$deltaU maxGapMs=$maxGapMs spd=$spdStr sw=$speedSwitches skipSil=$skippedSil trimMs=$trimmedMsTotal")
                                 }
                                 if (!isQuietChunk(pcm)) {
                                     consecQuiet = 0
-                                    if (!burstActive) {
+                                    val effective = if (!burstActive) {
                                         burstActive = true
                                         playingBurst = false
                                         burstStartMs = chunkNow
+                                        trimOnsetSilence(pcm)
+                                    } else {
+                                        pcm
                                     }
-                                    kotlinQueue.addLast(pcm)
-                                    kotlinQueuedFrames += pcm.size
+                                    kotlinQueue.addLast(effective)
+                                    kotlinQueuedFrames += effective.size
                                 } else {
                                     consecQuiet++
                                     if (burstActive && consecQuiet == 1) {
@@ -3572,7 +3597,7 @@ class Assistant(
                                 }
                             }
 
-                            say("Live AI speed: enabled target=$targetSpeed catchup=$catchupSpeed prebufMs=750")
+                            say("Live AI speed: enabled target=$targetSpeed catchup=$catchupSpeed prebufMs=350 trimOnset=140ms")
                             while (!interrupted && !trackBroken) {
                                 val first: ShortArray? = if (!inputClosed) {
                                     if (!burstActive && headChunk == null && kotlinQueue.isEmpty()) {
