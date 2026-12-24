@@ -48,8 +48,8 @@ private fun Exchange.told(): String {
 /** [past] as the conversation so far: each question and its answer. */
 private fun JSONArray.putPast(past: List<Exchange>): JSONArray = apply {
     for (e in past) {
-        put(JSONObject().put("role", "user").put("content", e.asked()))
-        put(JSONObject().put("role", "assistant").put("content", e.told()))
+        put(JSONObject().put("role", "user").put("content", e.asked().take(300)))
+        put(JSONObject().put("role", "assistant").put("content", e.told().take(400)))
     }
 }
 
@@ -403,15 +403,10 @@ class Brain(
 
     /** What the model knows of the wearer, and how to keep it. */
     private fun memoryPrompt(): String {
-        val known = diary.memories.value
-        return " You can keep lasting facts about the wearer with the remember tool, and drop wrong or outdated ones with " +
-            "forget. When the wearer mentions something that would help in later conversations (people and their names, " +
-            "where they live or work, preferences, plans, what they own), end your answer by asking whether to remember " +
-            "it, as in \"Should I remember that you work at the hospital?\". Call remember only once they say yes, or " +
-            "when they ask you to remember something, and then say in a few words that it is in your memories. Forget " +
-            "when they ask you to, saying so. Never keep the moment's small talk, and always give your answer too." +
-            if (known.isEmpty()) " You remember nothing about the wearer yet." else
-                " What you remember about the wearer, with each fact's id: " + known.joinToString(" ") { "[${it.id}] ${it.text}" }
+        val known = diary.memories.value.takeLast(8)
+        return " Use remember/forget only when asked or confirmed for lasting facts." +
+            if (known.isEmpty()) "" else
+                " Memory: " + known.joinToString(" ") { "[${it.id}] ${it.text.take(80)}" }.take(600)
     }
 
     /** A tool run for the model: remember or forget, or one of the person's servers'. What it is told back. */
@@ -681,8 +676,8 @@ class Brain(
     ): String {
         val input = JSONArray()
         for (e in past) {
-            input.put(JSONObject().put("role", "user").put("content", e.asked()))
-            input.put(JSONObject().put("role", "assistant").put("content", e.told()))
+            input.put(JSONObject().put("role", "user").put("content", e.asked().take(300)))
+            input.put(JSONObject().put("role", "assistant").put("content", e.told().take(400)))
         }
         input.put(JSONObject().put("role", "user").put("content", inputContent(question, image, audio)))
         val functions = turn?.let { specs(c, it) }.orEmpty().map { (name, help, schema) ->
@@ -917,8 +912,8 @@ class Brain(
         }
         val contents = JSONArray()
         for (e in past) {
-            contents.put(geminiTurn("user", JSONArray().put(JSONObject().put("text", e.asked()))))
-            contents.put(geminiTurn("model", JSONArray().put(JSONObject().put("text", e.told()))))
+            contents.put(geminiTurn("user", JSONArray().put(JSONObject().put("text", e.asked().take(300)))))
+            contents.put(geminiTurn("model", JSONArray().put(JSONObject().put("text", e.told().take(400)))))
         }
         val first = JSONArray()
         if (image != null) first.put(geminiImage(image))
@@ -932,7 +927,7 @@ class Brain(
             if (search) put(JSONObject().put("googleSearch", JSONObject()))
             if (functions.length() > 0) put(JSONObject().put("functionDeclarations", functions))
         }
-        val histChars = past.sumOf { it.asked().length + it.told().length }
+        val histChars = past.sumOf { it.asked().take(300).length + it.told().take(400).length }
         val toolCount = functions.length()
         val toolChars = functions.toString().length
         var said = ""
@@ -1178,7 +1173,7 @@ class Brain(
         const val MAX_TOOL_ROUNDS = 3
         const val MAX_TOOL_HELP = 70
         const val GLASSES_TOKENS = 250
-        const val THINKING_TOKENS = 4_000
+        const val THINKING_TOKENS = 1_000
         const val PHONE_TOKENS = 600
         const val SYSTEM_PROMPT =
             "You are Visor, a smart glasses voice assistant. Reply in 1-3 short spoken sentences in the wearer's language. " +
