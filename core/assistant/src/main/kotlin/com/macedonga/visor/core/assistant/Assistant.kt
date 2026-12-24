@@ -2939,7 +2939,121 @@ class Assistant(
 
         override fun note(text: String) = say(text)
 
+        private val wavLock = Any()
+        private var diagStamp: String = ""
+        private var diagTxRate: Int = 0
+        private var diagRxRate: Int = 0
+        private var diagTxBuf: ByteArrayOutputStream? = null
+        private var diagRxBuf: ByteArrayOutputStream? = null
+        private var diagTxMaxBytes: Int = 0
+        private var diagRxMaxBytes: Int = 0
+        private var diagClosed: Boolean = false
+
+        private fun ensureDiagStampLocked(): String {
+            if (diagStamp.isEmpty()) {
+                diagStamp = java.text.SimpleDateFormat("HHmmss", Locale.US).format(java.util.Date())
+            }
+            return diagStamp
+        }
+
+        override fun recordTxPcm(pcmBytes: ByteArray, rate: Int) {
+            if (pcmBytes.isEmpty() || rate <= 0) return
+            synchronized(wavLock) {
+                if (diagClosed) return
+                var buf = diagTxBuf
+                if (buf == null) {
+                    diagTxRate = rate
+                    diagTxMaxBytes = rate * 2 * 45
+                    buf = ByteArrayOutputStream(minOf(diagTxMaxBytes, 256 * 1024))
+                    diagTxBuf = buf
+                    ensureDiagStampLocked()
+                }
+                if (diagTxRate != rate) return
+                val room = diagTxMaxBytes - buf.size()
+                if (room > 0) {
+                    val take = minOf(room, pcmBytes.size) and 1.inv()
+                    if (take > 0) buf.write(pcmBytes, 0, take)
+                }
+            }
+        }
+
+        private fun recordRxPcm(samples: ShortArray, rate: Int) {
+            if (samples.isEmpty() || rate <= 0) return
+            val bytes = pcmToBytes(samples)
+            synchronized(wavLock) {
+                if (diagClosed) return
+                var buf = diagRxBuf
+                if (buf == null) {
+                    diagRxRate = rate
+                    diagRxMaxBytes = rate * 2 * 45
+                    buf = ByteArrayOutputStream(minOf(diagRxMaxBytes, 256 * 1024))
+                    diagRxBuf = buf
+                    ensureDiagStampLocked()
+                }
+                if (diagRxRate != rate) return
+                val room = diagRxMaxBytes - buf.size()
+                if (room > 0) {
+                    val take = minOf(room, bytes.size) and 1.inv()
+                    if (take > 0) buf.write(bytes, 0, take)
+                }
+            }
+        }
+
+        private fun flushDiagWavs() {
+            val snap = synchronized(wavLock) {
+                if (diagClosed) return
+                diagClosed = true
+                val tx = diagTxBuf?.toByteArray()
+                val rx = diagRxBuf?.toByteArray()
+                val txR = diagTxRate
+                val rxR = diagRxRate
+                val st = diagStamp
+                diagTxBuf = null
+                diagRxBuf = null
+                if ((tx == null || tx.isEmpty()) && (rx == null || rx.isEmpty())) null
+                else Triple(st, tx to txR, rx to rxR)
+            } ?: return
+            scope.launch(Dispatchers.IO) {
+                val dir = File(context.getExternalFilesDir(null) ?: context.filesDir, "audio_diag")
+                runCatching { dir.mkdirs() }
+                fun writeWav(name: String, pcm: ByteArray, rate: Int) {
+                    val file = File(dir, name)
+                    val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+                        put("RIFF".toByteArray(Charsets.US_ASCII))
+                        putInt(36 + pcm.size)
+                        put("WAVE".toByteArray(Charsets.US_ASCII))
+                        put("fmt ".toByteArray(Charsets.US_ASCII))
+                        putInt(16)
+                        putShort(1)
+                        putShort(1)
+                        putInt(rate)
+                        putInt(rate * 2)
+                        putShort(2)
+                        putShort(16)
+                        put("data".toByteArray(Charsets.US_ASCII))
+                        putInt(pcm.size)
+                    }.array()
+                    java.io.FileOutputStream(file).use {
+                        it.write(header)
+                        it.write(pcm)
+                    }
+                    val durMs = pcm.size * 1000L / (rate * 2L).coerceAtLeast(1L)
+                    say("Live AI diagWav: ${file.absolutePath} (${pcm.size}B, ${durMs}ms, ${rate}Hz)")
+                }
+                val (stamp, txPair, rxPair) = snap
+                txPair.first?.takeIf { it.isNotEmpty() }?.let { pcm ->
+                    runCatching { writeWav("tx_${stamp}_${txPair.second}.wav", pcm, txPair.second) }
+                        .onFailure { say("Live AI diagWav tx failed: ${it.message}") }
+                }
+                rxPair.first?.takeIf { it.isNotEmpty() }?.let { pcm ->
+                    runCatching { writeWav("rx_${stamp}_${rxPair.second}.wav", pcm, rxPair.second) }
+                        .onFailure { say("Live AI diagWav rx failed: ${it.message}") }
+                }
+            }
+        }
+
         override fun release() {
+            flushDiagWavs()
             synchronized(sharedTrackLock) {
                 trackReleased = true
                 val t = sharedTrack
@@ -3083,6 +3197,7 @@ class Assistant(
         }
 
         override fun pushAudio(turnId: String, samples: ShortArray, rate: Int, question: String, answer: String) {
+            if (!turnId.startsWith("cue-")) recordRxPcm(samples, rate)
             val burst = synchronized(lock) {
                 val cur = activeBurst
                 if (cur != null && !cur.closing && cur.turnId == turnId && !cur.interrupted) {
@@ -3275,6 +3390,15 @@ class Assistant(
                     synchronized(trackLock) { activeTrack = track }
                     if (interrupted || isTrackReleased()) return
                     if (!reused || track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play()
+                    val trRouted = runCatching { track.routedDevice?.let { "${it.type}:${it.productName}" } ?: "none" }.getOrDefault("err")
+                    val commDev = runCatching { am?.communicationDevice?.let { "${it.type}:${it.productName}" } ?: "none" }.getOrDefault("err")
+                    val trRate = runCatching { track.sampleRate }.getOrDefault(-1)
+                    val trBuf = runCatching { track.bufferSizeInFrames }.getOrDefault(-1)
+                    val trCap = runCatching { track.bufferCapacityInFrames }.getOrDefault(-1)
+                    val trPbRate = runCatching { track.playbackRate }.getOrDefault(-1)
+                    val trSid = runCatching { track.audioSessionId }.getOrDefault(-1)
+                    val trUnd = runCatching { track.underrunCount }.getOrDefault(-1)
+                    say("Live AI audioHw: turn=${if (turnId.startsWith("cue-")) "cue" else "model"} reused=$reused sid=$trSid rate=$trRate pbRate=$trPbRate bufF=$trBuf capF=$trCap underrunAbs=$trUnd routed=[$trRouted] commDev=[$commDev]")
                     l?.let { setPhase(it, AssistantPhase.SPEAKING) }
                     val slice = (rate / 20).coerceAtLeast(1024)
                     for (pcm in chunks) {
@@ -3329,7 +3453,7 @@ class Assistant(
                             val endU = runCatching { track.underrunCount }.getOrDefault(-1)
                             val deltaU = if (startUnderruns >= 0 && endU >= 0) endU - startUnderruns else -1
                             val sentMsFinal = sentSamples * 1000L / rate.coerceAtLeast(1)
-                            say("Live AI audioStat (end): rate=$rate sentMs=$sentMsFinal chunks=$chunkCount chunkMs=$minChunkMs..$maxChunkMs underruns=$deltaU maxGapMs=$maxGapMs")
+                            say("Live AI audioStat (end): rate=$rate sentMs=$sentMsFinal chunks=$chunkCount chunkMs=$minChunkMs..$maxChunkMs underruns=$deltaU underrunAbs=$endU maxGapMs=$maxGapMs")
                         }
                         finishSharedTrackUse(track, drop = trackBroken)
                         synchronized(lock) { if (lastBurst === this@AudioBurst) lastBurst = null }

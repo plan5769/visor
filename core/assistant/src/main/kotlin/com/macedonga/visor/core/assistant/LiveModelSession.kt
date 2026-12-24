@@ -53,6 +53,8 @@ internal interface LivePlayout {
 
     fun release() {}
 
+    fun recordTxPcm(pcmBytes: ByteArray, rate: Int) {}
+
     fun note(text: String)
 }
 
@@ -124,6 +126,22 @@ internal class LiveModelSession(
     private var diagLastMime: String = ""
     private var diagPcmQuietChunks: Int = 10
     private val diagAttackSamples = mutableListOf<String>()
+    private val diagKnownTopKeys = setOf(
+        "setupComplete", "error", "sessionResumptionUpdate", "goAway",
+        "usageMetadata", "serverContent", "toolCallCancellation", "toolCall",
+    )
+    private val diagKnownScKeys = setOf(
+        "interrupted", "inputTranscription", "outputTranscription",
+        "modelTurn", "generationComplete", "turnComplete",
+    )
+    private val diagTopKeysSeen = HashSet<String>()
+    private val diagScKeysSeen = HashSet<String>()
+    private var diagRxWinStartMs: Long = 0L
+    private var diagRxChunks: Int = 0
+    private var diagRxActive: Int = 0
+    private var diagRxMaxRms: Int = 0
+    private var diagRxSamples: Long = 0L
+    private var diagRxZeros: Long = 0L
     private val sessionFailedNotified = java.util.concurrent.atomic.AtomicBoolean(false)
     private val sentChunks = java.util.concurrent.atomic.AtomicInteger(0)
     private val mutedChunks = java.util.concurrent.atomic.AtomicInteger(0)
@@ -432,6 +450,7 @@ internal class LiveModelSession(
             maybeLogUplink()
             return
         }
+        playout.recordTxPcm(pcmBytes, inputRate)
         val b64 = Base64.getEncoder().encodeToString(pcmBytes)
         val msg = when (protocol) {
             LiveProtocol.GEMINI -> JSONObject().put(
@@ -661,6 +680,17 @@ internal class LiveModelSession(
     }
 
     private fun handleGemini(socket: WebSocket, json: JSONObject) {
+        val unknownTop = mutableListOf<String>()
+        val topKeys = json.keys()
+        while (topKeys.hasNext()) {
+            val k = topKeys.next()
+            if (k !in diagKnownTopKeys && synchronized(stateLock) { diagTopKeysSeen.add(k) }) {
+                unknownTop.add(k)
+            }
+        }
+        if (unknownTop.isNotEmpty()) {
+            playout.note("Live AI jsonTop+: ${unknownTop.joinToString(",")}")
+        }
         if (json.has("setupComplete")) {
             markReady()
             return
@@ -753,6 +783,17 @@ internal class LiveModelSession(
             }
         }
         json.optJSONObject("serverContent")?.let { sc ->
+            val unknownSc = mutableListOf<String>()
+            val scKeys = sc.keys()
+            while (scKeys.hasNext()) {
+                val k = scKeys.next()
+                if (k !in diagKnownScKeys && synchronized(stateLock) { diagScKeysSeen.add(k) }) {
+                    unknownSc.add(k)
+                }
+            }
+            if (unknownSc.isNotEmpty()) {
+                playout.note("Live AI jsonSc+: ${unknownSc.joinToString(",")}")
+            }
             if (sc.optBoolean("interrupted")) {
                 val (pcm, outTr, txt) = synchronized(stateLock) {
                     val snap = Triple(diagTurnPcmBytes, diagTurnOutTr.toString(), diagTurnText.toString())
@@ -1194,6 +1235,7 @@ internal class LiveModelSession(
         val q: String
         val a: String
         var attackLog: String? = null
+        var rxStatLog: String? = null
         synchronized(stateLock) {
             val combined = if (carryByte >= 0) {
                 ByteArray(raw.size + 1).also {
@@ -1215,6 +1257,27 @@ internal class LiveModelSession(
                     if (av > peak) peak = av
                 }
                 val rms = kotlin.math.sqrt(sumSq / samples.size).toInt()
+                var zeros = 0L
+                for (s in samples) {
+                    if (s.toInt() == 0) zeros++
+                }
+                val nowRx = System.currentTimeMillis()
+                if (diagRxWinStartMs == 0L) diagRxWinStartMs = nowRx
+                diagRxChunks++
+                if (rms >= 120) diagRxActive++
+                if (rms > diagRxMaxRms) diagRxMaxRms = rms
+                diagRxSamples += samples.size
+                diagRxZeros += zeros
+                if (nowRx - diagRxWinStartMs >= 5_000L) {
+                    val zeroPct = if (diagRxSamples > 0L) (diagRxZeros * 100L / diagRxSamples) else 0L
+                    rxStatLog = "Live AI rxStat: rate=$rate chunks=$diagRxChunks active=$diagRxActive maxRms=$diagRxMaxRms zeroPct=$zeroPct%"
+                    diagRxWinStartMs = nowRx
+                    diagRxChunks = 0
+                    diagRxActive = 0
+                    diagRxMaxRms = 0
+                    diagRxSamples = 0L
+                    diagRxZeros = 0L
+                }
                 if (rms < 120) {
                     if (diagAttackSamples.isNotEmpty()) {
                         attackLog = "Live AI pcmAttack: rate=$rate seq=[${diagAttackSamples.joinToString(", ")}]"
@@ -1241,6 +1304,7 @@ internal class LiveModelSession(
             a = turn.answer.toString().trim()
         }
         attackLog?.let(playout::note)
+        rxStatLog?.let(playout::note)
         playout.pushAudio(turnId, samples, rate, q, a)
     }
 
