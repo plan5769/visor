@@ -2387,7 +2387,7 @@ class Assistant(
         val partner = interaction in l.partnerTurns
         val alwaysPhoto = store.config.value.alwaysPhoto
         val visualQuestion = live != null || (store.config.value.vision &&
-            (alwaysPhoto || visual.glassesCaptured || visual.glassesWantImage || KoreanTurnPolicy.isKoreanVisualRequest(transcript.ifBlank { fallbackTranscript }) || (!partner && audio == null && soundsVisual(transcript))))
+            (alwaysPhoto || visual.glassesCaptured || visual.glassesWantImage || KoreanTurnPolicy.isKoreanVisualRequest(transcript.ifBlank { fallbackTranscript }) || isVisualAnalysisRequest(transcript.ifBlank { fallbackTranscript }) || (!partner && audio == null && soundsVisual(transcript))))
         val image = live ?: if (visualQuestion) photo(l, interaction, visual) else null
         if (image != null) keepPhoto(turn, image)
         fun checkCameraTurn(needsCamera: Boolean = true) {
@@ -2622,6 +2622,14 @@ class Assistant(
             val canLocalTtsForTarget = hasLocalTtsPack && targetIso == "ko"
             // P3_OFFLINE_STT_STRICT_GUARD: block silent escalation to Live audio stream when offline STT is unready.
             val srcLocale = Locale.forLanguageTag(srcTag)
+            if (srcTag != "auto" && c.translateOfflineStt && SpeechModels.installed.isEmpty()) {
+                try {
+                    SpeechModels.supports(context, srcLocale)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                }
+            }
             val offlineSttReady = SpeechModels.isOnDeviceReady(srcLocale)
             if (srcTag != "auto" && c.translateOfflineStt && !offlineSttReady) {
                 say("Translate blocked (P3): on-device STT not ready for $srcTag; skipping Live stream escalation.")

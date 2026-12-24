@@ -291,8 +291,11 @@ internal class LiveModelSession(
                     val pcm = synth(text)
                     if (closed.get() || pcm.samples.isEmpty()) continue
                     val durMs = (pcm.samples.size * 1000L) / pcm.rate.coerceAtLeast(1)
-                    val muteMs = durMs + 380L
-                    muteInputUntilMs = maxOf(muteInputUntilMs, System.currentTimeMillis() + muteMs)
+                    val isTr = isTranslateSession || isDedicatedTranslate
+                    val muteMs = if (isTr && !useOfflineSttTranslate) 0L else durMs + 250L
+                    if (muteMs > 0L) {
+                        muteInputUntilMs = maxOf(muteInputUntilMs, System.currentTimeMillis() + muteMs)
+                    }
                     playout.note("Live AI: local TTS (${text.length} chars, ${pcm.rate}Hz, ${LocalTtsManager.lastGainStats}, mute=${muteMs}ms)")
                     playout.pushAudio(turnId, pcm.samples, pcm.rate, q, text)
                 } catch (cancel: CancellationException) {
@@ -1027,8 +1030,8 @@ internal class LiveModelSession(
                             val piece = curText.substring(0, endIdx + 1).trim()
                             pendingTtsText.delete(0, endIdx + 1)
                             // R1_OUTTR_FRAGMENT_GUARD: drop single-char/filler fragments in translate mode
-                            val normPiece = piece.replace(Regex("[^\\p{L}\\p{N}]+"), "")
-                            val validPiece = piece.isNotEmpty() && (!isLiveTranslate || normPiece.length >= 2)
+                            val normPiece = piece.replace(Regex("""[^\p{L}\p{N}]+"""), "")
+                            val validPiece = piece.isNotEmpty() && (!(isTranslateSession || isDedicatedTranslate) || normPiece.length >= 2)
                             if (validPiece) {
                                 val turn = currentTurn ?: TurnState(photo = if (vision) latestFrame else null).also { currentTurn = it }
                                 streamedTtsInTurn = true
@@ -1591,12 +1594,17 @@ internal class LiveModelSession(
                 !hadStreamed && a.isNotEmpty() -> a
                 else -> ""
             }
-            if (toSpeak.isNotEmpty() && !closed.get()) {
+            val isTr = isTranslateSession || isDedicatedTranslate
+            val normTail = toSpeak.replace(Regex("""[^\p{L}\p{N}]+"""), "")
+            val validTail = toSpeak.isNotEmpty() && (!isTr || normTail.length >= 2)
+            if (validTail && !closed.get()) {
                 ttsQueue.trySend(Triple(turnId, q, toSpeak))
             } else if (!hadStreamed && a.isEmpty()) {
                 playout.note("Live AI: empty outputTranscription (local TTS skipped)")
+            } else if (toSpeak.isNotEmpty() && !validTail) {
+                playout.note("Live AI: skipped short translate tail \"$toSpeak\"")
             }
-            if ((toSpeak.isNotEmpty() || hadStreamed) && !closed.get()) {
+            if ((validTail || hadStreamed) && !closed.get()) {
                 ttsQueue.trySend(Triple(turnId, q, ""))
             }
             return

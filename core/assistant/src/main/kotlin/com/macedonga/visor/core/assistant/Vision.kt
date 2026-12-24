@@ -40,6 +40,20 @@ internal class Visual(
 /** A question that is about what the wearer is looking at. */
 internal fun soundsVisual(transcript: String): Boolean = VISUAL.containsMatchIn(transcript.lowercase())
 
+private val KO_CAP = Regex("""사진|촬영|찍어|찍고""")
+private val KO_ANA = Regex("""번역|해석|읽어|읽기|설명|알려|뭐야|뭔지|무엇|무슨|보조|도와|분석|검색|봐\s*줘|봐줘|요약|정리|이름|가격|얼마|확인""")
+private val KO_PAST = Regex("""방금|아까|갤러리|앨범|저장된|어디""")
+private val KO_DIR = Regex("""앞에\s*(?:뭐|있|보)|이게\s*뭐|이거\s*뭐|이건\s*뭐|저게\s*뭐|저거\s*뭐|저건\s*뭐|이\s*글자|이\s*표지판|이\s*메뉴|이거\s*번역|이거\s*읽어|이거\s*봐|읽어\s*줘|번역해\s*줘""")
+private val EN_CAP_ANA = Regex("""\b(?:take|snap|capture)\s+(?:a\s+)?(?:photo|picture|pic)\s+(?:and|to)\s+(?:translate|read|describe|explain|identify|check|analyze|analyse|help|tell|see|look)\b""", RegexOption.IGNORE_CASE)
+
+internal fun isVisualAnalysisRequest(transcript: String): Boolean {
+    val t = transcript.trim()
+    if (t.isEmpty() || KO_PAST.containsMatchIn(t)) return false
+    if (KO_DIR.containsMatchIn(t)) return true
+    if (KO_CAP.containsMatchIn(t) && KO_ANA.containsMatchIn(t)) return true
+    return EN_CAP_ANA.containsMatchIn(t)
+}
+
 private val VISUAL_WORDS = listOf(
     "look", "looking", "see", "seeing", "read this", "read that", "read the", "describe", "what is this", "what's this",
     "what is that", "what's that", "in front of me", "identify", "what am i", "which is this", "how much is this",

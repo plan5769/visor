@@ -311,7 +311,7 @@ class Brain(
 
     internal suspend fun translateFast(text: String, sourceLang: String, targetLang: String): String = withContext(Dispatchers.IO) {
         val clean = text.trim()
-        val norm = clean.lowercase().replace(Regex("\\p{Punct}\\s+"), "")
+        val norm = clean.lowercase().replace(Regex("""[^\p{L}\p{N}]+"""), "")
         if (norm.length < 2) return@withContext ""
         val now = System.currentTimeMillis()
         if (norm == lastTranslateInputNorm && (now - lastTranslateAtMs) < 3_500L) return@withContext ""
@@ -1199,7 +1199,7 @@ class Brain(
         const val END_TOOL = "end_conversation"
         const val PHOTO_TOOL = "look_at_view"
         const val NO_PHOTO = "This model cannot see what the wearer sees. If the question needs it, say so briefly."
-        const val PHOTO_HELP = "Capture and analyze the current glasses view. Use take_photo to only save."
+        const val PHOTO_HELP = "Capture and analyze the current glasses view. Always use for reading, translating, describing, or help with what is seen, even if asked to take a photo. Use take_photo only to save."
         const val END_HELP = "End listening when the wearer says thanks, stop, or goodbye."
         val NO_INPUT: JSONObject get() = JSONObject().put("type", "object").put("properties", JSONObject())
         const val END_PROMPT = " Call end_conversation when the wearer is done or says goodbye."

@@ -29,15 +29,10 @@ object SpeechModels {
     internal fun isOnDeviceReady(locale: java.util.Locale): Boolean {
         val rawTag = locale.toLanguageTag().trim().replace('_', '-').lowercase(Locale.ROOT)
         if (rawTag.isEmpty() || rawTag == "und") return false
+        if (installed.any { matchesSpeechLanguage(it.replace('_', '-'), locale) }) return true
         val primary = rawTag.substringBefore('-')
-        val candidates = buildList {
-            add(rawTag)
-            add(locale.toLanguageTag())
-            add(primary)
-        }.distinct()
-        if (candidates.any { runCatching { isInstalled(it) }.getOrDefault(false) }) {
-            return true
-        }
+        val candidates = listOf(rawTag, locale.toLanguageTag(), primary).distinct()
+        if (candidates.any { runCatching { isInstalled(it) }.getOrDefault(false) }) return true
         return primary == "en"
     }
 
