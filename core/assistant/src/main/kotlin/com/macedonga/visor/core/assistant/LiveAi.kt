@@ -451,6 +451,7 @@ internal class LiveAi(
     }
 
     private fun captureLocalMic(id: String, allowBt: Boolean): Int {
+        if (!active || !manual || interaction != id) return MIC_DONE
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             host.note("Live AI: microphone permission is needed for manual Live AI")
             return MIC_DONE
@@ -479,8 +480,10 @@ internal class LiveAi(
 
         var prevMode = 0
         var ownsRoute = false
+        if (!active || !manual || interaction != id) return MIC_DONE
         if (allowBt && am != null && glassesDev != null) {
             synchronized(micRouteLock) {
+                if (!active || !manual || interaction != id) return MIC_DONE
                 prevMode = am.mode
                 val modeOk = runCatching {
                     am.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
@@ -586,6 +589,7 @@ internal class LiveAi(
                     break
                 }
                 val read = recorder.read(buf, 0, buf.size)
+                if (!active || !manual || interaction != id) break
                 if (read < 0) {
                     host.note("Live AI: microphone read error ($read)")
                     break
