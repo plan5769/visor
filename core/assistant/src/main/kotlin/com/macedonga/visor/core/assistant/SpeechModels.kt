@@ -27,8 +27,18 @@ class PhoneSpeechException(val problem: PhoneSpeech, detail: String) : IllegalSt
  */
 object SpeechModels {
     internal fun isOnDeviceReady(locale: java.util.Locale): Boolean {
-        val tag = locale.toLanguageTag().lowercase(java.util.Locale.ROOT)
-        return tag.startsWith("en")
+        val rawTag = locale.toLanguageTag().trim().replace('_', '-').lowercase(Locale.ROOT)
+        if (rawTag.isEmpty() || rawTag == "und") return false
+        val primary = rawTag.substringBefore('-')
+        val candidates = buildList {
+            add(rawTag)
+            add(locale.toLanguageTag())
+            add(primary)
+        }.distinct()
+        if (candidates.any { runCatching { isInstalled(it) }.getOrDefault(false) }) {
+            return true
+        }
+        return primary == "en"
     }
 
     /** The languages the on-device recogniser holds; empty until read. */
