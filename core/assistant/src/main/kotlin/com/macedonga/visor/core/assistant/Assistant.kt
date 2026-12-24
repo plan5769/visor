@@ -2545,8 +2545,8 @@ class Assistant(
             )
             val isDedicatedTranslate = "translate" in translateModel.lowercase()
             val prompt = if (isDedicatedTranslate) {
-                "Automatically detect the spoken language and translate it naturally and accurately into Korean only. " +
-                    "Preserve the speaker's tone and meaning without commentary or greetings."
+                "Translate all spoken speech into concise, natural Korean only. " +
+                    "Keep sentences short and direct, omit filler words, and use brief conversational endings without commentary or greetings."
             } else {
                 "You are a real-time one-way simultaneous interpreter. " +
                     "Automatically detect whatever foreign language is spoken (English, Japanese, Chinese, Spanish, etc.). " +
