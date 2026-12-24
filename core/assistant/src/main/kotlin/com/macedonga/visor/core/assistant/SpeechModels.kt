@@ -26,6 +26,11 @@ class PhoneSpeechException(val problem: PhoneSpeech, detail: String) : IllegalSt
  * language: at launch, and whenever the glasses say their language, the model is checked and fetched if missing.
  */
 object SpeechModels {
+    internal fun isOnDeviceReady(locale: java.util.Locale): Boolean {
+        val tag = locale.toLanguageTag().lowercase(java.util.Locale.ROOT)
+        return tag.startsWith("en")
+    }
+
     /** The languages the on-device recogniser holds; empty until read. */
     @Volatile
     var installed: List<String> = emptyList()

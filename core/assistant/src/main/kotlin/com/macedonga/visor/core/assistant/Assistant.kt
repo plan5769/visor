@@ -2619,7 +2619,17 @@ class Assistant(
             val targetIso = Locale.forLanguageTag(dstTag).language.ifBlank { "ko" }
             val hasLocalTtsPack = LocalTtsManager.firstInstalledPack(context) != null
             val canLocalTtsForTarget = hasLocalTtsPack && targetIso == "ko"
-            val useOfflineTranslate = srcTag != "auto" && c.translateOfflineStt && canLocalTtsForTarget
+            // P3_OFFLINE_STT_STRICT_GUARD: block silent escalation to Live audio stream when offline STT is unready.
+            val srcLocale = Locale.forLanguageTag(srcTag)
+            val offlineSttReady = SpeechModels.isOnDeviceReady(srcLocale)
+            if (srcTag != "auto" && c.translateOfflineStt && !offlineSttReady) {
+                say("Translate blocked (P3): on-device STT not ready for $srcTag; skipping Live stream escalation.")
+                playToneCue(LiveAudioPlayout(), intArrayOf(440, 311), isError = true)
+                _translateMode.value = false
+                activeTranslateLang = null
+                return null
+            }
+            val useOfflineTranslate = srcTag != "auto" && c.translateOfflineStt && canLocalTtsForTarget && offlineSttReady
             val isDedicatedTranslate = "translate" in translateModel.lowercase()
             val prompt = if (isDedicatedTranslate) {
                 val srcHint = if (srcTag == "auto") "all spoken foreign speech" else "spoken $srcEn speech"
