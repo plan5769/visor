@@ -648,6 +648,7 @@ class Assistant(
 
     /** Stop an active Live AI or Translate Mode session from the app UI. */
     fun stopLiveAi(reason: String = "stopped by user", returnToConversation: Boolean = true) {
+        val wasActive = liveAi.active
         translateEpoch.incrementAndGet()
         translateTargetLang = null
         activeTranslateLang = null
@@ -655,6 +656,7 @@ class Assistant(
         liveCameraOn = false
         activeLiveSession = null
         liveAi.end(reason, returnToConversation = returnToConversation)
+        if (wasActive) playToneCue(LiveAudioPlayout(), intArrayOf(659, 440))
     }
 
     /** Toggle Live AI on/off from the Home card button. */
@@ -2584,7 +2586,7 @@ class Assistant(
     }
 
 
-    private fun generateChime24k(freqsHz: IntArray, noteMs: Int = 85, gapMs: Int = 20, gain: Double = 0.20): ShortArray {
+    private fun generateChime24k(freqsHz: IntArray, noteMs: Int = 115, gapMs: Int = 25, gain: Double = 0.55): ShortArray {
         val rate = 24_000
         val noteSamples = rate * noteMs / 1000
         val gapSamples = rate * gapMs / 1000
@@ -2650,9 +2652,9 @@ class Assistant(
         KoreanTurnPolicy.splitSpeechChunks(text, maxLen, splitFirst)
 
     private fun playLiveEntryFeedback(playout: LivePlayout, session: LiveModelSession, spokenKo: String) {
-        val until = System.currentTimeMillis() + 350L
+        val until = System.currentTimeMillis() + 500L
         if (until > session.muteInputUntilMs) session.muteInputUntilMs = until
-        playToneCue(playout, intArrayOf(784, 1047))
+        playToneCue(playout, intArrayOf(659, 880, 1175))
     }
 
     @Volatile private var lastQuotaNoticeAtMs = 0L
