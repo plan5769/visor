@@ -99,6 +99,7 @@ internal class LiveModelSession(
     private val offlineSttContext: Context? = null,
     private val offlineSttLocale: Locale? = null,
     private val offlineTranslator: (suspend (String) -> String)? = null,
+    private val isTranslateSession: Boolean = false,
 ) {
     @Volatile private var lastCommandTurn: Any? = null
     private val provider = checkNotNull(config.liveProvider) { "no live provider set" }
@@ -108,6 +109,10 @@ internal class LiveModelSession(
     private val useOfflineSttTranslate =
         offlineSttContext != null && offlineSttLocale != null && offlineTranslator != null && localSynthesizer != null
     private val useLocalTts = (useOfflineSttTranslate || isLocalLiveVoice(config.liveVoice)) && localSynthesizer != null
+    internal val isUsingLocalTts: Boolean get() = useLocalTts
+    private var vadWasSpeech = false
+    private val pendingGatePcm = ArrayDeque<Pair<ByteArray, Int>>()
+    private var pendingGateBytes = 0
     private val voice = if (protocol == LiveProtocol.GEMINI && isLocalLiveVoice(config.liveVoice)) {
         normalizeGeminiVoiceId(config.ttsVoice).ifBlank { "Kore" }
     } else {
@@ -372,18 +377,24 @@ internal class LiveModelSession(
             offlineEars?.hearPcm(outSamples)
             return
         }
-        val bytes = synchronized(micLock) {
+        var sendStreamEnd = false
+        val bytes: ByteArray? = synchronized(micLock) {
             if (now < muteInputUntilMs) {
+                vadWasSpeech = false
                 vadPreroll.clear()
                 vadPrerollSamples = 0
                 mutedChunks.incrementAndGet()
                 maybeLogUplink()
-                return
+                return@synchronized null
             }
             val speechHit = uplinkVad.onPcmFrame(samples, now)
             val speechActive = speechHit || uplinkVad.isSpeechActive(now)
             val needKeepalive = ready && lastUplinkSendAtMs > 0L && (now - lastUplinkSendAtMs) >= VAD_KEEPALIVE_MS
             if (!speechActive && !needKeepalive) {
+                if (vadWasSpeech && ready && protocol == LiveProtocol.GEMINI) {
+                    vadWasSpeech = false
+                    sendStreamEnd = true
+                }
                 vadPreroll.addLast(samples.copyOf())
                 vadPrerollSamples += samples.size
                 while (vadPrerollSamples > VAD_PREROLL_MAX_SAMPLES && vadPreroll.isNotEmpty()) {
@@ -391,9 +402,10 @@ internal class LiveModelSession(
                 }
                 vadSkippedChunks.incrementAndGet()
                 maybeLogUplink()
-                return
+                return@synchronized null
             }
             if (speechActive) {
+                vadWasSpeech = true
                 lastVoiceActivityAtMs = now
                 while (vadPreroll.isNotEmpty()) {
                     val pre = uplinkVad.boostIfQuiet(vadPreroll.removeFirst(), true)
@@ -405,7 +417,7 @@ internal class LiveModelSession(
             val toFeed = if (speechActive) uplinkVad.boostIfQuiet(samples, true) else samples
             val resampled = micResampler.push(toFeed)
             if (resampled.isNotEmpty()) micStaging += pcmToBytes(resampled)
-            if (micStaging.isEmpty() || (!needKeepalive && micStaging.size < minSendBytes)) return
+            if (micStaging.isEmpty() || (!needKeepalive && micStaging.size < minSendBytes)) return@synchronized null
             val chunk = micStaging
             micStaging = ByteArray(0)
             if (!ready) {
@@ -414,11 +426,14 @@ internal class LiveModelSession(
                 }
                 earlyAudio.addLast(chunk)
                 earlyBytes += chunk.size
-                return
+                return@synchronized null
             }
             chunk
         }
-        sendAudioChunk(bytes)
+        if (sendStreamEnd) {
+            runCatching { ws?.send(JSONObject().put("realtimeInput", JSONObject().put("audioStreamEnd", true)).toString()) }
+        }
+        if (bytes != null) sendAudioChunk(bytes)
     }
 
     fun close() {

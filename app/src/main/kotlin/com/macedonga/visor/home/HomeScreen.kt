@@ -640,6 +640,27 @@ fun HomeScreen(
                                 model.assistant.toggleTranslateMode()
                             }
                         },
+                        onPickTranslateSource = { code ->
+                            haptics.tick(0.35f)
+                            model.assistantConfig.update { it.copy(translateSourceLang = code) }
+                            if (code != "auto") {
+                                com.macedonga.visor.core.assistant.SpeechModels.prepare(
+                                    toastCtx,
+                                    java.util.Locale.forLanguageTag(code),
+                                ) {}
+                            }
+                            val isLiveOn = model.assistant.liveAiPhase.value.name !in setOf("OFF", "IDLE")
+                            if (isLiveOn && model.assistant.translateMode.value) {
+                                model.assistant.startManualTranslate(code, "home lang switch")
+                            }
+                        },
+                        onCycleTranslateTarget = {
+                            haptics.tick(0.35f)
+                            val targets = listOf("ko-KR", "en-US", "ja-JP", "zh-CN")
+                            val cur = model.assistantConfig.config.value.translateTargetLang
+                            val next = targets[(targets.indexOfFirst { it.equals(cur, ignoreCase = true) } + 1) % targets.size]
+                            model.assistantConfig.update { it.copy(translateTargetLang = next) }
+                        },
                         onSelectTier = { mode, target ->
                             val isLiveOn = model.assistant.liveAiPhase.value.name !in setOf("OFF", "IDLE")
                             if (isLiveOn) {

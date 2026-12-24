@@ -671,7 +671,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                                 val rawTrim = activeLiveVoice.trim()
                                 when {
                                     isLocalLiveVoice(activeLiveVoice) ->
-                                        "라이브는 모델 네이티브 음성 사용 (일반 대화 오프라인 TTS 유지) · 탭해서 변경"
+                                        "로컬 오프라인 TTS 사용 (문장 단위 즉시 합성) · 탭해서 변경"
                                     rawTrim.isNotEmpty() && normalized.isEmpty() ->
                                         "기존 값($rawTrim) 대신 일반 모델 음성 자동 적용 · 선택형 · 미리듣기"
                                     rawTrim.isNotEmpty() && rawTrim != normalized ->
@@ -763,7 +763,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                         }
                         val trVoiceSub = when {
                             isLocalLiveVoice(activeTranslateVoice) ->
-                                "라이브는 모델 네이티브 음성 사용 (전용 번역은 원화자 톤 미러링) · 탭해서 변경"
+                                "로컬 오프라인 TTS 사용 (1.25x 빠른 통역) · 탭해서 변경"
                             activeTranslateVoice.trim().isEmpty() ->
                                 "화자 미러링/일반 모델 따라가기 · 미리듣기"
                             else ->
@@ -797,13 +797,6 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                             "고정 언어 오프라인 STT 절약 모드 (오디오 토큰 0)",
                             config.translateOfflineStt,
                             { on -> model.store.update { it.copy(translateOfflineStt = on) } },
-                        )
-                    },
-                    row {
-                        ToggleRow(
-                            "진단 WAV 녹음 저장 (디버그 전용)",
-                            config.diagWavEnabled,
-                            { on -> model.store.update { it.copy(diagWavEnabled = on) } },
                         )
                     },
                 )
@@ -1024,6 +1017,13 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                             stringResource(R.string.ai_instructions),
                             config.instructions.lineSequence().firstOrNull()?.takeIf { it.isNotBlank() } ?: stringResource(R.string.ai_instructions_none),
                             onClick = { sheet = "instructions" },
+                        )
+                    },
+                    {
+                        ToggleRow(
+                            "진단 WAV 녹음 저장 (디버그 전용)",
+                            config.diagWavEnabled,
+                            { on -> model.store.update { it.copy(diagWavEnabled = on) } },
                         )
                     },
                 )
@@ -1934,6 +1934,23 @@ private fun LiveVoiceSheet(
             LazyColumn(Modifier.heightIn(max = 560.dp)) {
 
                 if (needle.isEmpty()) {
+                    item(key = "live_local") {
+                        VoicePreviewRow(
+                            name = "로컬 오프라인 TTS (빠른 응답)",
+                            detail = localVoiceDetail,
+                            selected = isLocalSelected,
+                            playing = previewing == LIVE_VOICE_LOCAL,
+                            onPreview = {
+                                if (localPack != null) playLocalItem()
+                                else previewError = "설치된 오프라인 TTS 모델이 없습니다."
+                            },
+                            onPick = {
+                                previewJob?.cancel()
+                                onPick(LIVE_VOICE_LOCAL)
+                                onDismiss()
+                            },
+                        )
+                    }
                     val modelDefaultId = normalizeGeminiVoiceId(provider.liveDefaultVoice).ifBlank { "Puck" }
                     val modelDefaultLabel = koreanVoicePreset(modelDefaultId)?.label ?: modelDefaultId
                     item(key = "live_model_default") {

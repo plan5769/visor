@@ -630,6 +630,8 @@ fun AiQuickSwitchCard(
     modifier: Modifier = Modifier,
     onSelectTier: (RoutingMode, KeySwitchMode) -> Unit = { mode, _ -> onSelectMode(mode) },
     onLiveAiTier: (KeySwitchMode) -> Unit = { onLiveAi() },
+    onPickTranslateSource: (String) -> Unit = {},
+    onCycleTranslateTarget: () -> Unit = {},
 ) {
     val colors = Visor.colors
     val isFreeTier = config.keySwitchMode == KeySwitchMode.MANUAL_FREE
@@ -644,7 +646,7 @@ fun AiQuickSwitchCard(
         .removePrefix("models/")
 
     val modeSummary = when {
-        translateActive -> "Gemini 실시간 통역 $tierWord / $trModelLabel 적용중"
+        translateActive -> "실시간 통역 (${homeLangShort(config.translateSourceLang)}→${homeLangShort(config.translateTargetLang)}) $tierWord / $trModelLabel"
         liveActive -> "Live AI $tierWord / $liveModelLabel 적용중"
         config.routingMode == RoutingMode.OCI_EXTERNAL -> "외부 OCI / ${config.externalAiSlot.label} 적용중"
         else -> "Gemini $tierWord / $chatModelLabel 적용중"
@@ -817,6 +819,47 @@ fun AiQuickSwitchCard(
                         "외부 OCI",
                         style = Visor.type.label,
                         color = if (ociSelected) colors.canvas else colors.textPrimary.copy(alpha = 0.82f),
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(colors.control)
+                    .clickable(onClick = onCycleTranslateTarget)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    "→ ${homeLangShort(config.translateTargetLang)}",
+                    style = Visor.type.label,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                )
+            }
+            for ((code, label) in HOME_TRANSLATE_SOURCES) {
+                val chosen = config.translateSourceLang.equals(code, ignoreCase = true)
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (chosen) colors.textPrimary else colors.control)
+                        .clickable { if (!chosen) onPickTranslateSource(code) }
+                        .semantics { selected = chosen }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        label,
+                        style = Visor.type.label,
+                        color = if (chosen) colors.canvas else colors.textSecondary,
                         maxLines = 1,
                     )
                 }
@@ -1083,3 +1126,30 @@ private const val THUMB_PX = 320
 private const val SHOT_PX = 720
 private const val MOMENT_WAIT_MS = 3_000L
 private val LAYOUT = spring<Float>(dampingRatio = 0.85f, stiffness = 260f)
+
+
+private val HOME_TRANSLATE_SOURCES = listOf(
+    "auto" to "자동",
+    "ja-JP" to "일본어",
+    "en-US" to "영어",
+    "zh-CN" to "중국어",
+    "es-ES" to "스페인어",
+    "fr-FR" to "프랑스어",
+    "de-DE" to "독일어",
+    "vi-VN" to "베트남어",
+    "th-TH" to "태국어",
+)
+
+private fun homeLangShort(code: String): String = when (code.trim().lowercase()) {
+    "", "auto" -> "자동"
+    "ko", "ko-kr" -> "한국어"
+    "ja", "ja-jp" -> "일본어"
+    "en", "en-us" -> "영어"
+    "zh", "zh-cn" -> "중국어"
+    "es", "es-es" -> "스페인어"
+    "fr", "fr-fr" -> "프랑스어"
+    "de", "de-de" -> "독일어"
+    "vi", "vi-vn" -> "베트남어"
+    "th", "th-th" -> "태국어"
+    else -> code
+}
