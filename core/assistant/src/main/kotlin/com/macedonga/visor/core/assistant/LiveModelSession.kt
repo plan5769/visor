@@ -778,7 +778,7 @@ internal class LiveModelSession(
                         if (id.isNotEmpty() && id in cancelledToolIds) continue
                         val res = JSONObject()
                             .put("name", name)
-                            .put("response", JSONObject().put(if (outcome.result.isError) "error" else "result", outcome.result.text))
+                            .put("response", JSONObject().put(if (outcome.result.isError) "error" else "result", outcome.result.text.take(MAX_TOOL_OUTPUT)))
                         if (id.isNotEmpty()) res.put("id", id)
                         responses.put(res)
                     }
@@ -955,7 +955,7 @@ internal class LiveModelSession(
                     val outItem = JSONObject()
                         .put("type", "function_call_output")
                         .put("call_id", call.id)
-                        .put("output", outcome.result.text)
+                        .put("output", outcome.result.text.take(MAX_TOOL_OUTPUT))
                     socket.send(JSONObject().put("type", itemCreateType).put("item", outItem).toString())
                     if (outcome.photo != null) attachedPhoto = outcome.photo
                 }
@@ -1191,7 +1191,8 @@ internal class LiveModelSession(
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
         const val DEFAULT_GPT_LIVE_BACKEND = "gpt-6-luna"
         const val HANDSHAKE_TIMEOUT_MS = 12_000L
-        const val GEMINI_VIDEO_INTERVAL_MS = 3_000L
+        const val GEMINI_VIDEO_INTERVAL_MS = 6_000L
+        const val MAX_TOOL_OUTPUT = 1_000
         const val GPT_LIVE_AUDIO_IDLE_MS = 650L
         const val MIN_VISION_GAP_MS = 2_500L
         // ~8 seconds of 24 kHz 16-bit mono PCM held while the WebSocket shakes hands.
