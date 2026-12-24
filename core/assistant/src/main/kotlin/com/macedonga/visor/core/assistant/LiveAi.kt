@@ -561,7 +561,8 @@ internal class LiveAi(
                 if (inputDev != null) recorder.setPreferredDevice(inputDev)
             }
             val sid = recorder.audioSessionId
-            if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
+            // Glasses HFP/SCO headset already runs on-device echo cancellation; skip double AEC on BT route.
+            if (!ownsRoute && android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
                 aec = runCatching {
                     android.media.audiofx.AcousticEchoCanceler.create(sid)?.apply { enabled = true }
                 }.getOrNull()

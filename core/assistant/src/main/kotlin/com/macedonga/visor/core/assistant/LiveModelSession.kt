@@ -498,10 +498,7 @@ internal class LiveModelSession(
                     .put("echoTargetLanguage", false),
             )
         }
-        val sendVoice = if (
-            isLiveTranslate &&
-            (config.liveVoice.isBlank() || isLocalLiveVoice(config.liveVoice) || isCustomVoiceId(voice))
-        ) {
+        val sendVoice = if (isLiveTranslate && isCustomVoiceId(voice)) {
             ""
         } else {
             voice
