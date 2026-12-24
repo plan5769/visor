@@ -258,11 +258,7 @@ class McpHub(private val context: Context, val store: McpStore) {
             st.info?.instructions?.takeIf { it.isNotBlank() }?.let { instructions.append(" Notes from ${s.name}: ${it.trim().take(MAX_INSTRUCTIONS)}") }
         }
         if (exposed.isEmpty()) return Toolbox(emptyList(), "")
-        val prompt = " You can also use tools from ${names.joinToString()}. Use them whenever the wearer asks you to do, check " +
-            "or find something they cover, without asking first unless the request is unclear; after acting, say in a few " +
-            "words what was done. Never say something was done unless a tool confirmed it. Earlier answers end with Visor's note " +
-            "in square brackets of what the tools did for them; one without a note did nothing. Never write such a note " +
-            "yourself, and call the tool each time an action is asked, even one done before." + instructions
+        val prompt = " Tools (${names.joinToString()}): call each time asked without asking if clear, report only confirmed results, never write bracketed Visor notes." + instructions
         return Toolbox(exposed, prompt)
     }
 
@@ -521,7 +517,7 @@ class McpHub(private val context: Context, val store: McpStore) {
         const val EXPIRY_MARGIN_MS = 60_000L
         const val NETWORK_SETTLE_MS = 2_500L
         const val SIGN_IN_MS = 10 * 60_000L
-        const val MAX_INSTRUCTIONS = 1_500
+        const val MAX_INSTRUCTIONS = 200
         const val MAX_NAME = 64
 
         // Tools that look things up rather than act: not listed under the answer.

@@ -225,7 +225,7 @@ class Brain(
         fun systemFor(withAudio: Boolean) = baseSystem +
             (if (withAudio) audioPrompt() else "") +
             (if (note.isNotBlank()) " $note" else "") +
-            (if (c.instructions.isNotBlank()) " " + c.instructions else "") +
+            (if (c.instructions.isNotBlank()) " " + c.instructions.take(300) else "") +
             nowStamp
         val recent = past.takeLast(MAX_EXCHANGES)
         val tokens = if (audience == Audience.PHONE) PHONE_TOKENS else GLASSES_TOKENS
@@ -347,11 +347,11 @@ class Brain(
             " It is ${ZonedDateTime.now().format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH))}." +
             " The glasses are set to ${locale.getDisplayLanguage(Locale.ENGLISH)}." +
             memoryPrompt() +
-            " Use declared tools for phone, contact, message, media, glasses, and OCI tasks without asking first when requested; claim an action succeeded only when its tool says so." +
+            " Call declared tools when requested." +
             box.prompt +
             (if (capturePhoto != null) PHOTO_PROMPT else "") +
             (if (note.isNotBlank()) " $note" else "") +
-            if (c.instructions.isNotBlank()) " " + c.instructions else ""
+            if (c.instructions.isNotBlank()) " " + c.instructions.take(300) else ""
         val openAi = JSONArray()
         val gemini = JSONArray()
         val disabledLiveTools = setOf("call", "send_text", "messages", "reply_message", "recent_calls")
@@ -564,7 +564,7 @@ class Brain(
         content.put(JSONObject().put("type", "text").put("text", question))
         messages.put(JSONObject().put("role", "user").put("content", content))
         val tools = JSONArray()
-        if (webSearch) tools.put(JSONObject().put("type", "web_search_20250305").put("name", "web_search").put("max_uses", 2))
+        if (webSearch) tools.put(JSONObject().put("type", "web_search_20250305").put("name", "web_search").put("max_uses", 1))
         turn?.let { specs(c, it) }.orEmpty().forEach { (name, help, input) ->
             tools.put(JSONObject().put("name", name).put("description", help).put("input_schema", input))
         }
@@ -589,7 +589,7 @@ class Brain(
                 val out = runTool(name, use.optJSONObject("input") ?: JSONObject(), turn)
                 val result: Any = if (name == PHOTO_TOOL && !out.isError) JSONArray()
                     .put(JSONObject().put("type", "text").put("text", out.text))
-                    .put(claudeImage(checkNotNull(turn.photo))) else out.text
+                    .put(claudeImage(checkNotNull(turn.photo))) else out.text.take(MAX_TOOL_OUTPUT)
                 results.put(
                     JSONObject().put("type", "tool_result").put("tool_use_id", use.getString("id")).put("content", result)
                         .apply { if (out.isError) put("is_error", true) },
@@ -654,7 +654,7 @@ class Brain(
                 val fn = call.getJSONObject("function")
                 val input = runCatching { JSONObject(fn.optString("arguments")) }.getOrDefault(JSONObject())
                 val out = runTool(fn.getString("name"), input, turn)
-                messages.put(JSONObject().put("role", "tool").put("tool_call_id", call.getString("id")).put("content", out.text))
+                messages.put(JSONObject().put("role", "tool").put("tool_call_id", call.getString("id")).put("content", out.text.take(MAX_TOOL_OUTPUT)))
                 if (fn.getString("name") == PHOTO_TOOL && !out.isError) photo = turn.photo
             }
             photo?.let {
@@ -721,7 +721,7 @@ class Brain(
                 val name = call.getString("name").removePrefix("$NAMESPACE.").removePrefix("${NAMESPACE}__")
                 val args = runCatching { JSONObject(call.optString("arguments")) }.getOrDefault(JSONObject())
                 val out = runTool(name, args, turn)
-                input.put(JSONObject().put("type", "function_call_output").put("call_id", call.getString("call_id")).put("output", out.text))
+                input.put(JSONObject().put("type", "function_call_output").put("call_id", call.getString("call_id")).put("output", out.text.take(MAX_TOOL_OUTPUT)))
                 if (name == PHOTO_TOOL && !out.isError) photo = turn.photo
             }
             photo?.let { input.put(JSONObject().put("role", "user").put("content", inputContent("The current view from the glasses.", it))) }
@@ -960,7 +960,7 @@ class Brain(
             for (call in calls) {
                 val name = call.getString("name")
                 val out = runTool(name, call.optJSONObject("args") ?: JSONObject(), turn)
-                val response = JSONObject().put("name", name).put("response", JSONObject().put(if (out.isError) "error" else "result", out.text))
+                val response = JSONObject().put("name", name).put("response", JSONObject().put(if (out.isError) "error" else "result", out.text.take(MAX_TOOL_OUTPUT)))
                 call.optString("id").takeIf { it.isNotEmpty() }?.let { response.put("id", it) }
                 results.put(JSONObject().put("functionResponse", response))
                 if (name == PHOTO_TOOL && !out.isError) photo = turn.photo
@@ -1172,6 +1172,7 @@ class Brain(
         // A tool often looks something up, acts, then answers: room for a few of those.
         const val MAX_TOOL_ROUNDS = 3
         const val MAX_TOOL_HELP = 70
+        const val MAX_TOOL_OUTPUT = 1_000
         const val GLASSES_TOKENS = 250
         const val THINKING_TOKENS = 1_000
         const val PHONE_TOKENS = 600
