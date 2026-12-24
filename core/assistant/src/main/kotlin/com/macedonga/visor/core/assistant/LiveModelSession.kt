@@ -120,6 +120,10 @@ internal class LiveModelSession(
     @kotlin.jvm.Volatile internal var muteInputUntilMs: Long = 0L
     @kotlin.jvm.Volatile private var diagLastInTrAtMs: Long = 0L
     @kotlin.jvm.Volatile private var diagFirstPcmAtMs: Long = 0L
+    private val pcmRateRegex = Regex("rate\\s*=\\s*(\\d+)", RegexOption.IGNORE_CASE)
+    private var diagLastMime: String = ""
+    private var diagPcmQuietChunks: Int = 10
+    private val diagAttackSamples = mutableListOf<String>()
     private val sessionFailedNotified = java.util.concurrent.atomic.AtomicBoolean(false)
     private val sentChunks = java.util.concurrent.atomic.AtomicInteger(0)
     private val mutedChunks = java.util.concurrent.atomic.AtomicInteger(0)
@@ -791,13 +795,20 @@ internal class LiveModelSession(
                     }
                 }
                 val inline = part.optJSONObject("inlineData") ?: return@forEach
-                if (inline.optString("mimeType").startsWith("audio/pcm")) {
+                val mime = inline.optString("mimeType")
+                if (mime.startsWith("audio/pcm", ignoreCase = true)) {
+                    val pcmRate = pcmRateRegex.find(mime)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 8_000..48_000 } ?: 24_000
                     val b64 = inline.optString("data")
                     if (b64.isNotEmpty()) {
                         val decoded = Base64.getDecoder().decode(b64)
                         val nowMs = System.currentTimeMillis()
+                        var mimeChanged = false
                         val ttfaLog = synchronized(stateLock) {
                             diagTurnPcmBytes += decoded.size
+                            if (mime != diagLastMime) {
+                                diagLastMime = mime
+                                mimeChanged = true
+                            }
                             if (diagFirstPcmAtMs == 0L) {
                                 diagFirstPcmAtMs = nowMs
                                 if (diagLastInTrAtMs > 0L) nowMs - diagLastInTrAtMs else -1L
@@ -805,10 +816,13 @@ internal class LiveModelSession(
                                 Long.MIN_VALUE
                             }
                         }
+                        if (mimeChanged) {
+                            playout.note("Live AI pcmMime: mime='$mime' parsedRate=$pcmRate bytes=${decoded.size}")
+                        }
                         if (ttfaLog != Long.MIN_VALUE) {
                             playout.note("Live AI lat: firstPcmMs=$ttfaLog (since last inputTr)")
                         }
-                        emitPcmBytes(decoded, 24_000)
+                        emitPcmBytes(decoded, pcmRate)
                     }
                 }
             }
@@ -1182,6 +1196,7 @@ internal class LiveModelSession(
         val turnId: String
         val q: String
         val a: String
+        var attackLog: String? = null
         synchronized(stateLock) {
             val combined = if (carryByte >= 0) {
                 ByteArray(raw.size + 1).also {
@@ -1193,6 +1208,32 @@ internal class LiveModelSession(
             carryByte = if (combined.size > even) combined[even].toInt() and 0xFF else -1
             if (even == 0) return
             samples = bytesToPcm(combined, even)
+            if (samples.isNotEmpty()) {
+                var sumSq = 0.0
+                var peak = 0
+                for (s in samples) {
+                    val v = s.toInt()
+                    sumSq += v.toDouble() * v
+                    val av = if (v < 0) -v else v
+                    if (av > peak) peak = av
+                }
+                val rms = kotlin.math.sqrt(sumSq / samples.size).toInt()
+                if (rms < 120) {
+                    if (diagAttackSamples.isNotEmpty()) {
+                        attackLog = "Live AI pcmAttack: rate=$rate seq=[${diagAttackSamples.joinToString(", ")}]"
+                        diagAttackSamples.clear()
+                    }
+                    diagPcmQuietChunks = (diagPcmQuietChunks + 1).coerceAtMost(100)
+                } else if (diagPcmQuietChunks >= 2 || diagAttackSamples.isNotEmpty()) {
+                    diagPcmQuietChunks = 0
+                    val durMs = samples.size * 1000L / rate.coerceAtLeast(1)
+                    diagAttackSamples.add("${durMs}ms:$rms/$peak")
+                    if (diagAttackSamples.size >= 6) {
+                        attackLog = "Live AI pcmAttack: rate=$rate seq=[${diagAttackSamples.joinToString(", ")}]"
+                        diagAttackSamples.clear()
+                    }
+                }
+            }
             val turn = if (currentTurn == null || currentTurn!!.done) {
                 TurnState(photo = if (vision) latestFrame else null).also { currentTurn = it }
             } else currentTurn!!
@@ -1202,6 +1243,7 @@ internal class LiveModelSession(
             q = turn.question.toString().trim()
             a = turn.answer.toString().trim()
         }
+        attackLog?.let(playout::note)
         playout.pushAudio(turnId, samples, rate, q, a)
     }
 

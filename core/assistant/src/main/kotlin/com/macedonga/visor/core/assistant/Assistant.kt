@@ -3212,6 +3212,13 @@ class Assistant(
                 val (track, reused) = acquired
                 var sentSamples = 0L
                 var trackBroken = false
+                var chunkCount = 0
+                var lastChunkAtMs = 0L
+                var maxGapMs = 0L
+                var minChunkMs = Int.MAX_VALUE
+                var maxChunkMs = 0
+                var lastStatLogMs = System.currentTimeMillis()
+                val startUnderruns = runCatching { track.underrunCount }.getOrDefault(-1)
                 val l = link
                 val am = context.getSystemService(android.media.AudioManager::class.java)
                 if (reused) {
@@ -3235,6 +3242,23 @@ class Assistant(
                     for (pcm in chunks) {
                         if (interrupted) break
                         if (pcm.isEmpty()) continue
+                        val chunkNow = System.currentTimeMillis()
+                        if (lastChunkAtMs > 0L) {
+                            val gap = chunkNow - lastChunkAtMs
+                            if (gap > maxGapMs) maxGapMs = gap
+                        }
+                        lastChunkAtMs = chunkNow
+                        chunkCount++
+                        val cMs = (pcm.size * 1000L / rate.coerceAtLeast(1)).toInt()
+                        if (cMs < minChunkMs) minChunkMs = cMs
+                        if (cMs > maxChunkMs) maxChunkMs = cMs
+                        if (!turnId.startsWith("cue-") && chunkNow - lastStatLogMs >= 5_000L) {
+                            lastStatLogMs = chunkNow
+                            val curU = runCatching { track.underrunCount }.getOrDefault(-1)
+                            val deltaU = if (startUnderruns >= 0 && curU >= 0) curU - startUnderruns else -1
+                            val sentMsNow = sentSamples * 1000L / rate.coerceAtLeast(1)
+                            say("Live AI audioStat: sentMs=$sentMsNow chunks=$chunkCount chunkMs=$minChunkMs..$maxChunkMs underruns=$deltaU maxGapMs=$maxGapMs")
+                        }
                         var off = 0
                         while (off < pcm.size && !interrupted) {
                             val count = minOf(slice, pcm.size - off)
@@ -3263,6 +3287,12 @@ class Assistant(
                         }
                         val hasQueuedNext = synchronized(lock) { activeBurst !== this@AudioBurst && activeBurst != null }
                         if (!interrupted && !trackBroken && sentSamples > 0L && !hasQueuedNext) delay(120L)
+                        if (chunkCount > 0 && !turnId.startsWith("cue-")) {
+                            val endU = runCatching { track.underrunCount }.getOrDefault(-1)
+                            val deltaU = if (startUnderruns >= 0 && endU >= 0) endU - startUnderruns else -1
+                            val sentMsFinal = sentSamples * 1000L / rate.coerceAtLeast(1)
+                            say("Live AI audioStat (end): rate=$rate sentMs=$sentMsFinal chunks=$chunkCount chunkMs=$minChunkMs..$maxChunkMs underruns=$deltaU maxGapMs=$maxGapMs")
+                        }
                         finishSharedTrackUse(track, drop = trackBroken)
                         synchronized(lock) { if (lastBurst === this@AudioBurst) lastBurst = null }
                         val sentMs = sentSamples * 1000L / rate

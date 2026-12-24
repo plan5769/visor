@@ -564,7 +564,8 @@ internal class LiveAi(
                     android.media.audiofx.AcousticEchoCanceler.create(sid)?.apply { enabled = true }
                 }.getOrNull()
             }
-            if (android.media.audiofx.NoiseSuppressor.isAvailable()) {
+            // Glasses HFP/SCO headset already runs on-device noise suppression; skip double NS on BT route.
+            if (!ownsRoute && android.media.audiofx.NoiseSuppressor.isAvailable()) {
                 ns = runCatching {
                     android.media.audiofx.NoiseSuppressor.create(sid)?.apply { enabled = true }
                 }.getOrNull()
