@@ -142,6 +142,10 @@ internal class LiveModelSession(
     private var diagRxMaxRms: Int = 0
     private var diagRxSamples: Long = 0L
     private var diagRxZeros: Long = 0L
+    private var diagLastOutTrAtMs: Long = 0L
+    private var diagLastActivePcmAtMs: Long = 0L
+    private var diagWasSilent: Boolean = true
+    private var diagOutTrLines: Int = 0
     private val sessionFailedNotified = java.util.concurrent.atomic.AtomicBoolean(false)
     private val sentChunks = java.util.concurrent.atomic.AtomicInteger(0)
     private val mutedChunks = java.util.concurrent.atomic.AtomicInteger(0)
@@ -824,9 +828,21 @@ internal class LiveModelSession(
                 appendUserTranscript(delta, replace = false)
             }
             sc.optJSONObject("outputTranscription")?.optString("text")?.takeIf { it.isNotEmpty() }?.let { delta ->
+                var outTrLog: String? = null
                 synchronized(stateLock) {
                     if (diagTurnOutTr.length < 120) diagTurnOutTr.append(delta)
+                    if (diagOutTrLines < 120) {
+                        diagOutTrLines++
+                        val nowTr = System.currentTimeMillis()
+                        val tMs = if (sessionReadyAtMs > 0L) nowTr - sessionReadyAtMs else -1L
+                        val gapMs = if (diagLastOutTrAtMs > 0L) nowTr - diagLastOutTrAtMs else -1L
+                        val actAgo = if (diagLastActivePcmAtMs > 0L) nowTr - diagLastActivePcmAtMs else -1L
+                        diagLastOutTrAtMs = nowTr
+                        val clean = delta.replace("\n", " ").replace("\r", " ")
+                        outTrLog = "Live AI outTr: t=$tMs gap=$gapMs actAgo=$actAgo \"$clean\""
+                    }
                 }
+                outTrLog?.let(playout::note)
                 appendAssistantTranscript(delta, replace = false)
             }
             sc.optJSONObject("modelTurn")?.optJSONArray("parts")?.objects()?.forEach { part ->
@@ -1243,6 +1259,7 @@ internal class LiveModelSession(
         val a: String
         var attackLog: String? = null
         var rxStatLog: String? = null
+        var activeOnsetLog: String? = null
         synchronized(stateLock) {
             val combined = if (carryByte >= 0) {
                 ByteArray(raw.size + 1).also {
@@ -1271,7 +1288,17 @@ internal class LiveModelSession(
                 val nowRx = System.currentTimeMillis()
                 if (diagRxWinStartMs == 0L) diagRxWinStartMs = nowRx
                 diagRxChunks++
-                if (rms >= 120) diagRxActive++
+                if (rms >= 120) {
+                    diagRxActive++
+                    if (diagWasSilent) {
+                        diagWasSilent = false
+                        val tMs = if (sessionReadyAtMs > 0L) nowRx - sessionReadyAtMs else -1L
+                        activeOnsetLog = "Live AI rxOnset: t=$tMs rms=$rms"
+                    }
+                    diagLastActivePcmAtMs = nowRx
+                } else if (rms < 30 && diagLastActivePcmAtMs > 0L && nowRx - diagLastActivePcmAtMs >= 600L) {
+                    diagWasSilent = true
+                }
                 if (rms > diagRxMaxRms) diagRxMaxRms = rms
                 diagRxSamples += samples.size
                 diagRxZeros += zeros
@@ -1311,6 +1338,7 @@ internal class LiveModelSession(
             a = turn.answer.toString().trim()
         }
         attackLog?.let(playout::note)
+        activeOnsetLog?.let(playout::note)
         rxStatLog?.let(playout::note)
         playout.pushAudio(turnId, samples, rate, q, a)
     }
