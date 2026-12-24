@@ -307,7 +307,7 @@ class Assistant(
             say("Live AI photo: asked glasses with ev73")
             val image = withTimeoutOrNull(PHOTO_WAIT_MS) { waiting.image.await() }
             if (image == null) say("Live AI photo: no photo arrived in ${PHOTO_WAIT_MS / 1000}s")
-            return image
+            return image?.let { toModelJpeg(it, maxSide = 640, quality = 65) ?: it }
         } finally {
             if (pending === waiting) pending = null
         }

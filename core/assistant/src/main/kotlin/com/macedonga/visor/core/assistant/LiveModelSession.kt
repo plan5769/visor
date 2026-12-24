@@ -702,7 +702,7 @@ internal class LiveModelSession(
         // Only thinking variants accept thinkingConfig; plain gemini-3.8-live and translate models reject it.
         if (!isLiveTranslate && "thinking" in modelId.lowercase()) {
             genConfig.put("thinkingConfig", JSONObject().put("thinkingLevel", "low"))
-        } else if (!isLiveTranslate && !systemPromptOverride.isNullOrBlank() && "2.5" in modelId.lowercase() && "native-audio" in modelId.lowercase()) {
+        } else if (!isLiveTranslate && "2.5" in modelId.lowercase() && "native-audio" in modelId.lowercase()) {
             genConfig.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
         }
         val tools = JSONArray()
@@ -729,7 +729,8 @@ internal class LiveModelSession(
             .put("inputAudioTranscription", JSONObject())
             .put("outputAudioTranscription", JSONObject())
         if (!isLiveTranslate) {
-            setup.put("contextWindowCompression", JSONObject().put("triggerTokens", "1800").put("slidingWindow", JSONObject().put("targetTokens", "900")))
+            val (triggerTok, targetTok) = if (isTranslateSession) "800" to "300" else "1800" to "900"
+            setup.put("contextWindowCompression", JSONObject().put("triggerTokens", triggerTok).put("slidingWindow", JSONObject().put("targetTokens", targetTok)))
             setup.put("sessionResumption", JSONObject().apply { resumptionHandle?.let { put("handle", it) } })
         }
         if (tools.length() > 0) setup.put("tools", tools)

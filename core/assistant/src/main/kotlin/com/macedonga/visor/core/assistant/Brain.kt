@@ -48,8 +48,8 @@ private fun Exchange.told(): String {
 /** [past] as the conversation so far: each question and its answer. */
 private fun JSONArray.putPast(past: List<Exchange>): JSONArray = apply {
     for (e in past) {
-        put(JSONObject().put("role", "user").put("content", e.asked().take(300)))
-        put(JSONObject().put("role", "assistant").put("content", e.told().take(400)))
+        put(JSONObject().put("role", "user").put("content", e.asked().take(200)))
+        put(JSONObject().put("role", "assistant").put("content", e.told().take(240)))
     }
 }
 
@@ -353,7 +353,7 @@ class Brain(
         val seed = Turn(box, glasses = described, capturePhoto = capturePhoto, cameraAction = cameraAction, apps = apps)
         val allowedLiveTools = setOf(PHOTO_TOOL, "take_photo", "weather", "media_control")
         val allSpecs = specs(c, seed).filter { (name, _, _) -> name in allowedLiveTools }
-        val system = "You are Visor on smart glasses. Reply concisely in Korean for speech. " +
+        val system = "You are Visor on smart glasses. Reply in Korean in 1-2 short spoken sentences unless asked for detail. " +
             "Now: ${ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ENGLISH))}. " +
             (if (capturePhoto != null) "Call look_at_view when asked to see or analyze what is in front of the wearer. " else "") +
             (if (note.isNotBlank()) note.take(180) else "")
@@ -388,12 +388,13 @@ class Brain(
         tokens: Int, search: Boolean, turn: Turn,
     ): String {
         val model = c.answerModel
+        val recent = past.takeLast(5)
         return when {
-            c.provider == Provider.CLAUDE -> claude(c, model, system, past, question, image, tokens, search, turn)
-            c.provider == Provider.CHATGPT -> responses(c, model, system, past, question, image, audio, tokens, search, turn)
-            c.provider.search == WebSearch.GEMINI -> gemini(c, model, system, past, question, image, audio, tokens, search, turn)
-            search && c.provider.search == WebSearch.RESPONSES -> responses(c, model, system, past, question, image, audio, tokens, true, turn)
-            else -> openAi(c, model, system, past, question, image, audio, tokens, turn, if (search) chatSearch(c.provider) else null)
+            c.provider == Provider.CLAUDE -> claude(c, model, system, recent, question, image, tokens, search, turn)
+            c.provider == Provider.CHATGPT -> responses(c, model, system, recent, question, image, audio, tokens, search, turn)
+            c.provider.search == WebSearch.GEMINI -> gemini(c, model, system, recent, question, image, audio, tokens, search, turn)
+            search && c.provider.search == WebSearch.RESPONSES -> responses(c, model, system, recent, question, image, audio, tokens, true, turn)
+            else -> openAi(c, model, system, recent, question, image, audio, tokens, turn, if (search) chatSearch(c.provider) else null)
         }
     }
 
