@@ -510,6 +510,8 @@ internal class LiveModelSession(
         // Only thinking variants accept thinkingConfig; plain gemini-3.8-live and translate models reject it.
         if (!isLiveTranslate && "thinking" in modelId.lowercase()) {
             genConfig.put("thinkingConfig", JSONObject().put("thinkingLevel", "low"))
+        } else if (!isLiveTranslate && !systemPromptOverride.isNullOrBlank() && "2.5" in modelId.lowercase() && "native-audio" in modelId.lowercase()) {
+            genConfig.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
         }
         val tools = JSONArray()
         if (!isLiveTranslate) {
@@ -742,8 +744,13 @@ internal class LiveModelSession(
                     diagTurnText.setLength(0)
                     snap
                 }
-                playout.note("Live AI diag: interrupted pcm=$pcm outTr=\"$outTr\" txt=\"$txt\"")
-                interruptTurn()
+                if (!systemPromptOverride.isNullOrBlank()) {
+                    playout.note("Live AI diag: interrupted (kept audio in translate) pcm=$pcm outTr=\"$outTr\" txt=\"$txt\"")
+                    finishModelTurn()
+                } else {
+                    playout.note("Live AI diag: interrupted pcm=$pcm outTr=\"$outTr\" txt=\"$txt\"")
+                    interruptTurn()
+                }
             }
             sc.optJSONObject("inputTranscription")?.optString("text")?.takeIf { it.isNotEmpty() }?.let { delta ->
                 appendUserTranscript(delta, replace = false)
