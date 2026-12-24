@@ -51,6 +51,8 @@ internal interface LivePlayout {
 
     fun interrupt()
 
+    fun release() {}
+
     fun note(text: String)
 }
 
@@ -116,6 +118,8 @@ internal class LiveModelSession(
     private val freePanelBase: String = FreeUsageReporter.resolvePanelBase(config.baseUrl, config.phraseBaseUrl)
     @kotlin.jvm.Volatile internal var onSessionReady: (() -> Unit)? = null
     @kotlin.jvm.Volatile internal var muteInputUntilMs: Long = 0L
+    @kotlin.jvm.Volatile private var diagLastInTrAtMs: Long = 0L
+    @kotlin.jvm.Volatile private var diagFirstPcmAtMs: Long = 0L
     private val sessionFailedNotified = java.util.concurrent.atomic.AtomicBoolean(false)
     private val sentChunks = java.util.concurrent.atomic.AtomicInteger(0)
     private val mutedChunks = java.util.concurrent.atomic.AtomicInteger(0)
@@ -285,6 +289,7 @@ internal class LiveModelSession(
             runCatching { socket.close(1000, null) }
         }
         playout.interrupt()
+        playout.release()
         scope.cancel()
     }
 
@@ -541,6 +546,19 @@ internal class LiveModelSession(
             setup.put("sessionResumption", JSONObject().apply { resumptionHandle?.let { put("handle", it) } })
         }
         if (tools.length() > 0) setup.put("tools", tools)
+        if (!isLiveTranslate && !systemPromptOverride.isNullOrBlank()) {
+            setup.put(
+                "realtimeInputConfig",
+                JSONObject().put(
+                    "automaticActivityDetection",
+                    JSONObject()
+                        .put("disabled", false)
+                        .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
+                        .put("prefixPaddingMs", 120)
+                        .put("silenceDurationMs", 400),
+                ),
+            )
+        }
         val fnCount = (0 until tools.length()).sumOf { tools.optJSONObject(it)?.optJSONArray("functionDeclarations")?.length() ?: 0 }
         val sysObj = setup.optJSONObject("systemInstruction") ?: setup.optJSONObject("system_instruction")
         val sysChars = sysObj?.optJSONArray("parts")?.optJSONObject(0)?.optString("text")?.length ?: 0
@@ -550,7 +568,9 @@ internal class LiveModelSession(
                 arr.optJSONObject(j)?.optString("name")?.takeIf { it.isNotEmpty() }
             }
         }
-        playout.note("Live AI setup: voice='${config.liveVoice}' eff='$sendVoice' local=$useLocalTts hasSynth=${localSynthesizer != null} sysChars=$sysChars fns=$fnCount toolsChars=${tools.toString().length} fnNames=[${fnNames.joinToString(",")}]")
+        val thinkCfg = genConfig.optJSONObject("thinkingConfig")?.toString() ?: "none"
+        val vadMs = setup.optJSONObject("realtimeInputConfig")?.optJSONObject("automaticActivityDetection")?.optInt("silenceDurationMs", -1) ?: -1
+        playout.note("Live AI setup: voice='${config.liveVoice}' eff='$sendVoice' local=$useLocalTts hasSynth=${localSynthesizer != null} sysChars=$sysChars fns=$fnCount toolsChars=${tools.toString().length} fnNames=[${fnNames.joinToString(",")}] think=$thinkCfg vadMs=$vadMs")
         socket.send(JSONObject().put("setup", setup).toString())
     }
 
@@ -740,6 +760,8 @@ internal class LiveModelSession(
                 val (pcm, outTr, txt) = synchronized(stateLock) {
                     val snap = Triple(diagTurnPcmBytes, diagTurnOutTr.toString(), diagTurnText.toString())
                     diagTurnPcmBytes = 0
+                    diagFirstPcmAtMs = 0L
+                    diagLastInTrAtMs = 0L
                     diagTurnOutTr.setLength(0)
                     diagTurnText.setLength(0)
                     snap
@@ -753,6 +775,7 @@ internal class LiveModelSession(
                 }
             }
             sc.optJSONObject("inputTranscription")?.optString("text")?.takeIf { it.isNotEmpty() }?.let { delta ->
+                diagLastInTrAtMs = System.currentTimeMillis()
                 appendUserTranscript(delta, replace = false)
             }
             sc.optJSONObject("outputTranscription")?.optString("text")?.takeIf { it.isNotEmpty() }?.let { delta ->
@@ -776,18 +799,35 @@ internal class LiveModelSession(
                     val b64 = inline.optString("data")
                     if (b64.isNotEmpty()) {
                         val decoded = Base64.getDecoder().decode(b64)
-                        synchronized(stateLock) { diagTurnPcmBytes += decoded.size }
+                        val nowMs = System.currentTimeMillis()
+                        val ttfaLog = synchronized(stateLock) {
+                            diagTurnPcmBytes += decoded.size
+                            if (diagFirstPcmAtMs == 0L) {
+                                diagFirstPcmAtMs = nowMs
+                                if (diagLastInTrAtMs > 0L) nowMs - diagLastInTrAtMs else -1L
+                            } else {
+                                Long.MIN_VALUE
+                            }
+                        }
+                        if (ttfaLog != Long.MIN_VALUE) {
+                            playout.note("Live AI lat: firstPcmMs=$ttfaLog (since last inputTr)")
+                        }
                         emitPcmBytes(decoded, 24_000)
                     }
                 }
             }
             if (sc.optBoolean("generationComplete")) {
-                playout.note("Live AI diag: generationComplete")
+                val nowMs = System.currentTimeMillis()
+                val sinceIn = if (diagLastInTrAtMs > 0L) nowMs - diagLastInTrAtMs else -1L
+                val genMs = if (diagFirstPcmAtMs > 0L) nowMs - diagFirstPcmAtMs else -1L
+                playout.note("Live AI diag: generationComplete sinceInMs=$sinceIn genMs=$genMs")
             }
             if (sc.optBoolean("turnComplete")) {
                 val (pcm, outTr, txt) = synchronized(stateLock) {
                     val snap = Triple(diagTurnPcmBytes, diagTurnOutTr.toString(), diagTurnText.toString())
                     diagTurnPcmBytes = 0
+                    diagFirstPcmAtMs = 0L
+                    diagLastInTrAtMs = 0L
                     diagTurnOutTr.setLength(0)
                     diagTurnText.setLength(0)
                     snap

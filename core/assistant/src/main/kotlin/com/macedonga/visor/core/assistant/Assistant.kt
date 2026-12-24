@@ -2889,11 +2889,119 @@ class Assistant(
         private var activeBurst: AudioBurst? = null
         private var lastBurst: AudioBurst? = null
         private val openedTurns: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
+        private val sharedTrackLock = Any()
+        private var sharedTrack: AudioTrack? = null
+        private var sharedRate: Int = 0
+        private var sharedComm: Boolean = false
+        private var trackReleased: Boolean = false
+        private var trackInUse: Int = 0
 
         override val isSpeaking: Boolean
             get() = synchronized(lock) { activeBurst?.done?.isCompleted == false }
 
         override fun note(text: String) = say(text)
+
+        override fun release() {
+            synchronized(sharedTrackLock) {
+                trackReleased = true
+                val t = sharedTrack
+                if (t != null) {
+                    runCatching { t.pause(); t.flush(); t.stop() }
+                    if (trackInUse == 0) {
+                        runCatching { t.release() }
+                        sharedTrack = null
+                        sharedRate = 0
+                        sharedComm = false
+                    }
+                }
+            }
+        }
+
+        private fun isTrackReleased(): Boolean = synchronized(sharedTrackLock) { trackReleased }
+
+        private fun acquireSharedTrack(rate: Int, comm: Boolean): Pair<AudioTrack, Boolean>? {
+            val minBuf = AudioTrack.getMinBufferSize(
+                rate,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            )
+            if (minBuf <= 0) {
+                say("Live AI: invalid AudioTrack buffer size ($minBuf)")
+                return null
+            }
+            val usage = if (comm) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA
+            val bufBytes = maxOf(minBuf * 3, rate * 4 / 5) and 1.inv()
+            synchronized(sharedTrackLock) {
+                if (trackReleased) return null
+                val existing = sharedTrack
+                if (existing != null && sharedRate == rate && sharedComm == comm &&
+                    existing.state == AudioTrack.STATE_INITIALIZED
+                ) {
+                    trackInUse++
+                    return existing to true
+                }
+                if (existing != null && trackInUse == 0) {
+                    runCatching { existing.pause(); existing.flush(); existing.stop(); existing.release() }
+                    sharedTrack = null
+                    sharedRate = 0
+                    sharedComm = false
+                }
+                val created = runCatching {
+                    AudioTrack.Builder()
+                        .setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(usage)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build(),
+                        )
+                        .setAudioFormat(
+                            AudioFormat.Builder()
+                                .setSampleRate(rate)
+                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                                .build(),
+                        )
+                        .setBufferSizeInBytes(bufBytes)
+                        .setTransferMode(AudioTrack.MODE_STREAM)
+                        .build()
+                }.getOrElse {
+                    say("Live AI: could not open AudioTrack (${it.message})")
+                    return null
+                }
+                if (created.state != AudioTrack.STATE_INITIALIZED) {
+                    runCatching { created.release() }
+                    say("Live AI: AudioTrack failed to initialize (rate=$rate)")
+                    return null
+                }
+                sharedTrack = created
+                sharedRate = rate
+                sharedComm = comm
+                trackInUse++
+                return created to false
+            }
+        }
+
+        private fun finishSharedTrackUse(track: AudioTrack, drop: Boolean) {
+            synchronized(sharedTrackLock) {
+                if (trackInUse > 0) trackInUse--
+                if ((trackReleased || drop || sharedTrack !== track) && trackInUse == 0) {
+                    runCatching { track.pause(); track.flush(); track.stop(); track.release() }
+                    if (sharedTrack === track) {
+                        sharedTrack = null
+                        sharedRate = 0
+                        sharedComm = false
+                    }
+                }
+            }
+        }
+
+        private fun pauseFlushSharedTrack(track: AudioTrack) {
+            synchronized(sharedTrackLock) {
+                if (sharedTrack === track) {
+                    runCatching { track.pause(); track.flush() }
+                }
+            }
+        }
 
         override fun recordTurn(
             turnId: String,
@@ -3003,9 +3111,8 @@ class Assistant(
             var job: Job? = null
 
             fun abortTrack() {
-                synchronized(trackLock) {
-                    activeTrack?.let { runCatching { it.pause(); it.flush() } }
-                }
+                val t = synchronized(trackLock) { activeTrack } ?: return
+                pauseFlushSharedTrack(t)
             }
 
             fun start() {
@@ -3095,58 +3202,34 @@ class Assistant(
                 }
             }
 
-            /** Plays Gemini Live PCM directly over Android media audio (routes to Meta glasses via Bluetooth A2DP). */
+            /** Plays Gemini Live PCM directly over a reused AudioTrack to reduce turn latency and reconnect glitches. */
             private suspend fun playViaAudioTrack() {
-                val minBuf = AudioTrack.getMinBufferSize(
-                    rate,
-                    AudioFormat.CHANNEL_OUT_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                )
-                if (minBuf <= 0) {
-                    say("Live AI: invalid AudioTrack buffer size ($minBuf)")
-                    done.complete(Unit)
-                    return
-                }
                 val comm = liveAi.usingCommAudio
-                val usage = if (comm) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA
-                val track = runCatching {
-                    AudioTrack.Builder()
-                        .setAudioAttributes(
-                            AudioAttributes.Builder()
-                                .setUsage(usage)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                .build(),
-                        )
-                        .setAudioFormat(
-                            AudioFormat.Builder()
-                                .setSampleRate(rate)
-                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                                .build(),
-                        )
-                        .setBufferSizeInBytes(maxOf(minBuf * 4, rate))
-                        .setTransferMode(AudioTrack.MODE_STREAM)
-                        .build()
-                }.getOrElse {
-                    say("Live AI: could not open AudioTrack (${it.message})")
+                val acquired = acquireSharedTrack(rate, comm) ?: run {
                     done.complete(Unit)
                     return
                 }
+                val (track, reused) = acquired
                 var sentSamples = 0L
+                var trackBroken = false
                 val l = link
                 val am = context.getSystemService(android.media.AudioManager::class.java)
-                val callVol = am?.getStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL) ?: -1
-                val callMax = am?.getStreamMaxVolume(android.media.AudioManager.STREAM_VOICE_CALL) ?: -1
-                val musicVol = am?.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) ?: -1
-                val musicMax = am?.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC) ?: -1
-                val outs = am?.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)
-                    ?.joinToString { "${it.type}:${it.productName}" }.orEmpty()
-                say("Live AI audio: rate=$rate usage=${if (comm) "COMM" else "MEDIA"} mode=${am?.mode} callVol=$callVol/$callMax musicVol=$musicVol/$musicMax outs=[$outs]")
+                if (reused) {
+                    say("Live AI audio: rate=$rate usage=${if (comm) "COMM" else "MEDIA"} reused=true mode=${am?.mode}")
+                } else {
+                    val callVol = am?.getStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL) ?: -1
+                    val callMax = am?.getStreamMaxVolume(android.media.AudioManager.STREAM_VOICE_CALL) ?: -1
+                    val musicVol = am?.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) ?: -1
+                    val musicMax = am?.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC) ?: -1
+                    val outs = am?.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)
+                        ?.joinToString { "${it.type}:${it.productName}" }.orEmpty()
+                    say("Live AI audio: rate=$rate usage=${if (comm) "COMM" else "MEDIA"} reused=false mode=${am?.mode} callVol=$callVol/$callMax musicVol=$musicVol/$musicMax outs=[$outs]")
+                }
                 try {
-                    if (interrupted) return
+                    if (interrupted || isTrackReleased()) return
                     synchronized(trackLock) { activeTrack = track }
-                    if (interrupted) return
-                    track.play()
+                    if (interrupted || isTrackReleased()) return
+                    if (!reused || track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play()
                     l?.let { setPhase(it, AssistantPhase.SPEAKING) }
                     val slice = (rate / 20).coerceAtLeast(1024)
                     for (pcm in chunks) {
@@ -3158,30 +3241,33 @@ class Assistant(
                             val written = withContext(Dispatchers.IO) {
                                 track.write(pcm, off, count, AudioTrack.WRITE_BLOCKING)
                             }
-                            if (written <= 0) break
+                            if (written < 0) {
+                                trackBroken = true
+                                break
+                            }
+                            if (written == 0) break
                             off += written
                             sentSamples += written
                         }
+                        if (trackBroken) break
                     }
                 } catch (_: CancellationException) {
                 } catch (e: Exception) {
+                    trackBroken = true
                     say("Live AI: local audio playout failed: ${e.message}")
                 } finally {
                     withContext(NonCancellable) {
-                        val t = synchronized(trackLock) { activeTrack.also { activeTrack = null } } ?: track
-                        runCatching {
-                            if (interrupted) {
-                                t.pause()
-                                t.flush()
-                            }
-                            t.stop()
+                        val t = synchronized(trackLock) { activeTrack.also { activeTrack = null } }
+                        if (t != null && interrupted) {
+                            pauseFlushSharedTrack(t)
                         }
-                        if (!interrupted && sentSamples > 0L) delay(520L)
-                        runCatching { t.release() }
+                        val hasQueuedNext = synchronized(lock) { activeBurst !== this@AudioBurst && activeBurst != null }
+                        if (!interrupted && !trackBroken && sentSamples > 0L && !hasQueuedNext) delay(120L)
+                        finishSharedTrackUse(track, drop = trackBroken)
                         synchronized(lock) { if (lastBurst === this@AudioBurst) lastBurst = null }
                         val sentMs = sentSamples * 1000L / rate
                         if (sentMs > 0) update(turnId) { it.copy(sentMs = it.sentMs + sentMs) }
-                        l?.let { setPhase(it, AssistantPhase.LISTENING) }
+                        l?.let { if (!hasQueuedNext) setPhase(it, AssistantPhase.LISTENING) }
                         if (answer.isNotBlank()) say("Live AI answered${if (interrupted) " (interrupted)" else ""}: \"$answer\"")
                     }
                     done.complete(Unit)
