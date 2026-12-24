@@ -2531,6 +2531,7 @@ class Assistant(
                 liveModel = translateModel,
                 liveVoice = trVoiceRaw.ifBlank { if (liveSameAsChosen) liveCfg.liveVoice else "" },
                 vision = false,
+                webSearch = false,
             )
             val enTarget = when (targetLang) {
                 "일본어" -> "Japanese"

@@ -140,6 +140,9 @@ internal class LiveModelSession(
     @kotlin.jvm.Volatile private var sessionReadyAtMs: Long = 0L
     private val activeToolIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val cancelledToolIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private var diagTurnPcmBytes = 0
+    private val diagTurnText = StringBuilder()
+    private val diagTurnOutTr = StringBuilder()
 
     private fun reportGeminiLiveFreeUsage(
         tokens: Int,
@@ -732,22 +735,57 @@ internal class LiveModelSession(
         }
         json.optJSONObject("serverContent")?.let { sc ->
             if (sc.optBoolean("interrupted")) {
+                val (pcm, outTr, txt) = synchronized(stateLock) {
+                    val snap = Triple(diagTurnPcmBytes, diagTurnOutTr.toString(), diagTurnText.toString())
+                    diagTurnPcmBytes = 0
+                    diagTurnOutTr.setLength(0)
+                    diagTurnText.setLength(0)
+                    snap
+                }
+                playout.note("Live AI diag: interrupted pcm=$pcm outTr=\"$outTr\" txt=\"$txt\"")
                 interruptTurn()
             }
             sc.optJSONObject("inputTranscription")?.optString("text")?.takeIf { it.isNotEmpty() }?.let { delta ->
                 appendUserTranscript(delta, replace = false)
             }
             sc.optJSONObject("outputTranscription")?.optString("text")?.takeIf { it.isNotEmpty() }?.let { delta ->
+                synchronized(stateLock) {
+                    if (diagTurnOutTr.length < 120) diagTurnOutTr.append(delta)
+                }
                 appendAssistantTranscript(delta, replace = false)
             }
             sc.optJSONObject("modelTurn")?.optJSONArray("parts")?.objects()?.forEach { part ->
+                val textPart = part.optString("text")
+                if (textPart.isNotEmpty()) {
+                    synchronized(stateLock) {
+                        if (diagTurnText.length < 120) {
+                            if (part.optBoolean("thought")) diagTurnText.append("[T]")
+                            diagTurnText.append(textPart)
+                        }
+                    }
+                }
                 val inline = part.optJSONObject("inlineData") ?: return@forEach
                 if (inline.optString("mimeType").startsWith("audio/pcm")) {
                     val b64 = inline.optString("data")
-                    if (b64.isNotEmpty()) emitPcmBytes(Base64.getDecoder().decode(b64), 24_000)
+                    if (b64.isNotEmpty()) {
+                        val decoded = Base64.getDecoder().decode(b64)
+                        synchronized(stateLock) { diagTurnPcmBytes += decoded.size }
+                        emitPcmBytes(decoded, 24_000)
+                    }
                 }
             }
+            if (sc.optBoolean("generationComplete")) {
+                playout.note("Live AI diag: generationComplete")
+            }
             if (sc.optBoolean("turnComplete")) {
+                val (pcm, outTr, txt) = synchronized(stateLock) {
+                    val snap = Triple(diagTurnPcmBytes, diagTurnOutTr.toString(), diagTurnText.toString())
+                    diagTurnPcmBytes = 0
+                    diagTurnOutTr.setLength(0)
+                    diagTurnText.setLength(0)
+                    snap
+                }
+                playout.note("Live AI diag: turnComplete pcm=$pcm outTr=\"$outTr\" txt=\"$txt\"")
                 finishModelTurn()
             }
         }
