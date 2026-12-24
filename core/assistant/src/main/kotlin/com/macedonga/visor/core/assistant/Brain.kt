@@ -306,9 +306,17 @@ class Brain(
     }
 
     /** Lightweight text-only translation for fixed-language offline-STT translate mode (zero audio tokens). */
+    @Volatile private var lastTranslateInputNorm: String = ""
+    @Volatile private var lastTranslateAtMs: Long = 0L
+
     internal suspend fun translateFast(text: String, sourceLang: String, targetLang: String): String = withContext(Dispatchers.IO) {
         val clean = text.trim()
-        if (clean.isEmpty()) return@withContext ""
+        val norm = clean.lowercase().replace(Regex("[\p{Punct}\s]+"), "")
+        if (norm.length < 2) return@withContext ""
+        val now = System.currentTimeMillis()
+        if (norm == lastTranslateInputNorm && (now - lastTranslateAtMs) < 3_500L) return@withContext ""
+        lastTranslateInputNorm = norm
+        lastTranslateAtMs = now
         val c = ready()
         val fastModel = when {
             c.provider == Provider.GEMINI -> c.linesModel.ifBlank { "gemini-2.5-flash-lite" }
