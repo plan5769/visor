@@ -219,7 +219,6 @@ class Brain(
             (if (audience == Audience.GLASSES) " The glasses are set to ${locale.getDisplayLanguage(Locale.ENGLISH)}." else "") +
             (if (isSynthesis) SYNTHESIS_PROMPT else "") +
             memoryPrompt() +
-            phoneTools.prompt + handsetTools.prompt +
             (if (canEnd) END_PROMPT else "") +
             turn.box.prompt +
             (if ((image != null || capturePhoto != null) && turn.box.tools.isNotEmpty()) PHOTO_PROMPT else "")
@@ -557,7 +556,7 @@ class Brain(
             turn.appNames[name] = app
             add(Triple(name, app.help, app.schema))
         }
-    }
+    }.map { (n, h, s) -> Triple(n, h.take(MAX_TOOL_HELP), s) }
 
     private suspend fun claude(
         c: AssistantConfig, model: String, system: String, past: List<Exchange>, question: String, image: ByteArray?,
