@@ -103,7 +103,6 @@ internal class LiveAi(
     @Volatile private var startingLive = false
     @Volatile private var s0MicSeen = false
     @Volatile private var lastS0MicAtMs = 0L
-    @Volatile private var manualAirId = ""
     @Volatile internal var usingCommAudio = false
         private set
     @Volatile private var localMicActive = false
@@ -217,19 +216,14 @@ internal class LiveAi(
         val airId = UUID.randomUUID().toString()
         keepalive?.cancel()
         keepalive = scope.launch {
-            host.note("Live AI: starting manual keepalive+ev337/ev71/ev61 (air=$airId)")
+            host.note("Live AI: starting manual keepalive (air=$airId)")
             for ((event, body) in serverHello(airId)) {
                 if (!active || interaction != id) return@launch
                 host.event(event, body)
                 delay(20)
             }
             if (!active || interaction != id) return@launch
-            manualAirId = airId
-            val startMs = System.currentTimeMillis()
-            host.event(EV_START_REMOTE_INTERACTION, ThriftWriter().str(1, airId).done())
-            host.event(EV_START_OF_USER_SPEECH, ThriftWriter().str(1, airId).i64(2, startMs).done())
             keepAirSession("AsrStartListening", airId)
-            host.event(EV_PARTIAL_VOICE_INTERACTION_FULFILLMENT_RESPONSE, ThriftWriter().str(2, airId).bool(3, false).done())
             keepAlive(airId, allowManual = true)
         }
         manualMicJob = scope.launch(Dispatchers.IO) {
@@ -775,9 +769,6 @@ internal class LiveAi(
             delay(KEEPALIVE_MS)
             host.event(EV_FRAME_KEEP_ALIVE, ThriftWriter().i64(1, System.currentTimeMillis()).i32(2, nonce.getAndIncrement()).done())
             keepAirSession("LiveAiSession", airId)
-            if (allowManual && manualAirId == airId) {
-                host.event(EV_PARTIAL_VOICE_INTERACTION_FULFILLMENT_RESPONSE, ThriftWriter().str(2, airId).bool(3, false).done())
-            }
         }
     }
 
@@ -799,23 +790,6 @@ internal class LiveAi(
         _phase.value = LiveAiPhase.OFF
         keepalive?.cancel()
         keepalive = null
-        val closingAirId = manualAirId
-        manualAirId = ""
-        if (closingAirId.isNotEmpty()) {
-            scope.launch {
-                try {
-                    host.event(
-                        EV_MWA_VOICE_INTERACTION_COMPLETE,
-                        interactionComplete(closingAirId, "", expectsAnswer = false, followUp = false, streamed = false),
-                    )
-                    host.note("Live AI: sent session close ev60 (air=$closingAirId)")
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    host.note("Live AI: session close ev60 failed (${e.message})")
-                }
-            }
-        }
         stopAudioInputs()
         interaction = ""
         sessionId = ""

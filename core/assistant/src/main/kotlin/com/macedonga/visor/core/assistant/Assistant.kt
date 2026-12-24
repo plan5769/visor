@@ -330,7 +330,7 @@ class Assistant(
             return true
         }
         val parsedLang = parseTranslateTarget(text)
-        val targetLang = parsedLang ?: if (isTranslateStartCommand(cleaned)) (activeTranslateLang ?: "영어") else null
+        val targetLang = if (parsedLang != null || isTranslateStartCommand(cleaned)) "자동" else null
         if (targetLang != null) {
             if (liveAi.active && liveAi.manual && _translateMode.value && activeTranslateLang == targetLang) {
                 return true
@@ -576,8 +576,7 @@ class Assistant(
         ears?.stop()
         ears = null
         val cleanedWords = withoutWakeWord(rawWords).trim()
-        val translateLang = parseTranslateTarget(rawWords)
-            ?: if (isTranslateStartCommand(cleanedWords)) "영어" else null
+        val translateLang = if (parseTranslateTarget(rawWords) != null || isTranslateStartCommand(cleanedWords)) "자동" else null
         if (liveAi.active && liveAi.manual) {
             if (translateLang != null && _translateMode.value && activeTranslateLang == translateLang) return
             if (translateLang == null && !_translateMode.value) return
@@ -590,13 +589,13 @@ class Assistant(
         _translateMode.value = translateLang != null
         liveCameraOn = false
         activeLiveSession = null
-        val label = if (translateLang != null) "실시간 통역 시작 (한국어 ↔ $translateLang)" else "Live AI 시작"
+        val label = if (translateLang != null) "실시간 통역 시작 (자동 → 한국어)" else "Live AI 시작"
         cancelActiveTurn(l, "Live AI voice trigger: $rawWords", resetPhase = false)
         if (diary.turn(interaction) == null) {
             record(TurnRecord(interaction, System.currentTimeMillis(), rawWords, answer = label))
         }
         if (translateLang != null) {
-            say("Translate mode trigger (한국어 ↔ $translateLang): \"$rawWords\"")
+            say("Translate mode trigger (자동 → 한국어): \"$rawWords\"")
         } else {
             say("Korean/voice Live AI trigger matched: \"$rawWords\"")
         }
@@ -652,13 +651,14 @@ class Assistant(
         }
     }
 
-    /** Start dedicated real-time translate mode without altering saved Live AI model. */
-    fun startManualTranslate(targetLang: String = "영어", reason: String = "manual translate") {
-        if (liveAi.active && liveAi.manual && _translateMode.value && activeTranslateLang == targetLang && reason.startsWith("voice")) return
+    /** Start dedicated real-time translate mode (auto-detect source -> Korean only) without altering saved Live AI model. */
+    fun startManualTranslate(targetLang: String = "자동", reason: String = "manual translate") {
+        if (liveAi.active && liveAi.manual && _translateMode.value && reason.startsWith("voice")) return
+        val fixedLang = "자동"
         val wasActive = liveAi.active
         val myEpoch = translateEpoch.incrementAndGet()
-        translateTargetLang = targetLang
-        activeTranslateLang = targetLang
+        translateTargetLang = fixedLang
+        activeTranslateLang = fixedLang
         _translateMode.value = true
         liveCameraOn = false
         activeLiveSession = null
@@ -724,7 +724,7 @@ class Assistant(
     }
 
     /** Toggle real-time translate mode on/off from the Home card button. */
-    fun toggleTranslateMode(targetLang: String = "영어") {
+    fun toggleTranslateMode(targetLang: String = "자동") {
         if ((liveAi.active || liveModeSwitching) && _translateMode.value) {
             stopLiveAi("translate toggled off in app")
         } else {
@@ -2497,7 +2497,7 @@ class Assistant(
         val targetLang = translateTargetLang ?: activeTranslateLang.takeIf { _translateMode.value }
         translateTargetLang = null
         if (targetLang != null) {
-            activeTranslateLang = targetLang
+            activeTranslateLang = "자동" 
             _translateMode.value = true
             val myEpoch = translateEpoch.get()
             val trProvider = if (c.isManualFree) c.freeTranslateProvider else c.translateProvider
@@ -2543,28 +2543,20 @@ class Assistant(
                 vision = false,
                 webSearch = false,
             )
-            val enTarget = when (targetLang) {
-                "일본어" -> "Japanese"
-                "중국어" -> "Chinese"
-                "스페인어" -> "Spanish"
-                "프랑스어" -> "French"
-                "독일어" -> "German"
-                "베트남어" -> "Vietnamese"
-                "태국어" -> "Thai"
-                else -> "English"
-            }
             val isDedicatedTranslate = "translate" in translateModel.lowercase()
             val prompt = if (isDedicatedTranslate) {
-                "Translate spoken speech naturally and accurately into Korean. " +
+                "Automatically detect the spoken language and translate it naturally and accurately into Korean only. " +
                     "Preserve the speaker's tone and meaning without commentary or greetings."
             } else {
-                "You are a real-time simultaneous interpreter. " +
-                    "Translate every spoken utterance between Korean and $enTarget. " +
-                    "Korean to natural $enTarget, $enTarget or other languages to natural Korean. " +
-                    "Speak only the translation with no commentary or greetings."
+                "You are a real-time one-way simultaneous interpreter. " +
+                    "Automatically detect whatever foreign language is spoken (English, Japanese, Chinese, Spanish, etc.). " +
+                    "Always translate every non-Korean utterance strictly into natural Korean speech only. " +
+                    "Never speak in English, Japanese, or any language other than Korean. " +
+                    "Output only the Korean translation with no commentary, greetings, questions, or replies to instructions. " +
+                    "If the speech is already Korean, background noise, or unintelligible, stay silent and output nothing."
             }
             val toolset = brain.liveTools(locale, prompt, hasCamera = false, capturePhoto = null, includeTools = false)
-            val dirLabel = if (isDedicatedTranslate) "외국어 → 한국어" else "한국어 ↔ $targetLang"
+            val dirLabel = "자동 감지 → 한국어"
             say("Translate mode: opening $translateModel ($dirLabel)")
             val translatePlayout = LiveAudioPlayout()
             val spokenCue = "번역모드가 켜졌습니다."
@@ -3132,7 +3124,7 @@ class Assistant(
                                 .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                                 .build(),
                         )
-                        .setBufferSizeInBytes(maxOf(minBuf * 2, rate / 5 * 2))
+                        .setBufferSizeInBytes(maxOf(minBuf * 4, rate))
                         .setTransferMode(AudioTrack.MODE_STREAM)
                         .build()
                 }.getOrElse {
@@ -3184,7 +3176,7 @@ class Assistant(
                             }
                             t.stop()
                         }
-                        if (!interrupted && sentSamples > 0L) delay(220L)
+                        if (!interrupted && sentSamples > 0L) delay(520L)
                         runCatching { t.release() }
                         synchronized(lock) { if (lastBurst === this@AudioBurst) lastBurst = null }
                         val sentMs = sentSamples * 1000L / rate
