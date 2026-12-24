@@ -172,11 +172,7 @@ internal class LiveModelSession(
 
     // Coalesce microphone audio to ~40 ms frames and hold early speech while the handshake finishes.
     private val micLock = Any()
-    private val minSendBytes = if (protocol == LiveProtocol.GEMINI && "translate" in model.lowercase()) {
-        inputRate / 10 * 2
-    } else {
-        inputRate / 25 * 2
-    }
+    private val minSendBytes = inputRate / 25 * 2
     private var micStaging = ByteArray(0)
     private val earlyAudio = ArrayDeque<ByteArray>()
     private var earlyBytes = 0
