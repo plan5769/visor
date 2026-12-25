@@ -1314,7 +1314,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
             ModelSheet(
                 title = stringResource(if (lines) R.string.ai_lines_model else R.string.ai_model) + " ($tierLabel)",
                 check = geminiChatModelCheck(check, config.provider, isFreeProfile),
-                current = if (lines) activeChatLinesModel else activeChatModel,
+                current = (if (lines) activeChatLinesModel else activeChatModel).removePrefix("models/"),
                 emptyLabel = if (lines) stringResource(R.string.ai_same_model)
                     else config.provider.defaultModel.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_default_model, modelWords(it)) },
                 onPick = { id ->
@@ -1476,7 +1476,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                     title = "번역 모델 ($tierLabel) · " + stringResource(R.string.ai_model),
                     check = liveModelCheck(trCheck, trProvider, isFreeProfile, true),
                     current = activeTranslateModel.removePrefix("models/"),
-                    emptyLabel = trProvider.liveDefaultModel.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_default_model, it) },
+                    emptyLabel = (if (trProvider == Provider.GEMINI) "gemini-4-live-translate" else trProvider.liveDefaultModel).takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_default_model, it) },
                     onPick = { id ->
                         val m = id.removePrefix("models/")
                         model.store.update { if (isFreeProfile) it.copy(freeTranslateModel = m) else it.copy(translateModel = m) }
@@ -1577,33 +1577,97 @@ private fun TranslateLangSheet(
     }
 }
 
+private val GEMINI_SHUTDOWN_CHAT_IDS = setOf(
+    "gemini-2.0-flash",
+    "gemini-2.0-flash-lite",
+    "gemini-2.5-flash-lite-preview-09-2025",
+    "gemini-2.5-computer-use-preview-10-2025",
+    "gemini-3.1-flash-lite-preview",
+    "gemini-3-pro-preview",
+    "deep-research-pro-preview-12-2025",
+)
+
+private val GEMINI_PAID_ONLY_CHAT_IDS = setOf(
+    "gemini-3.1-pro-preview",
+    "gemini-3.1-pro-preview-customtools",
+    "gemini-4-neon",
+    "gemini-4-carbon",
+    "gemini-4-argon",
+    "gemini-pro-latest",
+)
+
+private val GEMINI_NON_CHAT_KEYS = listOf(
+    "image", "banana", "imagen", "veo", "genie", "lyria", "omni",
+    "tts", "transcribe", "embedding", "whisper", "aqa",
+    "live", "realtime", "native-audio", "audio-preview",
+)
+
 private fun isGeminiPromoEnded(): Boolean =
     java.time.LocalDate.now(java.time.ZoneOffset.UTC) >= java.time.LocalDate.of(2027, 1, 1)
 
+private fun isExcludedGeminiChat(rawId: String, isFreeProfile: Boolean): Boolean {
+    val id = rawId.removePrefix("models/").lowercase(java.util.Locale.US)
+    if (id in GEMINI_SHUTDOWN_CHAT_IDS) return true
+    if (id.startsWith("gemini-1.") || id.startsWith("gemini-2.0")) return true
+    if (GEMINI_NON_CHAT_KEYS.any { it in id }) return true
+    if (isFreeProfile) {
+        if (id in GEMINI_PAID_ONLY_CHAT_IDS) return true
+        if ("deep-research" in id || "antigravity" in id) return true
+    }
+    return false
+}
+
+private fun isExcludedGeminiLive(rawId: String): Boolean {
+    val id = rawId.removePrefix("models/").lowercase(java.util.Locale.US)
+    if ("omni" in id || "transcribe" in id || "tts" in id || "embedding" in id || "whisper" in id) return true
+    if ("image" in id || "banana" in id || "veo" in id || "lyria" in id || "genie" in id) return true
+    if (id == "gemini-2.5-flash-native-audio-latest") return true
+    return false
+}
+
 private fun geminiChatModels(isFreeProfile: Boolean): List<ModelInfo> {
-    val fp = if (isGeminiPromoEnded()) "$1.50 / $7.50" else "$0.75 / $3.75"
+    val fp = if (isGeminiPromoEnded()) "\$1.50 / \$7.50" else "\$0.75 / \$3.75"
+    fun tag(free: String, paid: String) = if (isFreeProfile) free else paid
     val free = listOf(
-        ModelInfo("gemini-3.5-flash-lite", if (isFreeProfile) "3.5 Flash-Lite · 무료 (추천)" else "3.5 Flash-Lite · $0.30 / $2.50", 0L),
-        ModelInfo("gemini-3.1-flash-lite", if (isFreeProfile) "3.1 Flash-Lite · 무료 (27년 5월 종료)" else "3.1 Flash-Lite · $0.25 / $1.50 (27년 5월 종료)", 0L),
-        ModelInfo("gemini-3.8-flash", if (isFreeProfile) "3.8 Flash · 무료" else "3.8 Flash · $fp", 0L),
-        ModelInfo("gemini-3.6-flash", if (isFreeProfile) "3.6 Flash · 무료" else "3.6 Flash · $fp", 0L),
-        ModelInfo("gemini-4-hydrogen", if (isFreeProfile) "4 Hydrogen · 무료" else "4 Hydrogen · $1.50 / $7.50", 0L),
-        ModelInfo("gemini-helium", if (isFreeProfile) "Helium · 무료" else "Helium · $1.50 / $7.50", 0L),
+        ModelInfo("gemini-helium", tag("Helium · 무료", "Helium · \$1.50 / \$7.50"), 0L),
+        ModelInfo("gemini-4-hydrogen", tag("4 Hydrogen · 무료", "4 Hydrogen · \$1.50 / \$7.50"), 0L),
+        ModelInfo("gemini-3.8-flash", tag("3.8 Flash · 무료", "3.8 Flash · " + fp), 0L),
+        ModelInfo("gemini-3.6-flash", tag("3.6 Flash · 무료", "3.6 Flash · " + fp), 0L),
+        ModelInfo("gemini-3-flash-preview", tag("3 Flash Preview · 무료", "3 Flash Preview · \$0.50 / \$3.00"), 0L),
+        ModelInfo("gemini-3.5-flash-lite", tag("3.5 Flash-Lite · 무료 (추천)", "3.5 Flash-Lite · \$0.30 / \$2.50"), 0L),
+        ModelInfo("gemini-3.1-flash-lite", tag("3.1 Flash-Lite · 무료 (27.05 종료)", "3.1 Flash-Lite · \$0.25 / \$1.50 (27.05 종료)"), 0L),
+        ModelInfo("gemini-2.5-flash-lite", tag("2.5 Flash-Lite · 무료 (기존 프로젝트)", "2.5 Flash-Lite · \$0.10 / \$0.40"), 0L),
+        ModelInfo("gemini-flash-latest", tag("Flash Latest · 무료 (최신 별칭)", "Flash Latest · 최신 Flash 별칭"), 0L),
+        ModelInfo("gemini-flash-lite-latest", tag("Flash-Lite Latest · 무료 (최신 별칭)", "Flash-Lite Latest · 최신 Lite 별칭"), 0L),
     )
     if (isFreeProfile) return free
-    return free + listOf(
-        ModelInfo("gemini-3.1-pro-preview", "3.1 Pro Preview · 유료 전용 · $2.00 / $12.00", 0L),
-        ModelInfo("gemini-4-neon", "4 Neon · 유료 전용 · $3.00 / $15.00", 0L),
-        ModelInfo("gemini-4-carbon", "4 Carbon · 유료 전용 · $4.00 / $20.00", 0L),
+    val paidOnly = listOf(
+        ModelInfo("gemini-4-carbon", "4 Carbon · 유료 · \$4.00 / \$20.00", 0L),
+        ModelInfo("gemini-4-neon", "4 Neon · 유료 · \$3.00 / \$15.00", 0L),
+        ModelInfo("gemini-3.1-pro-preview", "3.1 Pro Preview · 유료 · \$2.00 / \$12.00", 0L),
+        ModelInfo("gemini-3.1-pro-preview-customtools", "3.1 Pro CustomTools · 유료 · \$2.00 / \$12.00", 0L),
+        ModelInfo("gemini-pro-latest", "Pro Latest · 유료 · 최신 Pro 별칭", 0L),
     )
+    return paidOnly + free
 }
 
 private fun geminiLiveModels(isFreeProfile: Boolean, translateOnly: Boolean): List<ModelInfo> {
-    val live1 = ModelInfo("gemini-live-1", if (isFreeProfile) "Live 1 · 무료 (기본 권장)" else "Live 1 · 기본 권장", 0L)
-    val live4 = ModelInfo("gemini-4-live", if (isFreeProfile) "4 Live · 무료" else "4 Live · 오디오 $3.00 / $12.00", 0L)
-    val tr4 = ModelInfo("gemini-4-live-translate", if (isFreeProfile) "4 Live Translate · 통역 전용 (무료)" else "4 Live Translate · 통역 전용 · 오디오 $3.50 / $21.00", 0L)
-    val dup = ModelInfo("gemini-live-duplex-1", if (isFreeProfile) "Live Duplex 1 · 무료 (실험)" else "Live Duplex 1 · 실험", 0L)
-    return if (translateOnly) listOf(tr4, live1, live4) else listOf(live1, live4, dup)
+    fun tag(free: String, paid: String) = if (isFreeProfile) free else paid
+    val translators = listOf(
+        ModelInfo("gemini-4-live-translate", tag("4 Live Translate · 통역 전용 (기본/무료)", "4 Live Translate · 통역 전용 (기본) · \$3.50 / \$21.00"), 0L),
+        ModelInfo("gemini-3.5-live-translate-preview", tag("3.5 Live Translate · 통역 전용 (Preview/무료)", "3.5 Live Translate · 통역 전용 (131K) · \$3.50 / \$21.00"), 0L),
+    )
+    val live = listOf(
+        ModelInfo("gemini-live-1", tag("Live 1 · 무료 (권장)", "Live 1 · 권장 · \$0.75/\$3.00 → \$4.50/\$12.00"), 0L),
+        ModelInfo("gemini-4-live", tag("4 Live · 무료", "4 Live · \$0.75/\$3.00 → \$4.50/\$12.00"), 0L),
+        ModelInfo("gemini-live-duplex-1", tag("Live Duplex 1 · 무료 (v1beta)", "Live Duplex 1 · \$0.09/분 (v1beta)"), 0L),
+        ModelInfo("gemini-3.8-live", tag("3.8 Live · 무료", "3.8 Live · \$0.75/\$3.00 → \$4.50/\$12.00"), 0L),
+        ModelInfo("gemini-3.8-live-extended-thinking", tag("3.8 Live Thinking · 무료", "3.8 Live Thinking · \$0.75/\$3.00 → \$4.50/\$12.00"), 0L),
+        ModelInfo("gemini-3.1-flash-live-preview", tag("3.1 Flash Live · 무료 (Preview)", "3.1 Flash Live · Preview · 텍스트 \$0.75/\$4.50"), 0L),
+        ModelInfo("gemini-2.5-flash-native-audio-preview-12-2025", tag("2.5 Flash Live · 무료 (27.03 종료)", "2.5 Flash Live · \$0.50/\$3.00 → \$2.00/\$12.00"), 0L),
+    )
+    if (!translateOnly) return live
+    return translators + live.map { it.copy(name = "[Live 겸용] " + it.name) }
 }
 
 private fun geminiChatModelCheck(
@@ -1612,8 +1676,25 @@ private fun geminiChatModelCheck(
     isFreeProfile: Boolean,
 ): KeyCheck {
     if (provider != Provider.GEMINI) return base
+    val curated = geminiChatModels(isFreeProfile)
     return when (base) {
-        is KeyCheck.Works, KeyCheck.None -> KeyCheck.Works(geminiChatModels(isFreeProfile))
+        is KeyCheck.Works -> {
+            val seen = HashSet<String>()
+            val merged = ArrayList<ModelInfo>()
+            for (m in curated) {
+                seen += m.id.lowercase(java.util.Locale.US)
+                merged += m
+            }
+            for (m in base.models) {
+                val clean = m.id.removePrefix("models/")
+                val key = clean.lowercase(java.util.Locale.US)
+                if (!isExcludedGeminiChat(clean, isFreeProfile) && seen.add(key)) {
+                    merged += ModelInfo(clean, m.name.removePrefix("models/").ifBlank { clean }, m.created)
+                }
+            }
+            KeyCheck.Works(merged)
+        }
+        KeyCheck.None -> KeyCheck.Works(curated)
         else -> base
     }
 }
@@ -1626,8 +1707,25 @@ private fun liveModelCheck(
 ): KeyCheck {
     val known = provider.knownLiveModels.map { ModelInfo(it, it, 0L) }
     if (provider == Provider.GEMINI) {
+        val curated = geminiLiveModels(isFreeProfile, translateOnly)
         return when (base) {
-            is KeyCheck.Works, KeyCheck.None -> KeyCheck.Works(geminiLiveModels(isFreeProfile, translateOnly))
+            is KeyCheck.Works -> {
+                val seen = HashSet<String>()
+                val merged = ArrayList<ModelInfo>()
+                for (m in curated) {
+                    seen += m.id.lowercase(java.util.Locale.US)
+                    merged += m
+                }
+                for (m in base.models.filter { isLiveModelId(it.id) }) {
+                    val clean = m.id.removePrefix("models/")
+                    val key = clean.lowercase(java.util.Locale.US)
+                    if (!isExcludedGeminiLive(clean) && seen.add(key)) {
+                        merged += ModelInfo(clean, clean, m.created)
+                    }
+                }
+                KeyCheck.Works(merged)
+            }
+            KeyCheck.None -> KeyCheck.Works(curated)
             else -> base
         }
     }

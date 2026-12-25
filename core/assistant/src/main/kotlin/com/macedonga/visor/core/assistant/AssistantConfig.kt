@@ -732,16 +732,11 @@ fun geminiLiveVoiceIds(): List<String> =
 private fun migrateGeminiChatModel(raw: String): String {
     val clean = raw.trim().removePrefix("models/")
     return when (clean.lowercase(java.util.Locale.US)) {
-        "gemini-2.5-flash-lite",
-        "gemini-2.5-flash",
         "gemini-2.0-flash",
         "gemini-2.0-flash-lite",
+        "gemini-2.5-flash-lite-preview-09-2025",
         "gemini-3.1-flash-lite-preview" -> "gemini-3.5-flash-lite"
-        "gemini-2.5-pro",
-        "gemini-3.7-flash" -> "gemini-3.8-flash"
-        "gemini-3.5-flash" -> "gemini-3.6-flash"
-        "gemini-4-argon",
-        "gemini-3-pro-preview" -> "gemini-4-carbon"
+        "gemini-3-pro-preview" -> "gemini-3.1-pro-preview"
         else -> raw
     }
 }
@@ -749,9 +744,7 @@ private fun migrateGeminiChatModel(raw: String): String {
 private fun migrateGeminiLiveModel(raw: String): String {
     val clean = raw.trim().removePrefix("models/")
     return when (clean.lowercase(java.util.Locale.US)) {
-        "gemini-2.5-flash-native-audio-latest",
-        "gemini-3.8-live",
-        "gemini-3.8-live-extended-thinking" -> "gemini-live-1"
+        "gemini-2.5-flash-native-audio-latest" -> "gemini-live-1"
         else -> raw
     }
 }
