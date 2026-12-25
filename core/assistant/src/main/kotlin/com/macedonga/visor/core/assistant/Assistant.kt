@@ -2421,7 +2421,15 @@ class Assistant(
         val alwaysPhoto = store.config.value.alwaysPhoto
         val visualQuestion = directCamera == null && (live != null || (store.config.value.vision &&
             (alwaysPhoto || visual.glassesCaptured || visual.glassesWantImage || KoreanTurnPolicy.isKoreanVisualRequest(rawCommandText) || isVisualAnalysisRequest(rawCommandText) || (!partner && audio == null && soundsVisual(transcript)))))
-        val image = live ?: if (visualQuestion) photo(l, interaction, visual) else null
+        val waiting = scope.launch { holdOn(l, interaction, turnToken) }.also { registerHoldOn(turnToken, it) }
+        val image = live ?: if (visualQuestion) {
+            try {
+                photo(l, interaction, visual)
+            } catch (cancel: CancellationException) {
+                cancelHoldOn(turnToken)
+                throw cancel
+            }
+        } else null
         if (image != null) keepPhoto(turn, image)
         fun checkCameraTurn(needsCamera: Boolean = true) {
             check(!needsCamera || store.config.value.vision) { "camera use is disabled" }
@@ -2445,8 +2453,13 @@ class Assistant(
         } else null
         // The glasses' OCR of the photo they took comes just after the question; a model without vision has only this.
         val read = if (visual.glassesCaptured) {
-            if (image != null) l.ocrOf(interaction).takeIf { it.isCompleted }?.await()
-            else withTimeoutOrNull(OCR_WAIT_MS) { l.ocrOf(interaction).await() }
+            try {
+                if (image != null) l.ocrOf(interaction).takeIf { it.isCompleted }?.await()
+                else withTimeoutOrNull(OCR_WAIT_MS) { l.ocrOf(interaction).await() }
+            } catch (cancel: CancellationException) {
+                cancelHoldOn(turnToken)
+                throw cancel
+            }
         } else null
         val note = listOfNotNull(
             (if (alwaysPhoto && !visual.glassesCaptured && !visual.glassesWantImage) {
@@ -2470,7 +2483,6 @@ class Assistant(
             (l.byPhrase.containsKey(interaction) || customStart?.containsMatchIn(transcript.trim()) == true || ociMatched || fallbackOciMatched)
         if (ociMatched || fallbackOciMatched) say("Korean OCI prefix matched: routing to ${store.config.value.phraseBaseUrl}")
         else if (byPhrase && !l.byPhrase.containsKey(interaction)) say("The question starts with \"$customWakePhrase\": it goes to ${store.config.value.phraseBaseUrl}")
-        val waiting = scope.launch { holdOn(l, interaction, turnToken) }.also { registerHoldOn(turnToken, it) }
         val reply = try {
             // The glasses give up after their processing timeout; speech and streaming need the last seconds of it.
             val budget = (processingTimeoutS() ?: FACTORY_PROCESSING_S) * 1000 - DELIVERY_MS
