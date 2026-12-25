@@ -825,47 +825,6 @@ fun AiQuickSwitchCard(
             }
         }
 
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(colors.control)
-                    .clickable(onClick = onCycleTranslateTarget)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-            ) {
-                Text(
-                    "→ ${homeLangShort(config.translateTargetLang)}",
-                    style = Visor.type.label,
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                )
-            }
-            for ((code, label) in HOME_TRANSLATE_SOURCES) {
-                val chosen = config.translateSourceLang.equals(code, ignoreCase = true)
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(if (chosen) colors.textPrimary else colors.control)
-                        .clickable { if (!chosen) onPickTranslateSource(code) }
-                        .semantics { selected = chosen }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                ) {
-                    Text(
-                        label,
-                        style = Visor.type.label,
-                        color = if (chosen) colors.canvas else colors.textSecondary,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
-
         AnimatedVisibility(visible = ociSelected) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(

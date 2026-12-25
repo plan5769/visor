@@ -184,7 +184,7 @@ class Backups @Inject constructor(
             .put("freeTranslateProvider", a.freeTranslateProvider?.name.orEmpty()).put("freeTranslateBaseUrl", a.freeTranslateBaseUrl)
             .put("freeTranslateModel", a.freeTranslateModel).put("freeTranslateVoice", a.freeTranslateVoice)
             .put("translateSourceLang", a.translateSourceLang).put("translateTargetLang", a.translateTargetLang)
-            .put("translateOfflineStt", a.translateOfflineStt).put("diagWavEnabled", a.diagWavEnabled)
+            .put("translateOfflineStt", a.translateOfflineStt).put("diagWavEnabled", a.diagWavEnabled).put("translateSpeed", a.translateSpeed.toDouble()).put("translatePitch", a.translatePitch.toDouble())
             .put("phraseBaseUrl", a.phraseBaseUrl).put("phraseModel", a.phraseModel)
         if (includeKeys) {
             assistantJson
@@ -460,6 +460,8 @@ class Backups @Inject constructor(
                     translateTargetLang = o.optString("translateTargetLang", it.translateTargetLang),
                     translateOfflineStt = o.optBoolean("translateOfflineStt", it.translateOfflineStt),
                     diagWavEnabled = o.optBoolean("diagWavEnabled", it.diagWavEnabled),
+                    translateSpeed = o.optDouble("translateSpeed", it.translateSpeed.toDouble()).toFloat().coerceIn(0.85f, 1.25f),
+                    translatePitch = o.optDouble("translatePitch", it.translatePitch.toDouble()).toFloat().coerceIn(0.90f, 1.10f),
                     freeTranslateProvider = if (o.has("freeTranslateProvider")) {
                         o.optString("freeTranslateProvider").takeIf { s -> s.isNotEmpty() }
                             ?.let { s -> runCatching { Provider.valueOf(s) }.getOrNull() }

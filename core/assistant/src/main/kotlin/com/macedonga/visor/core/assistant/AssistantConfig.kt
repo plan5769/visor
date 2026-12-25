@@ -98,6 +98,8 @@ data class AssistantConfig(
     val translateTargetLang: String = "ko-KR",
     val translateOfflineStt: Boolean = true,
     val diagWavEnabled: Boolean = false,
+    val translateSpeed: Float = 1.0f,
+    val translatePitch: Float = 1.0f,
 ) {
     /** True when the auxiliary OCI / custom OpenAI-compatible server URL is configured. */
     val hasOciServer: Boolean get() = phraseBaseUrl.isNotBlank()
@@ -562,6 +564,8 @@ class AssistantConfigStore(context: Context) {
             .putString("translate_target_lang", next.translateTargetLang)
             .putBoolean("translate_offline_stt", next.translateOfflineStt)
             .putBoolean("diag_wav_enabled", next.diagWavEnabled)
+            .putFloat("translate_speed", next.translateSpeed.coerceIn(0.85f, 1.25f))
+            .putFloat("translate_pitch", next.translatePitch.coerceIn(0.90f, 1.10f))
             .putString("key_switch_mode", next.keySwitchMode.name)
             .putBoolean("auto_key_switch", next.autoKeySwitch)
             .putInt("key_retry_minutes", next.keyRetryMinutes)
@@ -640,6 +644,8 @@ class AssistantConfigStore(context: Context) {
             translateTargetLang = prefs.getString("translate_target_lang", d.translateTargetLang).orEmpty().ifBlank { "ko-KR" },
             translateOfflineStt = prefs.getBoolean("translate_offline_stt", d.translateOfflineStt),
             diagWavEnabled = prefs.getBoolean("diag_wav_enabled", d.diagWavEnabled),
+            translateSpeed = prefs.getFloat("translate_speed", d.translateSpeed).coerceIn(0.85f, 1.25f),
+            translatePitch = prefs.getFloat("translate_pitch", d.translatePitch).coerceIn(0.90f, 1.10f),
             autoKeySwitch = prefs.getBoolean("auto_key_switch", d.autoKeySwitch),
             keyRetryMinutes = prefs.getInt("key_retry_minutes", d.keyRetryMinutes).coerceIn(1, 240),
             model = prefs.getString("model", d.model).orEmpty(),

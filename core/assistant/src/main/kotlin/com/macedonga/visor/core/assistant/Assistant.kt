@@ -787,7 +787,7 @@ class Assistant(
     }
 
     /** Toggle real-time translate mode on/off from the Home card button. */
-    fun toggleTranslateMode(targetLang: String = "자동") {
+    fun toggleTranslateMode(targetLang: String = "") {
         if ((liveAi.active || liveModeSwitching) && _translateMode.value) {
             stopLiveAi("translate toggled off in app")
         } else {
@@ -2669,7 +2669,7 @@ class Assistant(
                 },
                 systemPromptOverride = prompt,
                 onUserTranscript = ::handleLiveUserSpeech,
-                localSynthesizer = if (canLocalTtsForTarget) { t -> synthesizeLocalLive(t, 1.25f) } else null,
+                localSynthesizer = if (canLocalTtsForTarget) { t -> synthesizeLocalLive(t, c.translateSpeed.coerceIn(0.85f, 1.25f)) } else null,
                 translationTargetCode = targetIso,
                 offlineSttContext = if (useOfflineTranslate) context else null,
                 offlineSttLocale = if (useOfflineTranslate) Locale.forLanguageTag(srcTag) else null,
@@ -3473,7 +3473,7 @@ class Assistant(
                 val startUnderruns = runCatching { track.underrunCount }.getOrDefault(-1)
                 val isCue = turnId.startsWith("cue-")
                 val isLocalTtsTurn = activeLiveSession?.isUsingLocalTts == true
-                val useAdaptiveSpeed = !isCue && !isLocalTtsTurn && _translateMode.value
+                val useAdaptiveSpeed = false
                 var curSpeed = 1.0f
                 var speedSupported = true
                 var speedSwitches = 0
@@ -3499,8 +3499,12 @@ class Assistant(
                     if (!reused || track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play()
                     if (!useAdaptiveSpeed) {
                         runCatching {
-                            if (track.playbackParams.speed != 1.0f) {
-                                track.playbackParams = android.media.PlaybackParams().setSpeed(1.0f).setPitch(1.0f)
+                            val cfgPitch = store.config.value.translatePitch.coerceIn(0.90f, 1.10f)
+                            val cfgSpeed = if (_translateMode.value) store.config.value.translateSpeed.coerceIn(0.85f, 1.25f) else 1.0f
+                            if (track.playbackParams.speed != cfgSpeed || track.playbackParams.pitch != cfgPitch) {
+                                runCatching {
+                                    track.playbackParams = android.media.PlaybackParams().setSpeed(cfgSpeed).setPitch(cfgPitch)
+                                }
                             }
                         }
                     }
