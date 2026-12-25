@@ -9,6 +9,10 @@ import com.macedonga.visor.core.assistant.FailoverReason
 import com.macedonga.visor.core.assistant.formatRetryTime
 import com.macedonga.visor.core.assistant.isActiveBackupFor
 import com.macedonga.visor.core.assistant.LocalTtsManager
+import com.macedonga.visor.core.assistant.edgeKoreanVoicePreset
+import com.macedonga.visor.core.assistant.edgeKoreanVoiceLabel
+import com.macedonga.visor.core.assistant.EdgeTtsClient
+import com.macedonga.visor.core.assistant.DEFAULT_EDGE_KOREAN_VOICE
 import com.macedonga.visor.core.assistant.previewPhoneVoice
 import com.macedonga.visor.core.assistant.phoneVoiceDisplayLabel
 import com.macedonga.visor.core.assistant.LocalTtsPackState
@@ -557,6 +561,14 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                                 sub = "휴대폰 무료 보이스 · $engLabel · 미리듣기 가능",
                                 onClick = { sheet = "phone_tts_voice" },
                             )
+                        } else if (config.tts == TtsPath.EDGE) {
+                            val edgePreset = edgeKoreanVoicePreset(config.edgeTtsVoice)
+                            ValueRow(
+                                stringResource(R.string.ai_tts_voice),
+                                edgeKoreanVoiceLabel(config.edgeTtsVoice),
+                                sub = edgePreset?.tone ?: "Edge 무료 신경망 한국어 9종 · 미리듣기 가능",
+                                onClick = { sheet = "edge_tts_voice" },
+                            )
                         } else {
                             val preset = koreanVoicePreset(config.ttsVoice)
                             val voiceValue = when {
@@ -570,6 +582,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                                 TtsPath.PHONE -> "휴대폰 TTS"
                                 TtsPath.GLASSES -> "안경 음성"
                                 TtsPath.LOCAL -> "오프라인(내장)"
+                                TtsPath.EDGE -> "Edge(무료)"
                             }
                             val voiceSub = if (config.tts == TtsPath.CLOUD) {
                                 "한국어 추천 10종 · 미리듣기 (Live AI '일반 모델 따라가기'와 공유)"
@@ -890,6 +903,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                                 TtsPath.PHONE to stringResource(R.string.ai_voice_phone),
                                 TtsPath.CLOUD to stringResource(R.string.ai_tts_cloud),
                                 TtsPath.LOCAL to "오프라인",
+                                TtsPath.EDGE to "Edge무료",
                             ).filter { (path, _) -> !phoneSpeaks || path != TtsPath.GLASSES },
                             if (phoneSpeaks && config.tts == TtsPath.GLASSES) TtsPath.PHONE else config.tts,
                             onPick = { path -> model.store.update { it.copy(tts = path) } },
@@ -1145,6 +1159,105 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                             sub = if (phoneTrying) stringResource(R.string.ai_tts_trying) else "선택한 휴대폰 무료 보이스로 한국어 샘플 재생",
                             problem = phoneProblem,
                             busy = phoneTrying,
+                        )
+                    } else null,
+                    if (config.tts == TtsPath.EDGE) row {
+                        val edgePreset = edgeKoreanVoicePreset(config.edgeTtsVoice)
+                        ValueRow(
+                            "Edge 무료 신경망 보이스",
+                            edgeKoreanVoiceLabel(config.edgeTtsVoice),
+                            sub = edgePreset?.tone ?: "한국어 9종 · API 키 불필요 · 오프라인 시 내장 TTS 자동 전환",
+                            onClick = { sheet = "edge_tts_voice" },
+                        )
+                    } else null,
+                    if (config.tts == TtsPath.EDGE) row {
+                        var edgeSpeed by remember(config.edgeTtsSpeed) { mutableStateOf(config.edgeTtsSpeed) }
+                        var edgePitch by remember(config.edgeTtsPitch) { mutableStateOf(config.edgeTtsPitch) }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "Edge 보이스 세부 설정",
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                TextButton(
+                                    onClick = {
+                                        edgeSpeed = 1.0f
+                                        edgePitch = 1.0f
+                                        model.store.update {
+                                            it.copy(edgeTtsSpeed = 1.0f, edgeTtsPitch = 1.0f)
+                                        }
+                                    },
+                                ) { Text("초기화") }
+                            }
+                            Text(
+                                String.format(java.util.Locale.US, "말하기 속도: %.2fx", edgeSpeed),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Slider(
+                                value = edgeSpeed,
+                                onValueChange = {
+                                    edgeSpeed = (Math.round(it * 20f) / 20f).coerceIn(0.75f, 1.35f)
+                                },
+                                onValueChangeFinished = {
+                                    model.store.update { it.copy(edgeTtsSpeed = edgeSpeed) }
+                                },
+                                valueRange = 0.75f..1.35f,
+                                steps = 11,
+                            )
+                            Text(
+                                String.format(java.util.Locale.US, "음역대 (피치): %.2fx", edgePitch),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Slider(
+                                value = edgePitch,
+                                onValueChange = {
+                                    edgePitch = (Math.round(it * 20f) / 20f).coerceIn(0.85f, 1.15f)
+                                },
+                                onValueChangeFinished = {
+                                    model.store.update { it.copy(edgeTtsPitch = edgePitch) }
+                                },
+                                valueRange = 0.85f..1.15f,
+                                steps = 5,
+                            )
+                        }
+                    } else null,
+                    if (config.tts == TtsPath.EDGE) row {
+                        var edgeTrying by remember { mutableStateOf(false) }
+                        var edgeProblem by remember { mutableStateOf<String?>(null) }
+                        RowFrame(
+                            stringResource(R.string.ai_tts_try),
+                            onClick = if (!edgeTrying) ({
+                                edgeProblem = null
+                                edgeTrying = true
+                                scope.launch {
+                                    try {
+                                        EdgeTtsClient.preview(
+                                            voice = config.edgeTtsVoice.ifBlank { DEFAULT_EDGE_KOREAN_VOICE },
+                                            text = KOREAN_PREVIEW_SAMPLE,
+                                            speed = config.edgeTtsSpeed,
+                                            pitch = config.edgeTtsPitch,
+                                        )
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        edgeProblem = e.message ?: e.javaClass.simpleName
+                                    } finally {
+                                        edgeTrying = false
+                                    }
+                                }
+                            }) else null,
+                            sub = if (edgeTrying) stringResource(R.string.ai_tts_trying) else "앱 내장 Edge 신경망 보이스로 한국어 샘플 재생 (무료)",
+                            problem = edgeProblem,
+                            busy = edgeTrying,
                         )
                     } else null,
                     if (config.tts == TtsPath.CLOUD) row {
@@ -1449,6 +1562,13 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
             config = config,
             onPick = { enginePkg, voiceName ->
                 model.store.update { it.copy(phoneTtsEngine = enginePkg, phoneTtsVoice = voiceName) }
+            },
+            onDismiss = { sheet = null },
+        )
+        "edge_tts_voice" -> EdgeTtsVoiceSheet(
+            config = config,
+            onPick = { voiceId ->
+                model.store.update { it.copy(edgeTtsVoice = voiceId) }
             },
             onDismiss = { sheet = null },
         )

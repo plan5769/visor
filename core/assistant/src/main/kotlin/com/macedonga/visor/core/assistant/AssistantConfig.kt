@@ -50,6 +50,10 @@ data class AssistantConfig(
     val phoneTtsVoice: String = "",
     val phoneTtsSpeed: Float = 1.0f,
     val phoneTtsPitch: Float = 1.0f,
+    // In-app Edge neural TTS (free, online with offline Supertonic fallback).
+    val edgeTtsVoice: String = DEFAULT_EDGE_KOREAN_VOICE,
+    val edgeTtsSpeed: Float = 1.0f,
+    val edgeTtsPitch: Float = 1.0f,
     // No spoken answer when every tool the model used did what was asked, such as music that now plays.
     val quietAfterActions: Boolean = false,
     // The language the wearer speaks, as a BCP 47 tag, when the glasses have no pack for it; empty, the glasses' own.
@@ -217,7 +221,7 @@ data class AssistantConfig(
 }
 
 /** Who says the answer out loud. */
-enum class TtsPath { GLASSES, PHONE, CLOUD, LOCAL }
+enum class TtsPath { GLASSES, PHONE, CLOUD, LOCAL, EDGE }
 
 /** Home one-tap routing mode: switching this never drops the glasses svc15 channel. */
 enum class RoutingMode(val label: String, val subtitle: String) {
@@ -599,6 +603,9 @@ class AssistantConfigStore(context: Context) {
             .putString("phone_tts_voice", next.phoneTtsVoice)
             .putFloat("phone_tts_speed", next.phoneTtsSpeed.coerceIn(0.75f, 1.35f))
             .putFloat("phone_tts_pitch", next.phoneTtsPitch.coerceIn(0.85f, 1.15f))
+            .putString("edge_tts_voice", next.edgeTtsVoice)
+            .putFloat("edge_tts_speed", next.edgeTtsSpeed.coerceIn(0.75f, 1.35f))
+            .putFloat("edge_tts_pitch", next.edgeTtsPitch.coerceIn(0.85f, 1.15f))
             .putString("phrase_base_url", next.phraseBaseUrl)
             .putString("phrase_api_key", next.phraseApiKey)
             .putString("phrase_model", next.phraseModel)
@@ -687,6 +694,9 @@ class AssistantConfigStore(context: Context) {
             phoneTtsVoice = prefs.getString("phone_tts_voice", d.phoneTtsVoice).orEmpty(),
             phoneTtsSpeed = prefs.getFloat("phone_tts_speed", d.phoneTtsSpeed).coerceIn(0.75f, 1.35f),
             phoneTtsPitch = prefs.getFloat("phone_tts_pitch", d.phoneTtsPitch).coerceIn(0.85f, 1.15f),
+            edgeTtsVoice = prefs.getString("edge_tts_voice", d.edgeTtsVoice).orEmpty().ifBlank { DEFAULT_EDGE_KOREAN_VOICE },
+            edgeTtsSpeed = prefs.getFloat("edge_tts_speed", d.edgeTtsSpeed).coerceIn(0.75f, 1.35f),
+            edgeTtsPitch = prefs.getFloat("edge_tts_pitch", d.edgeTtsPitch).coerceIn(0.85f, 1.15f),
             phraseBaseUrl = prefs.getString("phrase_base_url", d.phraseBaseUrl).orEmpty(),
             phraseApiKey = prefs.getString("phrase_api_key", d.phraseApiKey).orEmpty(),
             phraseModel = prefs.getString("phrase_model", d.phraseModel).orEmpty(),

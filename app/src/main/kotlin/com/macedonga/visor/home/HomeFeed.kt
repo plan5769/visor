@@ -77,6 +77,7 @@ import com.macedonga.visor.core.assistant.AssistantPhase
 import com.macedonga.visor.core.assistant.ExternalAiSlot
 import com.macedonga.visor.core.assistant.KeySwitchMode
 import com.macedonga.visor.core.assistant.LocalTtsCatalog
+import com.macedonga.visor.core.assistant.edgeKoreanVoiceLabel
 import com.macedonga.visor.core.assistant.phoneVoiceDisplayLabel
 import com.macedonga.visor.core.assistant.RoutingMode
 import com.macedonga.visor.core.assistant.TtsPath
@@ -668,6 +669,7 @@ fun AiQuickSwitchCard(
         }
         TtsPath.PHONE -> if (config.phoneTtsVoice.isNotBlank()) "휴대폰 / ${phoneVoiceDisplayLabel(config.phoneTtsVoice)}" else "휴대폰 TTS"
         TtsPath.GLASSES -> "안경 음성"
+        TtsPath.EDGE -> "Edge / ${edgeKoreanVoiceLabel(config.edgeTtsVoice)}"
     }
     val phaseText = when {
         translateActive -> "실시간 통역 중"

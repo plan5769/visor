@@ -4249,6 +4249,38 @@ class Assistant(
 
     private suspend fun synthesise(text: String, locale: Locale): List<OpusPacket> {
         val c = store.config.value
+        if (c.tts == TtsPath.EDGE) {
+            try {
+                val audio = withTimeoutOrNull(CLOUD_SPEECH_WAIT_MS) {
+                    EdgeTtsClient.synthesize(
+                        text = text,
+                        voice = c.edgeTtsVoice,
+                        speed = c.edgeTtsSpeed,
+                        pitch = c.edgeTtsPitch,
+                    )
+                } ?: throw SpeechError("no answer in ${CLOUD_SPEECH_WAIT_MS / 1000} s")
+                say("Speech: ${text.length} characters from edge ${c.edgeTtsVoice.ifBlank { DEFAULT_EDGE_KOREAN_VOICE }}")
+                return voice.encode(audio)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                say("Speech: edge TTS failed (${error.message}); falling back to offline/phone TTS")
+                try {
+                    val localAudio = LocalTtsManager.synthesize(
+                        context, c.localTtsModel, c.localTtsVoice, text,
+                        speedMultiplier = c.localTtsSpeed,
+                        numStepsOverride = c.localTtsNumSteps,
+                        pitchMultiplier = c.localTtsPitch,
+                    )
+                    say("Speech: edge fallback used local ${c.localTtsModel.ifBlank { "auto" }}")
+                    return voice.encode(localAudio)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    return speakPhone(text, locale)
+                }
+            }
+        }
         if (c.tts == TtsPath.LOCAL) {
             try {
                 val audio = LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, text, speedMultiplier = c.localTtsSpeed, numStepsOverride = c.localTtsNumSteps, pitchMultiplier = c.localTtsPitch)
@@ -4268,7 +4300,7 @@ class Assistant(
             if (isGeminiTts(c.ttsBaseUrl, c.ttsModel)) effectiveGeminiTtsKey(c).isNotBlank()
             else c.ttsBaseUrl.isNotBlank()
             )
-        if (c.tts != TtsPath.PHONE && (c.tts == TtsPath.CLOUD || cloudReady)) {
+        if (c.tts != TtsPath.PHONE && c.tts != TtsPath.EDGE && (c.tts == TtsPath.CLOUD || cloudReady)) {
             try {
                 val audio = withTimeoutOrNull(CLOUD_SPEECH_WAIT_MS) { cloudSpeech(c, text) }
                     ?: throw SpeechError("no answer in ${CLOUD_SPEECH_WAIT_MS / 1000} s")
