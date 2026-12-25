@@ -325,7 +325,8 @@ class Brain(
         val sys = "Translate from $sourceLang into natural spoken $targetLang only. " +
             "Output only the short, direct translation with no commentary, quotes, or markdown. " +
             "Omit standalone fillers/interjections (such as 음, 아, 오, 에, 응, あの, うん). " +
-            "If the input is already in $targetLang, only a filler, or meaningless noise, output exactly [SKIP]."
+            "If the ASR input has minor typos or misheard words, infer the likely meaning and translate it naturally. " +
+            "Output [SKIP] ONLY if the input is already in $targetLang or is purely a standalone filler."
         val raw = runCatching {
             write(c, fastModel, sys, clean, 120)
         }.getOrElse {

@@ -120,6 +120,8 @@ internal class LiveModelSession(
     }
     @Volatile private var localTtsJob: Job? = null
     private var offlineEars: GlassesEars? = null
+    @Volatile private var offlineEmittedPrefix: String = ""
+    @Volatile private var offlinePartialJob: Job? = null
     private val uplinkVad = VoiceActivityGate(sampleRate = 16_000, hangoverMs = 1_800L)
     private val vadPreroll = ArrayDeque<ShortArray>()
     private var vadPrerollSamples = 0
@@ -292,7 +294,7 @@ internal class LiveModelSession(
                     if (closed.get() || pcm.samples.isEmpty()) continue
                     val durMs = (pcm.samples.size * 1000L) / pcm.rate.coerceAtLeast(1)
                     val isTr = isTranslateSession || isDedicatedTranslate
-                    val muteMs = if (isTr && !useOfflineSttTranslate) 0L else durMs + 250L
+                    val muteMs = if (isTr) 0L else durMs + 250L
                     if (muteMs > 0L) {
                         muteInputUntilMs = maxOf(muteInputUntilMs, System.currentTimeMillis() + muteMs)
                     }
@@ -307,8 +309,39 @@ internal class LiveModelSession(
         }
     }
 
-    private fun handleOfflineTranslateUtterance(rawText: String) {
+    private fun handleOfflinePartial(rawText: String) {
         val text = rawText.trim()
+        if (text.length < 4 || closed.get()) return
+        val delta = if (offlineEmittedPrefix.isNotEmpty() && text.startsWith(offlineEmittedPrefix)) {
+            text.removePrefix(offlineEmittedPrefix).trim()
+        } else {
+            text
+        }
+        if (delta.length < 4) return
+        offlinePartialJob?.cancel()
+        offlinePartialJob = scope.launch {
+            delay(750L)
+            if (closed.get()) return@launch
+            offlineEmittedPrefix = text
+            handleOfflineTranslateUtterance(delta, fromPartial = true)
+        }
+    }
+
+    private fun handleOfflineTranslateUtterance(rawText: String, fromPartial: Boolean = false) {
+        var text = rawText.trim()
+        if (!fromPartial) {
+            offlinePartialJob?.cancel()
+            offlinePartialJob = null
+            val emitted = offlineEmittedPrefix
+            offlineEmittedPrefix = ""
+            if (emitted.isNotEmpty()) {
+                text = when {
+                    text == emitted -> ""
+                    text.startsWith(emitted) -> text.removePrefix(emitted).trim()
+                    else -> text
+                }
+            }
+        }
         if (text.isEmpty() || closed.get()) return
         if (onUserTranscript(text)) return
         val translator = offlineTranslator ?: return
@@ -344,6 +377,7 @@ internal class LiveModelSession(
                     srcLocale,
                     onUtterance = { text, _, _ -> handleOfflineTranslateUtterance(text) },
                     onProblem = { playout.note("Live AI offlineEars: $it") },
+                    onPartial = { text -> handleOfflinePartial(text) },
                     preferOnDevice = true,
                 ).also { it.start() }
                 ready = true
