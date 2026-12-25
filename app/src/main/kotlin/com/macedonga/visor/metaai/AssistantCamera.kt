@@ -40,10 +40,12 @@ class AssistantCamera @Inject constructor(
 
     suspend fun act(action: CameraAction): Boolean = when (action) {
         CameraAction.TAKE_PHOTO -> {
-            // The switch as the wearer left it, and the glasses told so: a value from before it went off does not count.
             check(config.config.value.voicePhotos) { VOICE_PHOTOS_OFF }
-            check(glassesConfig.state.value.values[ROBUSTA] == true) { "the glasses are not set up for voice photos yet; try again in a minute" }
-            shutter.photo()
+            val ok = shutter.photo()
+            if (!ok && glassesConfig.state.value.values[ROBUSTA] != true) {
+                error("the glasses are not set up for voice photos yet; try again in a minute")
+            }
+            ok
         }
         CameraAction.RECORD_VIDEO, CameraAction.RECORD_HYPERLAPSE -> {
             check(!shutter.recording.first()) { "a video is already recording; stop it before starting another" }

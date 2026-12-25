@@ -2177,7 +2177,7 @@ class Assistant(
         record(TurnRecord(interaction, started, transcript))
         say("${claim.app} answers $interaction")
         setPhase(l, AssistantPhase.THINKING)
-        val waiting = scope.launch { holdOn(l, interaction, turnToken) }.also { registerHoldOn(turnToken, it) }
+        val waiting = scope.launch { if (directCamera == null) holdOn(l, interaction, turnToken) }.also { if (directCamera == null) registerHoldOn(turnToken, it) }
         val budget = (processingTimeoutS() ?: FACTORY_PROCESSING_S) * 1000 - DELIVERY_MS
         val reply = try {
             isToolInFlight = true
@@ -2389,14 +2389,16 @@ class Assistant(
         val live = if (store.config.value.vision) runCatching { liveFrame() }.getOrNull()?.let { toModelJpeg(it) } else null
         if (live != null) say("Answering with the Live view's picture")
         val partner = interaction in l.partnerTurns
+        val rawCommandText = transcript.ifBlank { fallbackTranscript }
+        val directCamera = matchCameraKeyword(rawCommandText, spoken(l))
         val alwaysPhoto = store.config.value.alwaysPhoto
-        val visualQuestion = live != null || (store.config.value.vision &&
-            (alwaysPhoto || visual.glassesCaptured || visual.glassesWantImage || KoreanTurnPolicy.isKoreanVisualRequest(transcript.ifBlank { fallbackTranscript }) || isVisualAnalysisRequest(transcript.ifBlank { fallbackTranscript }) || (!partner && audio == null && soundsVisual(transcript))))
+        val visualQuestion = directCamera == null && (live != null || (store.config.value.vision &&
+            (alwaysPhoto || visual.glassesCaptured || visual.glassesWantImage || KoreanTurnPolicy.isKoreanVisualRequest(rawCommandText) || isVisualAnalysisRequest(rawCommandText) || (!partner && audio == null && soundsVisual(transcript)))))
         val image = live ?: if (visualQuestion) photo(l, interaction, visual) else null
         if (image != null) keepPhoto(turn, image)
         fun checkCameraTurn(needsCamera: Boolean = true) {
             check(!needsCamera || store.config.value.vision) { "camera use is disabled" }
-            check(link === l && interaction !in l.closed && l.partnerCanAnswer(interaction)) { "the glasses closed this question" }
+            check(link === l && interaction !in l.closed && (!partner || l.partnerCanAnswer(interaction))) { "the glasses closed this question" }
         }
         val capturePhoto: (suspend () -> ByteArray?)? = if ((partner || audio != null) && store.config.value.vision && !visualQuestion) {
             {
@@ -2407,7 +2409,7 @@ class Assistant(
                 }
             }
         } else null
-        val cameraForTurn: (suspend (CameraAction) -> Boolean)? = if (partner && !visualQuestion) {
+        val cameraForTurn: (suspend (CameraAction) -> Boolean)? = if (directCamera != null || (partner && !visualQuestion)) {
             { action ->
                 checkCameraTurn(action != CameraAction.STOP_RECORDING)
                 // Once sent, what the glasses did is the result, even if they closed the turn meanwhile.

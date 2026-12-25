@@ -182,15 +182,20 @@ class Brain(
         // With the camera off only a stop goes without the model; the model answers the rest, its camera tools withheld.
         val localQuestion = question.ifBlank { fallbackQuestion }
         val keyword = if (cameraAction != null && audience == Audience.GLASSES) {
-            cameraKeyword(localQuestion, locale)?.takeIf { it in cameraTools(config()) }
+            matchCameraKeyword(localQuestion, locale)?.takeIf { it in cameraTools(config()) }
         } else null
         if (keyword != null) {
             val turn = Turn(Toolbox(emptyList(), ""), cameraAction = cameraAction)
             val result = runTool(keyword.tool, JSONObject(), turn)
+            val isKo = locale.language == "ko" || localQuestion.any { it in '가'..'힣' }
             val text = when {
                 !result.isError -> ""
+                result.text == VOICE_PHOTOS_OFF && isKo -> "사진을 찍으려면 Meta AI 설정에서 음성 사진을 켜주세요."
                 result.text == VOICE_PHOTOS_OFF && locale.language == "vi" -> "Hãy bật Voice photos trong cài đặt Meta AI để chụp ảnh."
                 result.text == VOICE_PHOTOS_OFF -> "Turn on Voice photos in Meta AI settings to take photos."
+                isKo && "voice photos yet" in result.text -> "안경의 음성 사진 준비가 아직 안 됐습니다. 잠시 후 다시 시도해 주세요."
+                isKo && "already recording" in result.text -> "이미 녹화 중입니다."
+                isKo -> "안경에서 카메라 명령을 확인하지 못했습니다."
                 locale.language == "vi" -> "Kính chưa xác nhận lệnh camera."
                 else -> "The glasses did not confirm the camera command."
             }
@@ -361,7 +366,7 @@ class Brain(
         val apps = emptyList<AppTool>()
         val described = null
         val seed = Turn(box, glasses = described, capturePhoto = capturePhoto, cameraAction = cameraAction, apps = apps)
-        val allowedLiveTools = setOf(PHOTO_TOOL, "take_photo", "weather", "media_control")
+        val allowedLiveTools = setOf(PHOTO_TOOL, "take_photo", "record_video", "record_hyperlapse", "stop_recording", "weather", "media_control")
         val allSpecs = specs(c, seed).filter { (name, _, _) -> name in allowedLiveTools }
         val system = "You are Visor on smart glasses. Reply in Korean in 1-2 short spoken sentences unless asked for detail. " +
             "Now: ${ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ENGLISH))}. " +
@@ -1123,24 +1128,7 @@ class Brain(
         const val AUDIO_PROMPT = " The wearer's spoken question is attached as audio from the glasses' microphone. It may " +
             "begin with the wake phrase \"Hey Meta\"; ignore the wake phrase and answer what follows, in the language the wearer spoke."
         const val AUDIO_TURN_TEXT = "Answer what the wearer says in this audio."
-        val CAMERA_WORD_SPACES = Regex("[\\s\\p{Z}]+")
-        val CAMERA_WAKE_PREFIX = Regex("^hey meta(?:, ?| )")
-
-        fun cameraKeyword(question: String, locale: Locale): CameraAction? {
-            if (locale.language != "vi" && locale.language != "en") return null
-            val words = Normalizer.normalize(question, Normalizer.Form.NFC).lowercase(Locale.ROOT)
-                .trim().trimEnd('.', '!').trim().replace(CAMERA_WORD_SPACES, " ").replace(CAMERA_WAKE_PREFIX, "")
-            return when (words) {
-                "chụp", "chụp ảnh", "chụp hình", "take photo", "take a photo", "take picture", "take a picture" -> CameraAction.TAKE_PHOTO
-                "quay video", "quay phim", "bắt đầu quay video", "bắt đầu quay phim", "record video", "record a video",
-                "start recording", "start recording video" -> CameraAction.RECORD_VIDEO
-                "quay hyperlapse", "bắt đầu quay hyperlapse", "record hyperlapse", "start hyperlapse",
-                "start recording hyperlapse" -> CameraAction.RECORD_HYPERLAPSE
-                "dừng quay", "dừng quay video", "dừng quay phim", "dừng quay hyperlapse", "stop recording",
-                "stop recording video", "stop recording hyperlapse", "stop hyperlapse" -> CameraAction.STOP_RECORDING
-                else -> null
-            }
-        }
+        fun cameraKeyword(question: String, locale: Locale): CameraAction? = matchCameraKeyword(question, locale)
 
         /** Thinking a server left inline in the answer. */
         val THINKING = Regex("(?s)<think>.*?</think>")
@@ -1473,3 +1461,50 @@ private suspend fun httpGetJson(url: String, headers: Map<String, String>): JSON
 // A tool takes the glasses' photo by a placeholder; McpHub puts the photo in its place.
 private val PHOTO_PROMPT = " When a glasses photo is available, hand it to a tool by writing \"$PHOTO_BASE64\" as " +
     "that argument's value for the JPEG as base64, or \"$PHOTO_DATA_URL\" for it as a data URL; Visor puts the photo there."
+
+private val CAMERA_WORD_SPACES = Regex("""[\s\p{Z}]+""")
+private val CAMERA_WAKE_PREFIX = Regex("""^(?:hey meta|헤이\s*메타|하이\s*메타|메타야|메타)(?:[,\s]+)""")
+private val KO_STOP_RECORD_RX = Regex(
+    """^(?:지금\s*|바로\s*)?(?:(?:동영상|영상|비디오|하이퍼랩스|타임랩스)\s*)?(?:녹화|촬영)\s*(?:멈춰(?:\s*줘|\s*주세요)?|중지(?:해(?:\s*줘|\s*주세요)?)?|종료(?:해(?:\s*줘|\s*주세요)?)?|꺼(?:\s*줘|\s*주세요)?|끝(?:내(?:\s*줘|\s*주세요)?)?|그만(?:해)?|스톱|스탑)(?:\s*라)?$"""
+)
+private val KO_HYPERLAPSE_RX = Regex(
+    """^(?:지금\s*|바로\s*)?(?:하이퍼랩스|타임랩스)(?:\s*(?:좀|녹화|촬영|찍어|시작))*(?:\s*(?:해(?:\s*줘|\s*주세요|라)?|줘|주세요|켜(?:\s*줘|\s*주세요)?|하기))?$"""
+)
+private val KO_RECORD_VIDEO_RX = Regex(
+    """^(?:지금\s*|바로\s*)?(?:(?:동영상|영상|비디오)\s*(?:좀\s*)?(?:녹화|촬영|찍어)(?:\s*시작)?|녹화(?:\s*좀)?(?:\s*시작)?|촬영\s*시작)(?:\s*(?:해(?:\s*줘|\s*주세요|라)?|줘|주세요|켜(?:\s*줘|\s*주세요)?|하기))?$"""
+)
+private val KO_TAKE_PHOTO_RX = Regex(
+    """^(?:지금\s*|바로\s*)?(?:사진(?:\s*한\s*장)?(?:\s*좀)?\s*(?:찍어(?:\s*줘|\s*주세요|라)?|찍기|촬영(?:해(?:\s*줘|\s*주세요)?)?)|(?:사진\s*)?촬영(?:해(?:\s*줘|\s*주세요)?)|찍어(?:\s*줘|\s*주세요)|사진|찰칵)$"""
+)
+
+internal fun matchCameraKeyword(question: String, locale: Locale = Locale.getDefault()): CameraAction? {
+    val raw = Normalizer.normalize(question, Normalizer.Form.NFC).trim()
+    if (raw.isEmpty()) return null
+    if (KoreanTurnPolicy.isKoreanVisualRequest(raw) || isVisualAnalysisRequest(raw)) return null
+    val words = raw.lowercase(Locale.ROOT)
+        .trimEnd('.', '!', '?', '~', '。', '！', '？')
+        .trim()
+        .replace(CAMERA_WORD_SPACES, " ")
+        .replace(CAMERA_WAKE_PREFIX, "")
+        .trim()
+    if (words.isEmpty()) return null
+    when (words) {
+        "chụp", "chụp ảnh", "chụp hình", "take photo", "take a photo", "take picture", "take a picture" -> return CameraAction.TAKE_PHOTO
+        "quay video", "quay phim", "bắt đầu quay video", "bắt đầu quay phim", "record video", "record a video",
+        "start recording", "start recording video" -> return CameraAction.RECORD_VIDEO
+        "quay hyperlapse", "bắt đầu quay hyperlapse", "record hyperlapse", "start hyperlapse",
+        "start recording hyperlapse" -> return CameraAction.RECORD_HYPERLAPSE
+        "dừng quay", "dừng quay video", "dừng quay phim", "dừng quay hyperlapse", "stop recording",
+        "stop recording video", "stop recording hyperlapse", "stop hyperlapse" -> return CameraAction.STOP_RECORDING
+    }
+    if (locale.language == "ko" || words.any { it in '가'..'힣' }) {
+        return when {
+            KO_STOP_RECORD_RX.matches(words) -> CameraAction.STOP_RECORDING
+            KO_HYPERLAPSE_RX.matches(words) -> CameraAction.RECORD_HYPERLAPSE
+            KO_RECORD_VIDEO_RX.matches(words) -> CameraAction.RECORD_VIDEO
+            KO_TAKE_PHOTO_RX.matches(words) -> CameraAction.TAKE_PHOTO
+            else -> null
+        }
+    }
+    return null
+}
