@@ -1480,7 +1480,6 @@ private val KO_TAKE_PHOTO_RX = Regex(
 internal fun matchCameraKeyword(question: String, locale: Locale = Locale.getDefault()): CameraAction? {
     val raw = Normalizer.normalize(question, Normalizer.Form.NFC).trim()
     if (raw.isEmpty()) return null
-    if (KoreanTurnPolicy.isKoreanVisualRequest(raw) || isVisualAnalysisRequest(raw)) return null
     val words = raw.lowercase(Locale.ROOT)
         .trimEnd('.', '!', '?', '~', '。', '！', '？')
         .trim()
@@ -1498,13 +1497,18 @@ internal fun matchCameraKeyword(question: String, locale: Locale = Locale.getDef
         "stop recording video", "stop recording hyperlapse", "stop hyperlapse" -> return CameraAction.STOP_RECORDING
     }
     if (locale.language == "ko" || words.any { it in '가'..'힣' }) {
-        return when {
+        val action = when {
             KO_STOP_RECORD_RX.matches(words) -> CameraAction.STOP_RECORDING
             KO_HYPERLAPSE_RX.matches(words) -> CameraAction.RECORD_HYPERLAPSE
             KO_RECORD_VIDEO_RX.matches(words) -> CameraAction.RECORD_VIDEO
             KO_TAKE_PHOTO_RX.matches(words) -> CameraAction.TAKE_PHOTO
             else -> null
         }
+        if (action != null && (KoreanTurnPolicy.isKoreanVisualRequest(raw) || isVisualAnalysisRequest(raw))) {
+            val hasExplicitCommandVerb = words.contains("찍어") || words.contains("촬영") || words.contains("녹화") || words.contains("멈춰") || words.contains("중지") || words.contains("종료")
+            if (!hasExplicitCommandVerb) return null
+        }
+        return action
     }
     return null
 }

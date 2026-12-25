@@ -369,6 +369,12 @@ internal class LiveModelSession(
                     continue
                 }
                 try {
+                    val nowMs = System.currentTimeMillis()
+                    val isApology = text.contains("죄송") || text.contains("카메라 화면을 불러올 수") || text.contains("이전 대화 내용이 없")
+                    if (isApology && lastPhotoFailAtMs > 0L && nowMs - lastPhotoFailAtMs < 25_000L) {
+                        playout.note("Live AI: suppressed duplicate photo-fail apology TTS")
+                        continue
+                    }
                     val pcm = synth(text)
                     if (closed.get() || pcm.samples.isEmpty()) continue
                     val durMs = (pcm.samples.size * 1000L) / pcm.rate.coerceAtLeast(1)
