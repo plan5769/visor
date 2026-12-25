@@ -407,7 +407,16 @@ object LocalTtsManager {
                             }
                             engine.generateWithConfig(cleanText, genConfig)
                         }
-                        LocalTtsArch.VITS_MIMIC3 -> engine.generate(cleanText, sid, effectiveSpeed)
+                        LocalTtsArch.VITS_MIMIC3 -> {
+                            val first = engine.generate(cleanText, sid, effectiveSpeed)
+                            if (first.samples.isEmpty() && sid != 0) {
+                                engine.generate(cleanText, 0, 1.0f)
+                            } else if (first.samples.isEmpty() && kotlin.math.abs(effectiveSpeed - 1.0f) > 0.05f) {
+                                engine.generate(cleanText, sid, 1.0f)
+                            } else {
+                                first
+                            }
+                        }
                     }
                 } catch (e: UnsatisfiedLinkError) {
                     releaseLocked()
@@ -417,7 +426,15 @@ object LocalTtsManager {
                 }
                 coroutineContext.ensureActive()
                 val samples = audio.samples
-                if (samples.isEmpty()) throw SpeechError("오프라인 TTS가 빈 오디오를 반환했습니다")
+                if (samples.isEmpty()) {
+                    val dir = packDir(app, pack.id)
+                    val hasModel = File(dir, "ko_KO-kss_low.onnx").exists()
+                    val hasTokens = File(dir, "tokens.txt").exists()
+                    val hasData = File(dir, "espeak-ng-data").isDirectory
+                    throw SpeechError(
+                        "오프라인 TTS가 빈 오디오를 반환했습니다 (pack=${pack.id}, sid=$sid, nSpk=$count, m=$hasModel, t=$hasTokens, d=$hasData)"
+                    )
+                }
                 val rate = audio.sampleRate.takeIf { it > 0 } ?: 44_100
                 SpeechPcm(applySoftTail(floatToPcm16(normalizeForGlasses(applyPitchShift(samples, safePitch))), rate), rate).also { pcm ->
                     if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] = pcm }
