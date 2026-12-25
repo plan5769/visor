@@ -2798,7 +2798,7 @@ class Assistant(
     private suspend fun speakCueMessage(text: String) {
         val c = store.config.value
         val pcm = if (c.tts == TtsPath.LOCAL) {
-            runCatching { LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, text) }.getOrNull()
+            runCatching { LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, text, speedMultiplier = c.localTtsSpeed, numStepsOverride = c.localTtsNumSteps, pitchMultiplier = c.localTtsPitch) }.getOrNull()
         } else null
         if (pcm != null && pcm.samples.isNotEmpty()) {
             playPcmViaAudioTrack(pcm.samples, pcm.rate)
@@ -2849,7 +2849,7 @@ class Assistant(
         scope.launch(Dispatchers.IO) {
             val c = store.config.value
             val pcm = if (spokenKo.isNotBlank() && c.tts == TtsPath.LOCAL) {
-                runCatching { LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, spokenKo) }.getOrNull()
+                runCatching { LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, spokenKo, speedMultiplier = c.localTtsSpeed, numStepsOverride = c.localTtsNumSteps, pitchMultiplier = c.localTtsPitch) }.getOrNull()
             } else null
             if (activeLiveSession !== session) return@launch
             val waitStart = System.currentTimeMillis()
@@ -2914,7 +2914,7 @@ class Assistant(
             }
             val c = store.config.value
             val pcm = if (c.tts == TtsPath.LOCAL) {
-                runCatching { LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, msg) }.getOrNull()
+                runCatching { LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, msg, speedMultiplier = c.localTtsSpeed, numStepsOverride = c.localTtsNumSteps, pitchMultiplier = c.localTtsPitch) }.getOrNull()
             } else null
             if (pcm != null && pcm.samples.isNotEmpty()) {
                 playPcmViaAudioTrack(pcm.samples, pcm.rate)
@@ -4029,16 +4029,24 @@ class Assistant(
     }
 
     /** The answer as audio: Cloud/Gemini TTS whenever selected or configured, with no silent fallback to phone TTS. */
-    private suspend fun synthesizeLocalLive(text: String, speed: Float = 1.0f): SpeechPcm {
+    private suspend fun synthesizeLocalLive(
+        text: String,
+        speed: Float = store.config.value.localTtsSpeed,
+    ): SpeechPcm {
         val c = store.config.value
-        return LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, text, speedMultiplier = speed)
+        return LocalTtsManager.synthesize(
+            context, c.localTtsModel, c.localTtsVoice, text,
+            speedMultiplier = speed,
+            numStepsOverride = c.localTtsNumSteps,
+            pitchMultiplier = c.localTtsPitch,
+        )
     }
 
     private suspend fun synthesise(text: String, locale: Locale): List<OpusPacket> {
         val c = store.config.value
         if (c.tts == TtsPath.LOCAL) {
             try {
-                val audio = LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, text)
+                val audio = LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, text, speedMultiplier = c.localTtsSpeed, numStepsOverride = c.localTtsNumSteps, pitchMultiplier = c.localTtsPitch)
                 say("Speech: ${text.length} characters from local ${c.localTtsModel.ifBlank { "auto" }} (sid=${c.localTtsVoice.ifBlank { "0" }})")
                 return voice.encode(audio)
             } catch (cancel: CancellationException) {
@@ -4150,7 +4158,7 @@ class Assistant(
         val pcmChannel = Channel<kotlin.Result<SpeechPcm>>(Channel.UNLIMITED)
         val producer = scope.launch(Dispatchers.Default) {
             try {
-                for (chunk in chunks) pcmChannel.trySend(kotlin.Result.success(LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, chunk)))
+                for (chunk in chunks) pcmChannel.trySend(kotlin.Result.success(LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, chunk, speedMultiplier = c.localTtsSpeed, numStepsOverride = c.localTtsNumSteps, pitchMultiplier = c.localTtsPitch)))
             } catch (cancel: CancellationException) { throw cancel }
             catch (error: Exception) { pcmChannel.trySend(kotlin.Result.failure(error)) }
             finally { pcmChannel.close() }

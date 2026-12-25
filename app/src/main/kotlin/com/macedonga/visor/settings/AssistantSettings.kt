@@ -1,4 +1,7 @@
 package com.macedonga.visor.settings
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.TextButton
 
 import com.macedonga.visor.core.assistant.LocalTtsCatalog
 import com.macedonga.visor.core.assistant.ApiKeyFailover
@@ -890,6 +893,93 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                         )
                     } else null,
                     if (config.tts == TtsPath.LOCAL) row {
+                        var speedDraft by remember(config.localTtsSpeed) { mutableStateOf(config.localTtsSpeed) }
+                        var pitchDraft by remember(config.localTtsPitch) { mutableStateOf(config.localTtsPitch) }
+                        var stepsDraft by remember(config.localTtsNumSteps) { mutableStateOf(config.localTtsNumSteps.toFloat()) }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "오프라인 보이스 세부 설정",
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                TextButton(
+                                    onClick = {
+                                        speedDraft = 1.0f
+                                        pitchDraft = 1.0f
+                                        stepsDraft = 6f
+                                        model.store.update {
+                                            it.copy(
+                                                localTtsSpeed = 1.0f,
+                                                localTtsPitch = 1.0f,
+                                                localTtsNumSteps = 6,
+                                            )
+                                        }
+                                    },
+                                ) { Text("초기화") }
+                            }
+                            Text(
+                                String.format(java.util.Locale.US, "말하기 속도: %.2fx", speedDraft),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Slider(
+                                value = speedDraft,
+                                onValueChange = {
+                                    speedDraft = (Math.round(it * 20f) / 20f).coerceIn(0.75f, 1.35f)
+                                },
+                                onValueChangeFinished = {
+                                    model.store.update { it.copy(localTtsSpeed = speedDraft) }
+                                },
+                                valueRange = 0.75f..1.35f,
+                                steps = 11,
+                            )
+                            Text(
+                                String.format(java.util.Locale.US, "음역대 (피치): %.2fx", pitchDraft),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Slider(
+                                value = pitchDraft,
+                                onValueChange = {
+                                    pitchDraft = (Math.round(it * 50f) / 50f).coerceIn(0.88f, 1.12f)
+                                },
+                                onValueChangeFinished = {
+                                    model.store.update { it.copy(localTtsPitch = pitchDraft) }
+                                },
+                                valueRange = 0.88f..1.12f,
+                                steps = 11,
+                            )
+                            Text(
+                                "품질 스텝: ${Math.round(stepsDraft)} (높을수록 또렷·느림)",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Slider(
+                                value = stepsDraft,
+                                onValueChange = {
+                                    stepsDraft = Math.round(it).coerceIn(3, 10).toFloat()
+                                },
+                                onValueChangeFinished = {
+                                    val st = Math.round(stepsDraft).coerceIn(3, 10)
+                                    model.store.update { it.copy(localTtsNumSteps = st) }
+                                },
+                                valueRange = 3f..10f,
+                                steps = 6,
+                            )
+                            Text(
+                                "음색 자체 변경은 위 보이스 선택(화자 SID 0~9)을 사용하세요.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    } else null,
+                    if (config.tts == TtsPath.LOCAL) row {
                         var localTrying by remember { mutableStateOf(false) }
                         var localProblem by remember { mutableStateOf<String?>(null) }
                         RowFrame(
@@ -904,6 +994,9 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                                             config.localTtsModel,
                                             config.localTtsVoice,
                                             KOREAN_PREVIEW_SAMPLE,
+                                            speedMultiplier = config.localTtsSpeed,
+                                            numStepsOverride = config.localTtsNumSteps,
+                                            pitchMultiplier = config.localTtsPitch,
                                         )
                                     } catch (e: CancellationException) {
                                         throw e
@@ -1826,7 +1919,7 @@ private fun LiveVoiceSheet(
         previewJob = scope.launch {
             var track: android.media.AudioTrack? = null
             try {
-                val pcm = LocalTtsManager.synthesize(localContext, config.localTtsModel, config.localTtsVoice, KOREAN_PREVIEW_SAMPLE)
+                val pcm = LocalTtsManager.synthesize(localContext, config.localTtsModel, config.localTtsVoice, KOREAN_PREVIEW_SAMPLE, speedMultiplier = config.localTtsSpeed, numStepsOverride = config.localTtsNumSteps, pitchMultiplier = config.localTtsPitch)
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     val minBuf = android.media.AudioTrack.getMinBufferSize(
                         pcm.rate,

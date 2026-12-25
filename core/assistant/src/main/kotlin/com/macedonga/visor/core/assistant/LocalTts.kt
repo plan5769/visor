@@ -144,40 +144,41 @@ internal fun parseLocalSpeakerId(voiceId: String, speakerCount: Int): Int {
     return voiceId.trim().toIntOrNull()?.coerceIn(0, maxSid) ?: 0
 }
 
+internal fun applyPitchShift(samples: FloatArray, pitch: Float): FloatArray {
+    if (samples.size < 4 || pitch in 0.99f..1.01f) return samples
+    val p = pitch.coerceIn(0.88f, 1.12f).toDouble()
+    val outLen = (samples.size / p).toInt().coerceAtLeast(1)
+    val maxIdx = samples.size - 1
+    return FloatArray(outLen) { i ->
+        val pos = i * p
+        val idx = pos.toInt().coerceIn(0, maxIdx)
+        val t = (pos - idx).toFloat()
+        val s0 = samples[(idx - 1).coerceAtLeast(0)]
+        val s1 = samples[idx]
+        val s2 = samples[(idx + 1).coerceAtMost(maxIdx)]
+        val s3 = samples[(idx + 2).coerceAtMost(maxIdx)]
+        val a0 = -0.5f * s0 + 1.5f * s1 - 1.5f * s2 + 0.5f * s3
+        val a1 = s0 - 2.5f * s1 + 2.0f * s2 - 0.5f * s3
+        val a2 = -0.5f * s0 + 0.5f * s2
+        (((a0 * t + a1) * t + a2) * t + s1).coerceIn(-1f, 1f)
+    }
+}
+
 internal fun normalizeForGlasses(samples: FloatArray): FloatArray {
     if (samples.isEmpty()) return samples
     var peak = 0f
-    var sumSq = 0.0
     for (s in samples) {
         val a = kotlin.math.abs(s)
         if (a > peak) peak = a
-        sumSq += s.toDouble() * s.toDouble()
     }
-    val rms = kotlin.math.sqrt(sumSq / samples.size).toFloat().coerceAtLeast(1e-4f)
     if (peak < 0.01f) {
-        LocalTtsManager.lastGainStats = String.format(Locale.US, "pk=%.2f rms=%.2f g=1.00(quiet)", peak, rms)
+        LocalTtsManager.lastGainStats = String.format(Locale.US, "pk=%.2f g=1.00(quiet)", peak)
         return samples
     }
-    val targetRms = 0.22f
-    val byRms = targetRms / rms
-    val byPeak = 0.92f / peak
-    val gain = minOf(maxOf(byPeak, minOf(byRms, byPeak * 1.6f)), 9.0f).coerceAtLeast(1.0f)
-    LocalTtsManager.lastGainStats = String.format(Locale.US, "pk=%.2f rms=%.2f g=%.2f", peak, rms, gain)
-    if (gain <= 1.02f) return samples
-    val out = FloatArray(samples.size)
-    val knee = 0.65f
-    val range = 0.96f - knee
-    for (i in samples.indices) {
-        val x = samples[i] * gain
-        val ax = kotlin.math.abs(x)
-        out[i] = if (ax <= knee) {
-            x
-        } else {
-            val sign = if (x >= 0f) 1f else -1f
-            sign * (knee + range * kotlin.math.tanh(((ax - knee) / range).toDouble()).toFloat())
-        }
-    }
-    return out
+    val gain = (0.88f / peak).coerceIn(0.5f, 2.5f)
+    LocalTtsManager.lastGainStats = String.format(Locale.US, "pk=%.2f g=%.2f(peak)", peak, gain)
+    if (gain in 0.98f..1.02f) return samples
+    return FloatArray(samples.size) { i -> (samples[i] * gain).coerceIn(-0.95f, 0.95f) }
 }
 
 internal fun floatToPcm16(samples: FloatArray): ShortArray {
@@ -365,6 +366,8 @@ object LocalTtsManager {
         text: String,
         allowFallback: Boolean = true,
         speedMultiplier: Float = 1.0f,
+        numStepsOverride: Int = 0,
+        pitchMultiplier: Float = 1.0f,
     ): SpeechPcm {
         val cleanText = text.trim()
         if (cleanText.isEmpty()) throw SpeechError("읽을 텍스트가 비어 있습니다")
@@ -376,8 +379,11 @@ object LocalTtsManager {
                 ?: throw SpeechError("설치된 오프라인 TTS 모델이 없습니다. 설정에서 먼저 다운로드하세요.")
             else -> throw SpeechError("선택한 오프라인 TTS 모델이 설치되어 있지 않습니다.")
         }
-        val effectiveSpeed = (pack.defaultSpeed * speedMultiplier).coerceIn(0.75f, 1.65f)
-        val cacheKey = "${pack.id}:${pack.defaultLang}:$effectiveSpeed:${pack.defaultNumSteps}:${voiceId.trim().ifEmpty { "0" }}:$cleanText"
+        val safePitch = pitchMultiplier.coerceIn(0.88f, 1.12f)
+        val baseSpeed = (pack.defaultSpeed * speedMultiplier).coerceIn(0.75f, 1.65f)
+        val effectiveSpeed = (baseSpeed / safePitch).coerceIn(0.68f, 1.75f)
+        val effectiveSteps = if (numStepsOverride in 3..10) numStepsOverride else pack.defaultNumSteps
+        val cacheKey = "${pack.id}:${pack.defaultLang}:$baseSpeed:$safePitch:$effectiveSteps:${voiceId.trim().ifEmpty { "0" }}:$cleanText"
         if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] }?.let { return it }
         return withContext(Dispatchers.Default) {
             engineMutex.withLock {
@@ -392,11 +398,11 @@ object LocalTtsManager {
                             val genConfig = GenerationConfig().apply {
                                 this.sid = sid
                                 this.speed = effectiveSpeed
-                                this.numSteps = pack.defaultNumSteps
+                                this.numSteps = effectiveSteps
                                 this.extra = mapOf(
                                     "lang" to pack.defaultLang,
-                                    "num_steps" to pack.defaultNumSteps.toString(),
-                                    "silence_duration" to "0.12",
+                                    "num_steps" to effectiveSteps.toString(),
+                                    "silence_duration" to "0.3",
                                 )
                             }
                             engine.generateWithConfig(cleanText, genConfig)
@@ -413,7 +419,7 @@ object LocalTtsManager {
                 val samples = audio.samples
                 if (samples.isEmpty()) throw SpeechError("오프라인 TTS가 빈 오디오를 반환했습니다")
                 val rate = audio.sampleRate.takeIf { it > 0 } ?: 44_100
-                SpeechPcm(applySoftTail(floatToPcm16(normalizeForGlasses(samples)), rate), rate).also { pcm ->
+                SpeechPcm(applySoftTail(floatToPcm16(normalizeForGlasses(applyPitchShift(samples, safePitch))), rate), rate).also { pcm ->
                     if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] = pcm }
                 }
             }
@@ -424,9 +430,8 @@ object LocalTtsManager {
         context: Context,
         modelId: String,
         voiceId: String,
-        sample: String = KOREAN_PREVIEW_SAMPLE,
-    ) {
-        val pcm = synthesize(context, modelId, voiceId, sample, allowFallback = false)
+        sample: String = KOREAN_PREVIEW_SAMPLE,speedMultiplier: Float = 1.0f, numStepsOverride: Int = 0, pitchMultiplier: Float = 1.0f) {
+        val pcm = synthesize(context, modelId, voiceId, sample, allowFallback = false, speedMultiplier = speedMultiplier, numStepsOverride = numStepsOverride, pitchMultiplier = pitchMultiplier)
         playAloud(pcm)
     }
 
@@ -474,7 +479,7 @@ object LocalTtsManager {
         }
         val ttsConfig = OfflineTtsConfig().apply {
             model = modelCfg
-            maxNumSentences = 2
+            maxNumSentences = 1
         }
         val created = try {
             OfflineTts(null, ttsConfig)
