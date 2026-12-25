@@ -175,7 +175,7 @@ internal fun normalizeForGlasses(samples: FloatArray): FloatArray {
         LocalTtsManager.lastGainStats = String.format(Locale.US, "pk=%.2f g=1.00(quiet)", peak)
         return samples
     }
-    val gain = (0.88f / peak).coerceIn(0.5f, 2.5f)
+    val gain = (0.94f / peak).coerceIn(0.6f, 3.0f)
     LocalTtsManager.lastGainStats = String.format(Locale.US, "pk=%.2f g=%.2f(peak)", peak, gain)
     if (gain in 0.98f..1.02f) return samples
     return FloatArray(samples.size) { i -> (samples[i] * gain).coerceIn(-0.95f, 0.95f) }

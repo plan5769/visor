@@ -3620,6 +3620,7 @@ class Assistant(
                     if (interrupted || isTrackReleased()) return
                     synchronized(trackLock) { activeTrack = track }
                     if (interrupted || isTrackReleased()) return
+                    runCatching { if (android.os.Build.VERSION.SDK_INT >= 21) track.setVolume(1.0f) else @Suppress("DEPRECATION") track.setStereoVolume(1.0f, 1.0f) }
                     if (!reused || track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play()
                     if (!useAdaptiveSpeed) {
                         runCatching {
