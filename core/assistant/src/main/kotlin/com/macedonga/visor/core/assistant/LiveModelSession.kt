@@ -138,7 +138,7 @@ internal class LiveModelSession(
     private val vadSkippedChunks = AtomicInteger(0)
     private val pendingTtsText = StringBuilder()
     private var streamedTtsInTurn = false
-        @Volatile private var lastPhotoFailAtMs: Long = 0L
+    private val cancelledTtsTurns = LinkedHashSet<String>()
     private val ttsQueue = Channel<Triple<String, String, String>>(Channel.UNLIMITED)
     private var ttsWorkerJob: Job? = null
     @Volatile private var key = config.effectiveLiveKey
@@ -358,25 +358,31 @@ internal class LiveModelSession(
     private val pendingCalls = LinkedHashMap<String, CallSpec>()
     private val handledCallIds: MutableSet<String> = Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
 
+    private fun markTtsTurnCancelledLocked(turnId: String) {
+        cancelledTtsTurns.add(turnId)
+        while (cancelledTtsTurns.size > 64) {
+            val it = cancelledTtsTurns.iterator()
+            if (it.hasNext()) { it.next(); it.remove() } else break
+        }
+    }
+
+    private fun isTtsTurnCancelled(turnId: String): Boolean =
+        synchronized(stateLock) { turnId in cancelledTtsTurns }
+
     private fun startTtsWorkerIfNeeded() {
         if (!useLocalTts || ttsWorkerJob != null) return
         val synth = localSynthesizer ?: return
         ttsWorkerJob = scope.launch {
             for ((turnId, q, text) in ttsQueue) {
                 if (closed.get()) break
+                if (isTtsTurnCancelled(turnId)) continue
                 if (text.isEmpty()) {
                     playout.finishAudio(turnId)
                     continue
                 }
                 try {
-                    val nowMs = System.currentTimeMillis()
-                    val isApology = text.contains("죄송") || text.contains("카메라 화면을 불러올 수") || text.contains("이전 대화 내용이 없")
-                    if (isApology && lastPhotoFailAtMs > 0L && nowMs - lastPhotoFailAtMs < 25_000L) {
-                        playout.note("Live AI: suppressed duplicate photo-fail apology TTS")
-                        continue
-                    }
                     val pcm = synth(text)
-                    if (closed.get() || pcm.samples.isEmpty()) continue
+                    if (closed.get() || pcm.samples.isEmpty() || isTtsTurnCancelled(turnId)) continue
                     val durMs = (pcm.samples.size * 1000L) / pcm.rate.coerceAtLeast(1)
                     val isTr = isTranslateSession || isDedicatedTranslate
                     val muteMs = if (isTr) 0L else durMs + 250L
@@ -1169,7 +1175,7 @@ internal class LiveModelSession(
                             val normPiece = piece.replace(Regex("""[^\p{L}\p{N}]+"""), "")
                             val validPiece = piece.isNotEmpty() && (!(isTranslateSession || isDedicatedTranslate) || normPiece.length >= 2)
                             if (validPiece) {
-                                val turn = currentTurn ?: TurnState(photo = if (vision) latestFrame else null).also { currentTurn = it }
+                                val turn = ensureTurnLocked()
                                 streamedTtsInTurn = true
                                 readySentence = Triple(turn.id, turn.question.toString().trim(), piece)
                             }
@@ -1712,12 +1718,14 @@ internal class LiveModelSession(
         val (turnId, q, a) = synchronized(stateLock) {
             carryByte = -1
             val turn = currentTurn ?: return
+            if (turn.done) return
             turn.done = true
             syncTurnLocked(turn)
             Triple(turn.id, turn.question.toString().trim(), turn.answer.toString().trim())
         }
         if (q.isNotEmpty()) playout.note("Live AI heard: \"$q\"")
         if (useLocalTts) {
+            if (isTtsTurnCancelled(turnId)) return
             val (tail, hadStreamed) = synchronized(stateLock) {
                 val rem = pendingTtsText.toString().trim()
                 pendingTtsText.setLength(0)
@@ -1752,10 +1760,8 @@ internal class LiveModelSession(
         idleTurnJob?.cancel()
         localTtsJob?.cancel()
         localTtsJob = null
-        pendingTtsText.setLength(0)
-        while (ttsQueue.tryReceive().isSuccess) { /* drain stale chunks */ }
-        while (ttsQueue.tryReceive().isSuccess) Unit
         val interruptedQ = synchronized(stateLock) {
+            val hadOutput = streamedTtsInTurn || pendingTtsText.isNotEmpty()
             pendingTtsText.setLength(0)
             streamedTtsInTurn = false
             pendingGatePcm.clear()
@@ -1763,11 +1769,13 @@ internal class LiveModelSession(
             carryByte = -1
             val cur = currentTurn
             val q = cur?.question?.toString()?.trim().orEmpty()
-            if (cur != null && (cur.audioSent || cur.answer.isNotEmpty() || cur.actions.isNotEmpty())) {
+            if (cur != null && (cur.audioSent || cur.answer.isNotEmpty() || cur.actions.isNotEmpty() || hadOutput)) {
+                markTtsTurnCancelledLocked(cur.id)
                 cur.done = true
             }
             q
         }
+        while (ttsQueue.tryReceive().isSuccess) Unit
         if (interruptedQ.isNotEmpty()) playout.note("Live AI heard (interrupted): \"$interruptedQ\"")
         playout.interrupt()
     }

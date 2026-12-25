@@ -308,7 +308,7 @@ class Assistant(
                 say("Live AI photo: ev73 send failed: ${failed.message}")
                 return null
             }
-            say("Live AI photo: asked glasses with ev73")
+            say("Live AI photo: asked glasses with ev73 req=$interaction hex=${request.toHexString()} liveId=${liveAi.interaction} manual=${liveAi.manual} latestStream=${l.latestStream.ifEmpty { "empty" }} s0=${l.s0 != null}")
             val image = withTimeoutOrNull(PHOTO_WAIT_MS) { waiting.image.await() }
             if (image == null) say("Live AI photo: no photo arrived in ${PHOTO_WAIT_MS / 1000}s")
             return image?.let { toModelJpeg(it, maxSide = 640, quality = 65) ?: it }
@@ -3504,6 +3504,8 @@ class Assistant(
                         return@launch
                     }
                     if (liveAi.manual) {
+                        val lNow = link
+                        say("Live AI audio route: AudioTrack (manual=true s0=${lNow?.s0 != null} latestStream=${lNow?.latestStream?.ifEmpty { "empty" } ?: "nolink"})")
                         playViaAudioTrack()
                         return@launch
                     }

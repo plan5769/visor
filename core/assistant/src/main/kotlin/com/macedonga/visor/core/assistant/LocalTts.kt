@@ -14,7 +14,6 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
-import java.text.Normalizer
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.coroutineContext
@@ -176,7 +175,7 @@ internal fun normalizeForGlasses(samples: FloatArray): FloatArray {
         LocalTtsManager.lastGainStats = String.format(Locale.US, "pk=%.2f g=1.00(quiet)", peak)
         return samples
     }
-    val gain = (0.98f / peak).coerceIn(0.8f, 4.5f)
+    val gain = (0.88f / peak).coerceIn(0.5f, 2.5f)
     LocalTtsManager.lastGainStats = String.format(Locale.US, "pk=%.2f g=%.2f(peak)", peak, gain)
     if (gain in 0.98f..1.02f) return samples
     return FloatArray(samples.size) { i -> (samples[i] * gain).coerceIn(-0.95f, 0.95f) }
@@ -408,26 +407,7 @@ object LocalTtsManager {
                             }
                             engine.generateWithConfig(cleanText, genConfig)
                         }
-                        LocalTtsArch.VITS_MIMIC3 -> {
-                            val nfdText = Normalizer.normalize(cleanText, Normalizer.Form.NFD)
-                            val strippedNfd = Normalizer.normalize(
-                                cleanText.replace(Regex("""[^\p{L}\p{N}\s]"""), " ").trim(),
-                                Normalizer.Form.NFD,
-                            )
-                            val candidates = listOf(
-                                nfdText to effectiveSpeed,
-                                cleanText to effectiveSpeed,
-                                nfdText to 1.0f,
-                                strippedNfd to 1.0f,
-                                cleanText to 1.0f,
-                            ).filter { it.first.isNotEmpty() }.distinct()
-                            var chosen = engine.generate(nfdText, 0, effectiveSpeed)
-                            for ((candText, candSpeed) in candidates) {
-                                if (chosen.samples.isNotEmpty()) break
-                                chosen = engine.generate(candText, 0, candSpeed)
-                            }
-                            chosen
-                        }
+                        LocalTtsArch.VITS_MIMIC3 -> engine.generate(cleanText, sid, effectiveSpeed)
                     }
                 } catch (e: UnsatisfiedLinkError) {
                     releaseLocked()
@@ -438,32 +418,19 @@ object LocalTtsManager {
                 coroutineContext.ensureActive()
                 val samples = audio.samples
                 if (samples.isEmpty()) {
-                    if (pack.arch == LocalTtsArch.VITS_MIMIC3) {
-                        val alt = LocalTtsCatalog.packs.firstOrNull { it.arch == LocalTtsArch.SUPERTONIC && isInstalled(app, it) }
-                        if (alt != null) {
-                            val altEngine = ensureLoadedLocked(app, alt)
-                            val altGen = GenerationConfig().apply {
-                                this.sid = 0
-                                this.speed = baseSpeed
-                                this.numSteps = alt.defaultNumSteps
-                                this.extra = mapOf("lang" to alt.defaultLang, "num_steps" to alt.defaultNumSteps.toString(), "silence_duration" to "0.3")
-                            }
-                            val altAudio = altEngine.generateWithConfig(cleanText, altGen)
-                            if (altAudio.samples.isNotEmpty()) {
-                                val altRate = altAudio.sampleRate.takeIf { it > 0 } ?: 44_100
-                                return@withLock SpeechPcm(
-                                    applySoftTail(floatToPcm16(normalizeForGlasses(applyPitchShift(altAudio.samples, safePitch))), altRate),
-                                    altRate,
-                                )
-                            }
-                        }
-                    }
                     val dir = packDir(app, pack.id)
-                    val hasModel = File(dir, "ko_KO-kss_low.onnx").exists()
-                    val hasTokens = File(dir, "tokens.txt").exists()
-                    val hasData = File(dir, "espeak-ng-data").isDirectory
+                    val mFile = File(dir, "ko_KO-kss_low.onnx")
+                    val tFile = File(dir, "tokens.txt")
+                    val dDir = File(dir, "espeak-ng-data")
+                    val koLang = File(dDir, "lang/ko").exists()
+                    val koDict = File(dDir, "ko_dict").exists()
+                    val pData = File(dDir, "phondata").exists()
+                    val dCount = dDir.list()?.size ?: -1
                     throw SpeechError(
-                        "오프라인 TTS가 빈 오디오를 반환했습니다 (pack=${pack.id}, sid=$sid, nSpk=$count, m=$hasModel, t=$hasTokens, d=$hasData)"
+                        "오프라인 TTS가 빈 오디오를 반환했습니다 " +
+                            "(pack=${pack.id}, sid=$sid, nSpk=$count, " +
+                            "m=${mFile.length()}, t=${tFile.length()}, " +
+                            "d=$dCount, koLang=$koLang, koDict=$koDict, phondata=$pData)"
                     )
                 }
                 val rate = audio.sampleRate.takeIf { it > 0 } ?: 44_100
@@ -524,7 +491,7 @@ object LocalTtsManager {
                 }
             }
             numThreads = 4
-            debug = false
+            debug = (pack.arch == LocalTtsArch.VITS_MIMIC3)
             provider = "cpu"
         }
         val ttsConfig = OfflineTtsConfig().apply {
