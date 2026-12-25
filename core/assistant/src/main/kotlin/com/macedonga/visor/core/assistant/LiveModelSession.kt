@@ -138,6 +138,7 @@ internal class LiveModelSession(
     private val vadSkippedChunks = AtomicInteger(0)
     private val pendingTtsText = StringBuilder()
     private var streamedTtsInTurn = false
+        @Volatile private var lastPhotoFailAtMs: Long = 0L
     private val ttsQueue = Channel<Triple<String, String, String>>(Channel.UNLIMITED)
     private var ttsWorkerJob: Job? = null
     @Volatile private var key = config.effectiveLiveKey
