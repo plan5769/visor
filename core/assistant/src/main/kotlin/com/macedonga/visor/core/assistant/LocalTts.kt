@@ -408,14 +408,18 @@ object LocalTtsManager {
                             engine.generateWithConfig(cleanText, genConfig)
                         }
                         LocalTtsArch.VITS_MIMIC3 -> {
-                            val first = engine.generate(cleanText, sid, effectiveSpeed)
-                            if (first.samples.isEmpty() && sid != 0) {
-                                engine.generate(cleanText, 0, 1.0f)
-                            } else if (first.samples.isEmpty() && kotlin.math.abs(effectiveSpeed - 1.0f) > 0.05f) {
-                                engine.generate(cleanText, sid, 1.0f)
-                            } else {
-                                first
+                            val candidates = listOf(
+                                cleanText to effectiveSpeed,
+                                cleanText to 1.0f,
+                                cleanText.replace(Regex("""[^\p{L}\p{N}\s]"""), " ").trim() to 1.0f,
+                                "안녕하세요" to 1.0f,
+                            ).filter { it.first.isNotEmpty() }.distinct()
+                            var chosen = engine.generate(cleanText, sid, effectiveSpeed)
+                            for ((candText, candSpeed) in candidates) {
+                                if (chosen.samples.isNotEmpty()) break
+                                chosen = engine.generate(candText, 0, candSpeed)
                             }
+                            chosen
                         }
                     }
                 } catch (e: UnsatisfiedLinkError) {
@@ -486,6 +490,8 @@ object LocalTtsManager {
                         model = File(dir, "ko_KO-kss_low.onnx").absolutePath
                         tokens = File(dir, "tokens.txt").absolutePath
                         dataDir = File(dir, "espeak-ng-data").absolutePath
+                        noiseScale = 0.667f
+                        noiseScaleW = 0.8f
                         lengthScale = 1.0f
                     }
                 }
