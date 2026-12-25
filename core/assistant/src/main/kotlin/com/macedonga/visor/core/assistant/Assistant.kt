@@ -2903,15 +2903,18 @@ class Assistant(
                 onFailed(detail)
             },
             onUserTranscript = ::handleLiveUserSpeech,
-            localSynthesizer = { t ->
-                val cfgNow = store.config.value
-                if (cfgNow.tts == TtsPath.EDGE) {
-                    synthesizeEdgeOrLocalFallback(t, speed = cfgNow.edgeTtsSpeed, pitch = cfgNow.edgeTtsPitch)
-                } else if (LocalTtsManager.firstInstalledPack(context) != null) {
-                    synthesizeLocalLive(t)
-                } else {
-                    null
+            localSynthesizer = if (c.tts == TtsPath.EDGE || LocalTtsManager.firstInstalledPack(context) != null) {
+                { t ->
+                    val cfgNow = store.config.value
+                    if (cfgNow.tts == TtsPath.EDGE) {
+                        synthesizeEdgeOrLocalFallback(t, speed = cfgNow.edgeTtsSpeed, pitch = cfgNow.edgeTtsPitch)
+                            ?: synthesizeLocalLive(t)
+                    } else {
+                        synthesizeLocalLive(t)
+                    }
                 }
+            } else {
+                null
             },
             fallbackConfig = liveFallbackCfg,
             failoverController = if (liveFallbackCfg != null) ApiKeyFailover.liveController else null,
