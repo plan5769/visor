@@ -170,8 +170,13 @@ class GlassesEars(
     }
 
     /** One chunk from the glasses' s0 microphone stream. */
+    private val droppedNotAccepting = java.util.concurrent.atomic.AtomicInteger(0)
+
     fun hear(chunk: ByteArray) {
-        if (!accepting) return
+        if (!accepting) {
+            droppedNotAccepting.incrementAndGet()
+            return
+        }
         micChunks++
         ensureListeningStarted()
         decoder?.decode(chunk, ::take)
@@ -371,7 +376,7 @@ class GlassesEars(
         }
         recognizer = null
         if (utterances == 0) {
-            onProblem("ears summary: tag=$tag onDev=$usingOnDevice chunks=$micChunks decoded=$decodedFrames peak=$peakAbs qDrop=$queueDrops wrChunks=$writtenChunks wrBytes=$writtenBytes wrDone=$writerDone eof=$eofSent noMatch=$noMatchCount ready=$readyCount begin=$beginCount end=$endCount rms=$rmsCount partial=$partialCount segEnd=$segEndCount lastErr=$lastErrorCode writeErr=$writerErrors")
+            onProblem("ears summary: tag=$tag onDev=$usingOnDevice chunks=$micChunks dropAcc=${droppedNotAccepting.get()} decoded=$decodedFrames peak=$peakAbs qDrop=$queueDrops wrChunks=$writtenChunks wrBytes=$writtenBytes wrDone=$writerDone eof=$eofSent noMatch=$noMatchCount ready=$readyCount begin=$beginCount end=$endCount rms=$rmsCount partial=$partialCount segEnd=$segEndCount lastErr=$lastErrorCode writeErr=$writerErrors")
         }
         decoder?.close()
         decoder = null

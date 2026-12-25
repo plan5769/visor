@@ -1348,6 +1348,11 @@ class Assistant(
 
     @Volatile
     private var pending: PendingImage? = null
+    private val s0MicRx = java.util.concurrent.atomic.AtomicInteger(0)
+    private val s0MicDropSwitch = java.util.concurrent.atomic.AtomicInteger(0)
+    private val s0MicDropNoEars = java.util.concurrent.atomic.AtomicInteger(0)
+    @Volatile
+    private var s0MicTurnId: String = "" 
 
     /** A photo that came over airship with no question waiting: some pairs send it just before the question. */
     private class EarlyImage(val bytes: ByteArray, val from: String)
@@ -1616,10 +1621,29 @@ class Assistant(
                     l.streamIds[interaction] = stream
                     l.latestStream = stream
                 }
-                if (liveAi.active) liveAi.onMicHeader(interaction, hex(payload)) else if (!liveModeSwitching) listen(l, interaction)
+                if (liveAi.active) {
+                    liveAi.onMicHeader(interaction, hex(payload))
+                } else {
+                    s0MicRx.set(0)
+                    s0MicDropSwitch.set(0)
+                    s0MicDropNoEars.set(0)
+                    s0MicTurnId = interaction
+                    if (!liveModeSwitching) listen(l, interaction)
+                    else say("Mic diag: header ignored (liveModeSwitching=true) id=$interaction")
+                }
             }
             // The microphone: Live AI's, or one turn's, which the server may have to recognise itself.
-            MT_STREAM_AUDIO, 0 -> if (liveAi.active) liveAi.onMic(payload) else if (!liveModeSwitching) ears?.hear(payload)
+            MT_STREAM_AUDIO, 0 -> if (liveAi.active) {
+                liveAi.onMic(payload)
+            } else {
+                s0MicRx.incrementAndGet()
+                if (liveModeSwitching) {
+                    s0MicDropSwitch.incrementAndGet()
+                } else {
+                    val e = ears
+                    if (e == null) s0MicDropNoEars.incrementAndGet() else e.hear(payload)
+                }
+            }
             MT_STREAM_END -> {
                 l.listening?.let { l.partnerSessions[it] }?.microphoneEnded = true
                 micEnded?.complete(Unit)
@@ -1710,6 +1734,9 @@ class Assistant(
                     }
                 }
                 say("Remote interaction complete ${deep(fields)}")
+                if (!liveAi.active && s0MicTurnId.isNotEmpty()) {
+                    say("Mic diag: hdr=$s0MicTurnId rx=${s0MicRx.get()} dropSwitch=${s0MicDropSwitch.get()} dropNoEars=${s0MicDropNoEars.get()}")
+                }
                 // Only close Live AI when the completed interaction actually belongs to the active Live AI session
                 // (prevents a trailing completion from a previous turn killing a newly-entered 2nd Live AI session).
                 val matchesLive = completedId.isEmpty() ||
