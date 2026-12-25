@@ -4235,6 +4235,18 @@ class Assistant(
         )
     }
 
+    private suspend fun speakPhone(text: String, locale: Locale): List<OpusPacket> {
+        val c = store.config.value
+        return voice.speak(
+            text = text,
+            locale = locale,
+            enginePackage = c.phoneTtsEngine,
+            voiceName = c.phoneTtsVoice,
+            speed = c.phoneTtsSpeed,
+            pitch = c.phoneTtsPitch,
+        )
+    }
+
     private suspend fun synthesise(text: String, locale: Locale): List<OpusPacket> {
         val c = store.config.value
         if (c.tts == TtsPath.LOCAL) {
@@ -4249,7 +4261,7 @@ class Assistant(
                 throw cancel
             } catch (error: Exception) {
                 say("Speech: local TTS failed (${error.message}); falling back to phone TTS")
-                return voice.speak(text, locale)
+                return speakPhone(text, locale)
             }
         }
         val cloudReady = c.ttsModel.isNotBlank() && (
@@ -4269,7 +4281,7 @@ class Assistant(
             }
         }
         say("Speech: using phone TTS (tts=${c.tts}, foreign=${link?.foreign}, speechLang=${c.speechLanguage.ifEmpty { "auto" }}, sessionTurn=${link?.sessionTurn})")
-        return voice.speak(text, locale)
+        return speakPhone(text, locale)
     }
 
     /** ev71, ev52 and ev342, with explicit NetEvent types for partner turns and tagged type 0 otherwise. */
@@ -4366,7 +4378,7 @@ class Assistant(
             if (firstRes == null || firstRes.isFailure) {
                 producer.cancel()
                 say("Speech: local TTS failed (${firstErr?.message ?: "no audio"}); falling back to phone TTS")
-                val fb = voice.speak(text, locale)
+                val fb = speakPhone(text, locale)
                 stream(l, interaction, transcript, text, fb, complete, listen, card, diaryTurnId, turnToken, isLive)
                 return fb.sumOf { it.durationUs } / 1000
             }

@@ -45,6 +45,11 @@ data class AssistantConfig(
     val localTtsSpeed: Float = 1.0f,
     val localTtsPitch: Float = 1.0f,
     val localTtsNumSteps: Int = 6,
+    // Phone system TTS engine/voice/speed/pitch (used when tts == TtsPath.PHONE or phone fallback).
+    val phoneTtsEngine: String = "",
+    val phoneTtsVoice: String = "",
+    val phoneTtsSpeed: Float = 1.0f,
+    val phoneTtsPitch: Float = 1.0f,
     // No spoken answer when every tool the model used did what was asked, such as music that now plays.
     val quietAfterActions: Boolean = false,
     // The language the wearer speaks, as a BCP 47 tag, when the glasses have no pack for it; empty, the glasses' own.
@@ -590,6 +595,10 @@ class AssistantConfigStore(context: Context) {
             .putFloat("local_tts_speed", next.localTtsSpeed.coerceIn(0.75f, 1.35f))
             .putFloat("local_tts_pitch", next.localTtsPitch.coerceIn(0.88f, 1.12f))
             .putInt("local_tts_num_steps", next.localTtsNumSteps.coerceIn(3, 10))
+            .putString("phone_tts_engine", next.phoneTtsEngine)
+            .putString("phone_tts_voice", next.phoneTtsVoice)
+            .putFloat("phone_tts_speed", next.phoneTtsSpeed.coerceIn(0.75f, 1.35f))
+            .putFloat("phone_tts_pitch", next.phoneTtsPitch.coerceIn(0.85f, 1.15f))
             .putString("phrase_base_url", next.phraseBaseUrl)
             .putString("phrase_api_key", next.phraseApiKey)
             .putString("phrase_model", next.phraseModel)
@@ -674,6 +683,10 @@ class AssistantConfigStore(context: Context) {
             localTtsSpeed = prefs.getFloat("local_tts_speed", d.localTtsSpeed).coerceIn(0.75f, 1.35f),
             localTtsPitch = prefs.getFloat("local_tts_pitch", d.localTtsPitch).coerceIn(0.88f, 1.12f),
             localTtsNumSteps = prefs.getInt("local_tts_num_steps", d.localTtsNumSteps).coerceIn(3, 10),
+            phoneTtsEngine = prefs.getString("phone_tts_engine", d.phoneTtsEngine).orEmpty(),
+            phoneTtsVoice = prefs.getString("phone_tts_voice", d.phoneTtsVoice).orEmpty(),
+            phoneTtsSpeed = prefs.getFloat("phone_tts_speed", d.phoneTtsSpeed).coerceIn(0.75f, 1.35f),
+            phoneTtsPitch = prefs.getFloat("phone_tts_pitch", d.phoneTtsPitch).coerceIn(0.85f, 1.15f),
             phraseBaseUrl = prefs.getString("phrase_base_url", d.phraseBaseUrl).orEmpty(),
             phraseApiKey = prefs.getString("phrase_api_key", d.phraseApiKey).orEmpty(),
             phraseModel = prefs.getString("phrase_model", d.phraseModel).orEmpty(),

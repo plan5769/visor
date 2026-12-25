@@ -9,6 +9,7 @@ import android.media.MediaFormat
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice as AndroidTtsVoice
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -40,18 +41,43 @@ class Voice @JvmOverloads constructor(
     private val lock = Mutex()
     private var tts: TextToSpeech? = null
     private var activeEngineName: String? = null
+    private var activeEngineTarget: String? = null
     private val pending = ConcurrentHashMap<String, CompletableDeferred<Int>>()
 
     suspend fun checkLanguage(locale: Locale) = lock.withLock {
         selectLanguage(ready(), locale)
     }
 
-    suspend fun speak(text: String, locale: Locale): List<OpusPacket> = lock.withLock {
+    suspend fun speak(
+        text: String,
+        locale: Locale,
+        enginePackage: String? = null,
+        voiceName: String? = null,
+        speed: Float = 1.0f,
+        pitch: Float = 1.0f,
+    ): List<OpusPacket> = lock.withLock {
         val wav = File(context.cacheDir, "assistant-tts.wav")
-        synthesize(text, locale, wav)
+        synthesize(text, locale, wav, enginePackage, voiceName, speed, pitch)
         withContext(Dispatchers.Default) {
             val pcm = parseWav(wav.readBytes())
             encodeOpus(resample(pcm.samples, pcm.rate, 48_000))
+        }
+    }
+
+    suspend fun speakPcm(
+        text: String,
+        locale: Locale,
+        enginePackage: String? = null,
+        voiceName: String? = null,
+        speed: Float = 1.0f,
+        pitch: Float = 1.0f,
+    ): SpeechPcm = lock.withLock {
+        val wav = File(context.cacheDir, "assistant-tts-preview-${UUID.randomUUID()}.wav")
+        try {
+            synthesize(text, locale, wav, enginePackage, voiceName, speed, pitch)
+            withContext(Dispatchers.Default) { parseWav(wav.readBytes()) }
+        } finally {
+            runCatching { wav.delete() }
         }
     }
 
@@ -68,9 +94,38 @@ class Voice @JvmOverloads constructor(
         return null
     }
 
-    private suspend fun synthesize(text: String, locale: Locale, out: File) {
-        val engine = ready()
-        resolveLocale(engine, locale, TextToSpeech.LANG_AVAILABLE)?.let { engine.language = it }
+    private suspend fun synthesize(
+        text: String,
+        locale: Locale,
+        out: File,
+        enginePackage: String? = null,
+        voiceName: String? = null,
+        speed: Float = 1.0f,
+        pitch: Float = 1.0f,
+    ) {
+        val engine = ready(enginePackage)
+        engine.setSpeechRate(speed.coerceIn(0.75f, 1.35f))
+        engine.setPitch(pitch.coerceIn(0.85f, 1.15f))
+        val targetVoice = voiceName?.trim()?.takeIf { it.isNotEmpty() }
+        var appliedCustom = false
+        if (targetVoice != null) {
+            val matched = runCatching {
+                engine.voices.orEmpty().firstOrNull { it.name == targetVoice }
+            }.getOrNull()
+            if (matched != null && (matched.locale?.language.equals(locale.language, ignoreCase = true) || locale.language.isBlank())) {
+                appliedCustom = runCatching { engine.voice = matched; true }.getOrDefault(false)
+            }
+        }
+        if (!appliedCustom) {
+            runCatching {
+                engine.defaultVoice?.let { def ->
+                    if (def.locale?.language.equals(locale.language, ignoreCase = true)) {
+                        engine.voice = def
+                    }
+                }
+            }
+            resolveLocale(engine, locale, TextToSpeech.LANG_AVAILABLE)?.let { engine.language = it }
+        }
         val id = UUID.randomUUID().toString()
         val done = CompletableDeferred<Int>().also { pending[id] = it }
         out.parentFile?.mkdirs()
@@ -123,11 +178,19 @@ class Voice @JvmOverloads constructor(
         return engine
     }
 
-    private suspend fun ready(): TextToSpeech {
-        tts?.let { return it }
-        val engine = if (!preferredEngine.isNullOrBlank()) {
+    private suspend fun ready(targetEngine: String? = null): TextToSpeech {
+        val desired = targetEngine?.trim()?.takeIf { it.isNotEmpty() }
+            ?: preferredEngine?.trim()?.takeIf { it.isNotEmpty() }
+        tts?.let { existing ->
+            if (activeEngineTarget == desired) return existing
+            runCatching { existing.shutdown() }
+            tts = null
+            activeEngineName = null
+            activeEngineTarget = null
+        }
+        val engine = if (desired != null) {
             try {
-                startEngine(preferredEngine).also { activeEngineName = preferredEngine }
+                startEngine(desired).also { activeEngineName = desired }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -136,6 +199,7 @@ class Voice @JvmOverloads constructor(
         } else {
             startEngine(null).also { activeEngineName = it.defaultEngine }
         }
+        activeEngineTarget = desired
         engine.setOnUtteranceProgressListener(
             object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String) = Unit
@@ -161,6 +225,7 @@ class Voice @JvmOverloads constructor(
         tts?.shutdown()
         tts = null
         activeEngineName = null
+        activeEngineTarget = null
     }
 
     private fun resample(input: ShortArray, from: Int, to: Int): ShortArray {
@@ -502,5 +567,147 @@ internal class StreamingOpusEncoder(fromRate: Int) {
         const val RATE = 48_000
         // 20 ms of 16-bit mono PCM at 48 kHz.
         const val FRAME_BYTES = 960 * 2
+    }
+}
+
+
+data class PhoneTtsEngineInfo(
+    val packageName: String,
+    val label: String,
+    val isDefault: Boolean,
+)
+
+data class PhoneTtsVoiceInfo(
+    val name: String,
+    val label: String,
+    val localeTag: String,
+    val quality: Int,
+    val requiresNetwork: Boolean,
+)
+
+fun phoneVoiceDisplayLabel(voiceName: String): String {
+    val raw = voiceName.trim()
+    if (raw.isEmpty()) return "엔진 기본 보이스"
+    val lower = raw.lowercase(Locale.US)
+    val short = raw.substringAfter("ko-kr-x-", raw).substringAfter("ko-KR-", raw)
+    return when {
+        lower.contains("ism-local") -> "Google 한국어 여성 1 ($short)"
+        lower.contains("koc-local") -> "Google 한국어 남성 1 ($short)"
+        lower.contains("kod-local") -> "Google 한국어 남성 2 ($short)"
+        lower.contains("kob-local") -> "Google 한국어 여성 2 ($short)"
+        lower.contains("ism-network") -> "Google 한국어 여성 1 온라인 ($short)"
+        lower.contains("koc-network") -> "Google 한국어 남성 1 온라인 ($short)"
+        lower.contains("kod-network") -> "Google 한국어 남성 2 온라인 ($short)"
+        lower.contains("kob-network") -> "Google 한국어 여성 2 온라인 ($short)"
+        lower.contains("samsung") || lower.contains("smt") -> "삼성 한국어 ($short)"
+        else -> short.take(32)
+    }
+}
+
+suspend fun listPhoneTtsEngines(context: Context): List<PhoneTtsEngineInfo> = withContext(Dispatchers.IO) {
+    val appCtx = context.applicationContext
+    val initialized = CompletableDeferred<Int>()
+    val engine = TextToSpeech(appCtx) { initialized.complete(it) }
+    try {
+        val status = withTimeoutOrNull(8_000) { initialized.await() }
+        if (status != TextToSpeech.SUCCESS) return@withContext emptyList()
+        val defPkg = runCatching { engine.defaultEngine }.getOrNull().orEmpty()
+        runCatching { engine.engines.orEmpty() }
+            .getOrDefault(emptyList())
+            .map { info ->
+                val pretty = when (info.name) {
+                    "com.samsung.SMT" -> "삼성 TTS"
+                    "com.google.android.tts" -> "Google 음성 서비스"
+                    else -> info.label?.takeIf { it.isNotBlank() } ?: info.name
+                }
+                PhoneTtsEngineInfo(
+                    packageName = info.name,
+                    label = pretty,
+                    isDefault = info.name == defPkg,
+                )
+            }
+            .distinctBy { it.packageName }
+            .sortedByDescending { it.isDefault }
+    } finally {
+        runCatching { engine.shutdown() }
+    }
+}
+
+suspend fun listPhoneTtsVoices(
+    context: Context,
+    enginePackage: String? = null,
+    koreanOnly: Boolean = true,
+): List<PhoneTtsVoiceInfo> = withContext(Dispatchers.IO) {
+    val appCtx = context.applicationContext
+    val initialized = CompletableDeferred<Int>()
+    val pkg = enginePackage?.trim()?.takeIf { it.isNotEmpty() }
+    val engine = if (pkg == null) {
+        TextToSpeech(appCtx) { initialized.complete(it) }
+    } else {
+        TextToSpeech(appCtx, { initialized.complete(it) }, pkg)
+    }
+    try {
+        val status = withTimeoutOrNull(8_000) { initialized.await() }
+        if (status != TextToSpeech.SUCCESS) return@withContext emptyList()
+        val rawVoices: Set<AndroidTtsVoice> = runCatching { engine.voices.orEmpty() }.getOrDefault(emptySet())
+        rawVoices
+            .asSequence()
+            .filter { v ->
+                val notInstalled = v.features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) == true
+                !notInstalled
+            }
+            .filter { v ->
+                !koreanOnly || v.locale?.language.equals("ko", ignoreCase = true)
+            }
+            .map { v ->
+                val tag = v.locale?.toLanguageTag().orEmpty()
+                val qualityText = when {
+                    v.quality >= AndroidTtsVoice.QUALITY_VERY_HIGH -> "초고음질"
+                    v.quality >= AndroidTtsVoice.QUALITY_HIGH -> "고음질"
+                    v.quality >= AndroidTtsVoice.QUALITY_NORMAL -> "표준"
+                    else -> "기본"
+                }
+                val netText = if (v.isNetworkConnectionRequired) "온라인" else "오프라인"
+                PhoneTtsVoiceInfo(
+                    name = v.name,
+                    label = "${phoneVoiceDisplayLabel(v.name)} · $qualityText · $netText",
+                    localeTag = tag,
+                    quality = v.quality,
+                    requiresNetwork = v.isNetworkConnectionRequired,
+                )
+            }
+            .sortedWith(
+                compareByDescending<PhoneTtsVoiceInfo> { it.localeTag.startsWith("ko", ignoreCase = true) }
+                    .thenBy { it.requiresNetwork }
+                    .thenByDescending { it.quality }
+                    .thenBy { it.name },
+            )
+            .toList()
+    } finally {
+        runCatching { engine.shutdown() }
+    }
+}
+
+suspend fun previewPhoneVoice(
+    context: Context,
+    enginePackage: String,
+    voiceName: String,
+    text: String = KOREAN_PREVIEW_SAMPLE,
+    speed: Float = 1.0f,
+    pitch: Float = 1.0f,
+) {
+    val helper = Voice(context.applicationContext, enginePackage.trim().ifBlank { null })
+    try {
+        val pcm = helper.speakPcm(
+            text = text,
+            locale = Locale.KOREA,
+            enginePackage = enginePackage,
+            voiceName = voiceName,
+            speed = speed,
+            pitch = pitch,
+        )
+        playAloud(pcm)
+    } finally {
+        helper.close()
     }
 }

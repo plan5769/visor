@@ -9,6 +9,8 @@ import com.macedonga.visor.core.assistant.FailoverReason
 import com.macedonga.visor.core.assistant.formatRetryTime
 import com.macedonga.visor.core.assistant.isActiveBackupFor
 import com.macedonga.visor.core.assistant.LocalTtsManager
+import com.macedonga.visor.core.assistant.previewPhoneVoice
+import com.macedonga.visor.core.assistant.phoneVoiceDisplayLabel
 import com.macedonga.visor.core.assistant.LocalTtsPackState
 
 import android.Manifest
@@ -542,6 +544,19 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                                 sub = voiceSub,
                                 onClick = { sheet = if (pack != null) "local_tts_voice" else "local_tts_models" },
                             )
+                        } else if (config.tts == TtsPath.PHONE) {
+                            val engLabel = when (config.phoneTtsEngine) {
+                                "com.samsung.SMT" -> "삼성 TTS"
+                                "com.google.android.tts" -> "Google 음성"
+                                "" -> "시스템 기본"
+                                else -> config.phoneTtsEngine
+                            }
+                            ValueRow(
+                                stringResource(R.string.ai_tts_voice),
+                                phoneVoiceDisplayLabel(config.phoneTtsVoice),
+                                sub = "휴대폰 무료 보이스 · $engLabel · 미리듣기 가능",
+                                onClick = { sheet = "phone_tts_voice" },
+                            )
                         } else {
                             val preset = koreanVoicePreset(config.ttsVoice)
                             val voiceValue = when {
@@ -890,7 +905,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                         ValueRow(
                             "오프라인 TTS 모델 관리",
                             activePack?.name ?: "다운로드 필요",
-                            sub = "설치됨 ${installedCount}/${LocalTtsCatalog.packs.size}종 · Supertonic 3/2, Mimic3 한국어",
+                            sub = "설치됨 ${installedCount}/${LocalTtsCatalog.packs.size}종 · Supertonic 3 / 2 한국어",
                             onClick = { sheet = "local_tts_models" },
                         )
                     } else null,
@@ -1024,6 +1039,112 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                             sub = if (localTrying) stringResource(R.string.ai_tts_trying) else "기기 내장 모델로 한국어 샘플 재생 (무료·오프라인)",
                             problem = localProblem,
                             busy = localTrying,
+                        )
+                    } else null,
+                    if (config.tts == TtsPath.PHONE) row {
+                        val engLabel = when (config.phoneTtsEngine) {
+                            "com.samsung.SMT" -> "삼성 TTS"
+                            "com.google.android.tts" -> "Google 음성 서비스"
+                            "" -> "시스템 기본 엔진"
+                            else -> config.phoneTtsEngine
+                        }
+                        ValueRow(
+                            "휴대폰 무료 보이스",
+                            phoneVoiceDisplayLabel(config.phoneTtsVoice),
+                            sub = "$engLabel · 삼성/Google 설치 보이스 선택 및 미리듣기",
+                            onClick = { sheet = "phone_tts_voice" },
+                        )
+                    } else null,
+                    if (config.tts == TtsPath.PHONE) row {
+                        var phoneSpeed by remember(config.phoneTtsSpeed) { mutableStateOf(config.phoneTtsSpeed) }
+                        var phonePitch by remember(config.phoneTtsPitch) { mutableStateOf(config.phoneTtsPitch) }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "휴대폰 보이스 세부 설정",
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                TextButton(
+                                    onClick = {
+                                        phoneSpeed = 1.0f
+                                        phonePitch = 1.0f
+                                        model.store.update {
+                                            it.copy(phoneTtsSpeed = 1.0f, phoneTtsPitch = 1.0f)
+                                        }
+                                    },
+                                ) { Text("초기화") }
+                            }
+                            Text(
+                                String.format(java.util.Locale.US, "말하기 속도: %.2fx", phoneSpeed),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Slider(
+                                value = phoneSpeed,
+                                onValueChange = {
+                                    phoneSpeed = (Math.round(it * 20f) / 20f).coerceIn(0.75f, 1.35f)
+                                },
+                                onValueChangeFinished = {
+                                    model.store.update { it.copy(phoneTtsSpeed = phoneSpeed) }
+                                },
+                                valueRange = 0.75f..1.35f,
+                                steps = 11,
+                            )
+                            Text(
+                                String.format(java.util.Locale.US, "음역대 (피치): %.2fx", phonePitch),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Slider(
+                                value = phonePitch,
+                                onValueChange = {
+                                    phonePitch = (Math.round(it * 20f) / 20f).coerceIn(0.85f, 1.15f)
+                                },
+                                onValueChangeFinished = {
+                                    model.store.update { it.copy(phoneTtsPitch = phonePitch) }
+                                },
+                                valueRange = 0.85f..1.15f,
+                                steps = 5,
+                            )
+                        }
+                    } else null,
+                    if (config.tts == TtsPath.PHONE) row {
+                        var phoneTrying by remember { mutableStateOf(false) }
+                        var phoneProblem by remember { mutableStateOf<String?>(null) }
+                        RowFrame(
+                            stringResource(R.string.ai_tts_try),
+                            onClick = if (!phoneTrying) ({
+                                phoneProblem = null
+                                phoneTrying = true
+                                scope.launch {
+                                    try {
+                                        previewPhoneVoice(
+                                            context = context,
+                                            enginePackage = config.phoneTtsEngine,
+                                            voiceName = config.phoneTtsVoice,
+                                            text = KOREAN_PREVIEW_SAMPLE,
+                                            speed = config.phoneTtsSpeed,
+                                            pitch = config.phoneTtsPitch,
+                                        )
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        phoneProblem = e.message ?: e.javaClass.simpleName
+                                    } finally {
+                                        phoneTrying = false
+                                    }
+                                }
+                            }) else null,
+                            sub = if (phoneTrying) stringResource(R.string.ai_tts_trying) else "선택한 휴대폰 무료 보이스로 한국어 샘플 재생",
+                            problem = phoneProblem,
+                            busy = phoneTrying,
                         )
                     } else null,
                     if (config.tts == TtsPath.CLOUD) row {
@@ -1321,6 +1442,14 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                 model.store.update { it.copy(localTtsModel = packId, localTtsVoice = voiceId) }
             },
             onOpenModels = { sheet = "local_tts_models" },
+            onDismiss = { sheet = null },
+        )
+        "phone_tts_voice" -> PhoneTtsVoiceSheet(
+            context = context,
+            config = config,
+            onPick = { enginePkg, voiceName ->
+                model.store.update { it.copy(phoneTtsEngine = enginePkg, phoneTtsVoice = voiceName) }
+            },
             onDismiss = { sheet = null },
         )
         "model", "lines" -> {
