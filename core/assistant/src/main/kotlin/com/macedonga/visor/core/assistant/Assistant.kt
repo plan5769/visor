@@ -2790,7 +2790,16 @@ class Assistant(
                 },
                 systemPromptOverride = prompt,
                 onUserTranscript = ::handleLiveUserSpeech,
-                localSynthesizer = if (canLocalTtsForTarget) { t -> synthesizeLocalLive(t, c.translateSpeed.coerceIn(0.85f, 1.25f)) } else null,
+                localSynthesizer = if (canLocalTtsForTarget) { t ->
+                    val cfgNow = store.config.value
+                    val spd = cfgNow.translateSpeed.coerceIn(0.85f, 1.25f)
+                    if (cfgNow.tts == TtsPath.EDGE && targetIso.equals("ko", ignoreCase = true)) {
+                        synthesizeEdgeOrLocalFallback(t, speed = spd, localSpeed = spd)
+                            ?: synthesizeLocalLive(t, spd)
+                    } else {
+                        synthesizeLocalLive(t, spd)
+                    }
+                } else null,
                 translationTargetCode = targetIso,
                 offlineSttContext = if (useOfflineTranslate) context else null,
                 offlineSttLocale = if (useOfflineTranslate) Locale.forLanguageTag(srcTag) else null,
@@ -2894,7 +2903,16 @@ class Assistant(
                 onFailed(detail)
             },
             onUserTranscript = ::handleLiveUserSpeech,
-            localSynthesizer = if (LocalTtsManager.firstInstalledPack(context) != null) { t -> synthesizeLocalLive(t) } else null,
+            localSynthesizer = { t ->
+                val cfgNow = store.config.value
+                if (cfgNow.tts == TtsPath.EDGE) {
+                    synthesizeEdgeOrLocalFallback(t, speed = cfgNow.edgeTtsSpeed, pitch = cfgNow.edgeTtsPitch)
+                } else if (LocalTtsManager.firstInstalledPack(context) != null) {
+                    synthesizeLocalLive(t)
+                } else {
+                    null
+                }
+            },
             fallbackConfig = liveFallbackCfg,
             failoverController = if (liveFallbackCfg != null) ApiKeyFailover.liveController else null,
             failoverSlotId = liveFailoverSlot,
@@ -2975,11 +2993,46 @@ class Assistant(
     private fun splitSpeechChunks(text: String, maxLen: Int = 90, splitFirst: Boolean = true): List<String> =
         KoreanTurnPolicy.splitSpeechChunks(text, maxLen, splitFirst)
 
+    private suspend fun synthesizeEdgeOrLocalFallback(
+        text: String,
+        speed: Float,
+        pitch: Float = store.config.value.edgeTtsPitch,
+        voice: String = store.config.value.edgeTtsVoice,
+        localSpeed: Float = store.config.value.localTtsSpeed,
+    ): SpeechPcm? {
+        val c = store.config.value
+        val edgePcm = runCatching {
+            withTimeoutOrNull(CLOUD_SPEECH_WAIT_MS) {
+                EdgeTtsClient.synthesize(
+                    text = text,
+                    voice = voice.ifBlank { DEFAULT_EDGE_KOREAN_VOICE },
+                    speed = speed,
+                    pitch = pitch,
+                )
+            }
+        }.getOrNull()
+        if (edgePcm != null && edgePcm.samples.isNotEmpty()) return edgePcm
+        if (LocalTtsManager.firstInstalledPack(context) == null) return null
+        return runCatching {
+            LocalTtsManager.synthesize(
+                context,
+                c.localTtsModel,
+                c.localTtsVoice,
+                text,
+                speedMultiplier = localSpeed,
+                numStepsOverride = c.localTtsNumSteps,
+                pitchMultiplier = c.localTtsPitch,
+            )
+        }.getOrNull()
+    }
+
     private suspend fun speakCueMessage(text: String) {
         val c = store.config.value
-        val pcm = if (c.tts == TtsPath.LOCAL) {
-            runCatching { LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, text, speedMultiplier = c.localTtsSpeed, numStepsOverride = c.localTtsNumSteps, pitchMultiplier = c.localTtsPitch) }.getOrNull()
-        } else null
+        val pcm = when (c.tts) {
+            TtsPath.EDGE -> synthesizeEdgeOrLocalFallback(text, speed = c.edgeTtsSpeed, pitch = c.edgeTtsPitch)
+            TtsPath.LOCAL -> runCatching { LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, text, speedMultiplier = c.localTtsSpeed, numStepsOverride = c.localTtsNumSteps, pitchMultiplier = c.localTtsPitch) }.getOrNull()
+            else -> null
+        }
         if (pcm != null && pcm.samples.isNotEmpty()) {
             playPcmViaAudioTrack(pcm.samples, pcm.rate)
         } else {
@@ -3028,8 +3081,12 @@ class Assistant(
         if (until > session.muteInputUntilMs) session.muteInputUntilMs = until
         scope.launch(Dispatchers.IO) {
             val c = store.config.value
-            val pcm = if (spokenKo.isNotBlank() && c.tts == TtsPath.LOCAL) {
-                runCatching { LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, spokenKo, speedMultiplier = c.localTtsSpeed, numStepsOverride = c.localTtsNumSteps, pitchMultiplier = c.localTtsPitch) }.getOrNull()
+            val pcm = if (spokenKo.isNotBlank()) {
+                when (c.tts) {
+                    TtsPath.EDGE -> synthesizeEdgeOrLocalFallback(spokenKo, speed = c.edgeTtsSpeed, pitch = c.edgeTtsPitch)
+                    TtsPath.LOCAL -> runCatching { LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, spokenKo, speedMultiplier = c.localTtsSpeed, numStepsOverride = c.localTtsNumSteps, pitchMultiplier = c.localTtsPitch) }.getOrNull()
+                    else -> null
+                }
             } else null
             if (activeLiveSession !== session) return@launch
             val waitStart = System.currentTimeMillis()
@@ -3095,9 +3152,11 @@ class Assistant(
                 playPcmViaAudioTrack(generateChime24k(intArrayOf(440, 311)), 24_000)
             }
             val c = store.config.value
-            val pcm = if (c.tts == TtsPath.LOCAL) {
-                runCatching { LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, msg, speedMultiplier = c.localTtsSpeed, numStepsOverride = c.localTtsNumSteps, pitchMultiplier = c.localTtsPitch) }.getOrNull()
-            } else null
+            val pcm = when (c.tts) {
+                TtsPath.EDGE -> synthesizeEdgeOrLocalFallback(msg, speed = c.edgeTtsSpeed, pitch = c.edgeTtsPitch)
+                TtsPath.LOCAL -> runCatching { LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, msg, speedMultiplier = c.localTtsSpeed, numStepsOverride = c.localTtsNumSteps, pitchMultiplier = c.localTtsPitch) }.getOrNull()
+                else -> null
+            }
             if (pcm != null && pcm.samples.isNotEmpty()) {
                 playPcmViaAudioTrack(pcm.samples, pcm.rate)
             } else {
