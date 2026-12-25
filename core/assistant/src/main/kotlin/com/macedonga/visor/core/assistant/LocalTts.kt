@@ -6,6 +6,7 @@ import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsSupertonicModelConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -33,7 +34,7 @@ import kotlinx.coroutines.withContext
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 
-enum class LocalTtsArch { SUPERTONIC }
+enum class LocalTtsArch { SUPERTONIC, VITS_MIMIC3 }
 
 data class LocalTtsPack(
     val id: String,
@@ -107,6 +108,24 @@ object LocalTtsCatalog {
             defaultSpeed = 1.00f,
             defaultNumSteps = 6,
         ),
+        LocalTtsPack(
+            id = "vits-mimic3-ko-kss",
+            name = "VITS Mimic3 한국어 (KSS)",
+            description = "한국어 전용 단일 여성 화자 · 최소 용량",
+            url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-mimic3-ko_KO-kss_low.tar.bz2",
+            approxSizeLabel = "63.7 MB",
+            arch = LocalTtsArch.VITS_MIMIC3,
+            licenseNote = "Mimic3 / sherpa-onnx KSS 모델",
+            requiredFiles = listOf(
+                "ko_KO-kss_low.onnx",
+                "tokens.txt",
+                "espeak-ng-data",
+            ),
+            defaultSpeakerCount = 1,
+            defaultLang = "ko",
+            defaultSpeed = 1.0f,
+            defaultNumSteps = 0,
+        ),
     )
 
     fun find(id: String): LocalTtsPack? = packs.firstOrNull { it.id == id.trim() }
@@ -114,6 +133,7 @@ object LocalTtsCatalog {
     fun voiceLabel(pack: LocalTtsPack, voiceId: String): String {
         val sid = parseLocalSpeakerId(voiceId, pack.defaultSpeakerCount)
         return when (pack.arch) {
+            LocalTtsArch.VITS_MIMIC3 -> "KSS 한국어 여성 (SID 0)"
             LocalTtsArch.SUPERTONIC -> "화자 ${sid + 1} (SID $sid)"
         }
     }
@@ -144,44 +164,21 @@ internal fun applyPitchShift(samples: FloatArray, pitch: Float): FloatArray {
     }
 }
 
-internal fun normalizeForGlasses(samples: FloatArray): FloatArray =
-    normalizeForGlassesWithStats(samples).first
-
-internal fun normalizeForGlassesWithStats(samples: FloatArray): Pair<FloatArray, String> {
-    if (samples.isEmpty()) return samples to "empty"
+internal fun normalizeForGlasses(samples: FloatArray): FloatArray {
+    if (samples.isEmpty()) return samples
     var peak = 0f
-    var activeSumSq = 0.0
-    var activeCount = 0
     for (s in samples) {
         val a = kotlin.math.abs(s)
         if (a > peak) peak = a
-        if (a >= 0.015f) {
-            activeSumSq += (s * s).toDouble()
-            activeCount++
-        }
     }
-    if (peak < 0.01f || activeCount == 0) {
-        val st = String.format(Locale.US, "pk=%.2f g=1.00(quiet)", peak)
-        return samples to st
+    if (peak < 0.01f) {
+        LocalTtsManager.lastGainStats = String.format(Locale.US, "pk=%.2f g=1.00(quiet)", peak)
+        return samples
     }
-    val activeRms = kotlin.math.sqrt(activeSumSq / activeCount).toFloat()
-    val gain = (0.20f / activeRms.coerceAtLeast(0.015f)).coerceIn(0.5f, 6.0f)
-    val st = String.format(Locale.US, "pk=%.2f rms=%.2f g=%.2f(rms)", peak, activeRms, gain)
-    if (gain in 0.98f..1.02f && peak <= 0.78f) return samples to st
-    val thr = 0.78f
-    val ceil = 0.95f
-    val knee = ceil - thr
-    val out = FloatArray(samples.size) { i ->
-        val x = samples[i] * gain
-        val ax = kotlin.math.abs(x)
-        if (ax <= thr) {
-            x
-        } else {
-            val y = thr + knee * kotlin.math.tanh(((ax - thr) / knee).toDouble()).toFloat()
-            if (x < 0f) -y else y
-        }
-    }
-    return out to st
+    val gain = (0.88f / peak).coerceIn(0.5f, 2.5f)
+    LocalTtsManager.lastGainStats = String.format(Locale.US, "pk=%.2f g=%.2f(peak)", peak, gain)
+    if (gain in 0.98f..1.02f) return samples
+    return FloatArray(samples.size) { i -> (samples[i] * gain).coerceIn(-0.95f, 0.95f) }
 }
 
 internal fun floatToPcm16(samples: FloatArray): ShortArray {
@@ -390,9 +387,8 @@ object LocalTtsManager {
         val effectiveSteps = if (numStepsOverride in 3..10) numStepsOverride else pack.defaultNumSteps
         val cacheKey = "${pack.id}:${pack.defaultLang}:$baseSpeed:$safePitch:$effectiveSteps:${voiceId.trim().ifEmpty { "0" }}:$cleanText"
         if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] }?.let {
-            val st = "cache=hit len=${cleanText.length}"
-            lastSynthStats = st
-            return SpeechPcm(it.samples, it.rate, it.gainStats, st)
+            lastSynthStats = "cache=hit len=${cleanText.length}"
+            return it
         }
         val synthEnterMs = System.currentTimeMillis()
         return withContext(Dispatchers.Default) {
@@ -423,6 +419,7 @@ object LocalTtsManager {
                             }
                             engine.generateWithConfig(cleanText, genConfig)
                         }
+                        LocalTtsArch.VITS_MIMIC3 -> engine.generate(cleanText, sid, effectiveSpeed)
                     }
                 } catch (e: UnsatisfiedLinkError) {
                     releaseLocked()
@@ -432,16 +429,26 @@ object LocalTtsManager {
                 }
                 coroutineContext.ensureActive()
                 val genMs = System.currentTimeMillis() - genStartMs
-                val synthStats = "cache=miss reloaded=$reloaded lockMs=${waitDoneMs - synthEnterMs} loadMs=$loadMs genMs=$genMs steps=$effectiveSteps len=${cleanText.length}"
-                lastSynthStats = synthStats
+                lastSynthStats = "cache=miss reloaded=$reloaded lockMs=${waitDoneMs - synthEnterMs} loadMs=$loadMs genMs=$genMs steps=$effectiveSteps len=${cleanText.length}"
                 val samples = audio.samples
                 if (samples.isEmpty()) {
-                    throw SpeechError("오프라인 TTS가 빈 오디오를 반환했습니다 (pack=${pack.id}, sid=$sid, nSpk=$count)")
+                    val dir = packDir(app, pack.id)
+                    val mFile = File(dir, "ko_KO-kss_low.onnx")
+                    val tFile = File(dir, "tokens.txt")
+                    val dDir = File(dir, "espeak-ng-data")
+                    val koLang = File(dDir, "lang/ko").exists()
+                    val koDict = File(dDir, "ko_dict").exists()
+                    val pData = File(dDir, "phondata").exists()
+                    val dCount = dDir.list()?.size ?: -1
+                    throw SpeechError(
+                        "오프라인 TTS가 빈 오디오를 반환했습니다 " +
+                            "(pack=${pack.id}, sid=$sid, nSpk=$count, " +
+                            "m=${mFile.length()}, t=${tFile.length()}, " +
+                            "d=$dCount, koLang=$koLang, koDict=$koDict, phondata=$pData)"
+                    )
                 }
                 val rate = audio.sampleRate.takeIf { it > 0 } ?: 44_100
-                val (normSamples, gainStats) = normalizeForGlassesWithStats(applyPitchShift(samples, safePitch))
-                lastGainStats = gainStats
-                SpeechPcm(applySoftTail(floatToPcm16(normSamples), rate), rate, gainStats, synthStats).also { pcm ->
+                SpeechPcm(applySoftTail(floatToPcm16(normalizeForGlasses(applyPitchShift(samples, safePitch))), rate), rate).also { pcm ->
                     if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] = pcm }
                 }
             }
@@ -484,6 +491,16 @@ object LocalTtsManager {
                         ttsJson = File(dir, "tts.json").absolutePath
                         unicodeIndexer = File(dir, "unicode_indexer.bin").absolutePath
                         voiceStyle = File(dir, "voice.bin").absolutePath
+                    }
+                }
+                LocalTtsArch.VITS_MIMIC3 -> {
+                    vits = OfflineTtsVitsModelConfig().apply {
+                        model = File(dir, "ko_KO-kss_low.onnx").absolutePath
+                        tokens = File(dir, "tokens.txt").absolutePath
+                        dataDir = File(dir, "espeak-ng-data").absolutePath
+                        noiseScale = 0.667f
+                        noiseScaleW = 0.8f
+                        lengthScale = 1.0f
                     }
                 }
             }
