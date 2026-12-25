@@ -45,7 +45,7 @@ filament = "1.77.1"
 zstdJni = "1.5.7-24"
 
 # :core:assistant only: on-device offline TTS runtime (fetched into third_party/m2) and tar.bz2 extraction.
-sherpaOnnx = "1.12.40"
+sherpaOnnx = "2.0.4"
 commonsCompress = "1.28.0"
 
 # The build only: patched versions of libraries the Android Gradle plugin and lint bring onto the build's own

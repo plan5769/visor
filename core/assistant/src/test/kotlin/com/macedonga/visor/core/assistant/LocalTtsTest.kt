@@ -10,7 +10,7 @@ class LocalTtsTest {
     fun catalogContainsVerifiedKoreanPacks() {
         val ids = LocalTtsCatalog.packs.map { it.id }
         assertEquals(
-            listOf("supertonic-3-int8", "supertonic-2-int8", "vits-mimic3-ko-kss"),
+            listOf("supertonic-3-int8", "supertonic-2-int8"),
             ids,
         )
     }
@@ -22,8 +22,8 @@ class LocalTtsTest {
             safeExtractRelativePath("sherpa-onnx-supertonic-3-tts-int8-2026-05-11/tts.json"),
         )
         assertEquals(
-            "espeak-ng-data/phondata",
-            safeExtractRelativePath("./vits-mimic3-ko_KO-kss_low/espeak-ng-data/phondata"),
+            "nested/model.bin",
+            safeExtractRelativePath("./archive-root/nested/model.bin"),
         )
         assertNull(safeExtractRelativePath("root/"))
         assertNull(safeExtractRelativePath("root/../escape.onnx"))
@@ -49,9 +49,8 @@ class LocalTtsTest {
     @Test
     fun voiceLabelsMatchArchitecture() {
         val supertonic = LocalTtsCatalog.find("supertonic-3-int8")!!
-        val mimic3 = LocalTtsCatalog.find("vits-mimic3-ko-kss")!!
         assertEquals("화자 1 (SID 0)", LocalTtsCatalog.voiceLabel(supertonic, "0"))
         assertEquals("화자 3 (SID 2)", LocalTtsCatalog.voiceLabel(supertonic, "2"))
-        assertEquals("KSS 한국어 여성 (SID 0)", LocalTtsCatalog.voiceLabel(mimic3, "5"))
+        assertNull(LocalTtsCatalog.find("vits-mimic3-ko-kss"))
     }
 }

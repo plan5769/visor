@@ -669,7 +669,7 @@ class AssistantConfigStore(context: Context) {
             ttsApiKey = prefs.getString("tts_api_key", d.ttsApiKey).orEmpty(),
             ttsModel = prefs.getString("tts_model", d.ttsModel).orEmpty(),
             ttsVoice = prefs.getString("tts_voice", d.ttsVoice).orEmpty(),
-            localTtsModel = prefs.getString("local_tts_model", d.localTtsModel).orEmpty(),
+            localTtsModel = prefs.getString("local_tts_model", d.localTtsModel).orEmpty().takeUnless { it == "vits-mimic3-ko-kss" }.orEmpty(),
             localTtsVoice = prefs.getString("local_tts_voice", d.localTtsVoice).orEmpty(),
             localTtsSpeed = prefs.getFloat("local_tts_speed", d.localTtsSpeed).coerceIn(0.75f, 1.35f),
             localTtsPitch = prefs.getFloat("local_tts_pitch", d.localTtsPitch).coerceIn(0.88f, 1.12f),

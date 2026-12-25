@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VER="1.12.40"
+VER="2.0.4"
 GROUP_PATH="com/k2fsa/sherpa/onnx/sherpa-onnx/${VER}"
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)/third_party/m2/${GROUP_PATH}"
 AAR_NAME="sherpa-onnx-${VER}.aar"
