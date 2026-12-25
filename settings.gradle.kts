@@ -15,7 +15,7 @@ pluginManagement {
 
 // Auto-fetch sherpa-onnx AAR into third_party/m2 (keeps CI workflows untouched).
 run {
-    val ver = "2.0.4"
+    val ver = "1.12.40"
     val repoDir = file("third_party/m2/com/k2fsa/sherpa/onnx/sherpa-onnx/$ver")
     val aar = java.io.File(repoDir, "sherpa-onnx-$ver.aar")
     val pom = java.io.File(repoDir, "sherpa-onnx-$ver.pom")

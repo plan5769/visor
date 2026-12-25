@@ -381,9 +381,6 @@ object LocalTtsManager {
                 ?: throw SpeechError("설치된 오프라인 TTS 모델이 없습니다. 설정에서 먼저 다운로드하세요.")
             else -> throw SpeechError("선택한 오프라인 TTS 모델이 설치되어 있지 않습니다.")
         }
-        if (pack.arch == LocalTtsArch.VITS_MIMIC3) {
-            throw SpeechError("현재 내장된 sherpa-onnx 2.0.4는 espeak-ng(dataDir)를 지원하지 않아 VITS Mimic3 모델을 실행할 수 없습니다. Supertonic 3 또는 Supertonic 2를 선택하세요.")
-        }
         val safePitch = pitchMultiplier.coerceIn(0.88f, 1.12f)
         val baseSpeed = (pack.defaultSpeed * speedMultiplier).coerceIn(0.75f, 1.65f)
         val effectiveSpeed = (baseSpeed / safePitch).coerceIn(0.68f, 1.75f)
