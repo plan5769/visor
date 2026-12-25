@@ -100,12 +100,20 @@ internal class LiveModelSession(
     private val offlineSttLocale: Locale? = null,
     private val offlineTranslator: (suspend (String) -> String)? = null,
     private val isTranslateSession: Boolean = false,
+    private val fallbackConfig: AssistantConfig? = null,
+    private val failoverController: ApiKeyFailoverController? = null,
+    private val failoverSlotId: String? = null,
+    private val failoverPrimaryKey: String? = null,
+    private val failoverBaseCreditMinutes: Int = 15,
 ) {
     @Volatile private var lastCommandTurn: Any? = null
-    private val provider = checkNotNull(config.liveProvider) { "no live provider set" }
-    private val model = config.effectiveLiveModel
-    private val protocol = liveProtocolFor(provider, model)
-    private val isDedicatedTranslate = "translate" in model.lowercase()
+    private val failoverLock = Any()
+    @Volatile private var switchedToFallback = false
+    @Volatile private var activeCfg: AssistantConfig = config
+    @Volatile private var provider = checkNotNull(config.liveProvider) { "no live provider set" }
+    @Volatile private var model = config.effectiveLiveModel
+    @Volatile private var protocol = liveProtocolFor(provider, model)
+    @Volatile private var isDedicatedTranslate = "translate" in model.lowercase()
     private val useOfflineSttTranslate =
         config.translateOfflineStt && offlineSttContext != null && offlineSttLocale != null && offlineTranslator != null && localSynthesizer != null
     private val useLocalTts = (useOfflineSttTranslate || isLocalLiveVoice(config.liveVoice)) && localSynthesizer != null
@@ -113,7 +121,7 @@ internal class LiveModelSession(
     private var vadWasSpeech = false
     private val pendingGatePcm = ArrayDeque<Pair<ByteArray, Int>>()
     private var pendingGateBytes = 0
-    private val voice = if (protocol == LiveProtocol.GEMINI && isLocalLiveVoice(config.liveVoice)) {
+    @Volatile private var voice = if (protocol == LiveProtocol.GEMINI && isLocalLiveVoice(config.liveVoice)) {
         normalizeGeminiVoiceId(config.ttsVoice).ifBlank { "Kore" }
     } else {
         config.effectiveLiveVoice
@@ -132,16 +140,86 @@ internal class LiveModelSession(
     private var streamedTtsInTurn = false
     private val ttsQueue = Channel<Triple<String, String, String>>(Channel.UNLIMITED)
     private var ttsWorkerJob: Job? = null
-    private val key = config.effectiveLiveKey
-    private val api = config.effectiveLiveApi
+    @Volatile private var key = config.effectiveLiveKey
+    @Volatile private var api = config.effectiveLiveApi
     private val vision = config.vision && provider != Provider.GROK
     private val webSearch = config.webSearch && (provider == Provider.GEMINI || provider == Provider.OPENAI || provider == Provider.GROK)
-    private val isFreeGeminiKey: Boolean =
+    @Volatile private var isFreeGeminiKey: Boolean =
         provider == Provider.GEMINI && (
             config.isManualFree ||
                 (config.freeApiKey.isNotBlank() && key.trim() == config.freeApiKey.trim()) ||
                 (config.backupApiKey.isNotBlank() && key.trim() == config.backupApiKey.trim())
             )
+
+    private fun isQuotaText(text: String, httpCode: Int? = null): Boolean {
+        if (httpCode == 429 || httpCode == 402) return true
+        val low = text.lowercase(Locale.US)
+        return listOf(
+            "quota", "billing", "429", "402", "resource_exhausted",
+            "depleted", "credits", "rate limit", "rate_limit", "too many requests",
+            "perday", "per_day", "per day", "perminute", "per_minute", "per minute",
+            "limit: 0",
+        ).any { it in low }
+    }
+
+    private fun tryFailoverToPaid(detail: String, httpCode: Int? = null): Boolean {
+        val fb = fallbackConfig ?: return false
+        val ctrl = failoverController ?: return false
+        val slot = failoverSlotId ?: return false
+        val pKey = failoverPrimaryKey ?: return false
+        if (closed.get()) return false
+        synchronized(failoverLock) {
+            if (switchedToFallback || closed.get()) return false
+            switchedToFallback = true
+        }
+        val reason = if (
+            httpCode == 402 || listOf("credit", "billing", "prepayment", "depleted", "insufficient_quota")
+                .any { detail.contains(it, ignoreCase = true) }
+        ) {
+            FailoverReason.CREDIT
+        } else {
+            FailoverReason.LIMIT
+        }
+        ctrl.onPrimaryFailoverRefusal(
+            slotId = slot,
+            primaryKey = pKey,
+            reason = reason,
+            baseCreditMinutes = failoverBaseCreditMinutes,
+            detail = detail,
+            freeFirst = true,
+        )
+        val qScope = FreeUsageReporter.inferExhaustedScope(detail)
+        reportGeminiLiveFreeUsage(
+            tokens = 0,
+            requests = if (qScope == "turn") 1 else 0,
+            exhausted = true,
+            exhaustedScope = qScope,
+        )
+        val oldWs = ws
+        ws = null
+        runCatching { oldWs?.cancel() }
+        resumptionHandle = null
+        goAwayReconnects = 0
+        val nextProvider = fb.liveProvider ?: provider
+        val nextModel = fb.effectiveLiveModel.ifBlank { model }
+        val nextProtocol = liveProtocolFor(nextProvider, nextModel)
+        activeCfg = fb
+        provider = nextProvider
+        model = nextModel
+        protocol = nextProtocol
+        isDedicatedTranslate = "translate" in nextModel.lowercase()
+        voice = if (nextProtocol == LiveProtocol.GEMINI && isLocalLiveVoice(fb.liveVoice)) {
+            normalizeGeminiVoiceId(fb.ttsVoice).ifBlank { "Kore" }
+        } else {
+            fb.effectiveLiveVoice
+        }
+        key = fb.effectiveLiveKey
+        api = fb.effectiveLiveApi
+        isFreeGeminiKey = false
+        playout.note("Live AI: 무료 한도 소진($detail) → 유료 자동 전환 ($nextModel)")
+        connect(resuming = readyDeferred.isCompleted)
+        return true
+    }
     private val freePanelBase: String = FreeUsageReporter.resolvePanelBase(config.baseUrl, config.phraseBaseUrl)
     @kotlin.jvm.Volatile internal var onSessionReady: (() -> Unit)? = null
     @kotlin.jvm.Volatile internal var muteInputUntilMs: Long = 0L
@@ -564,6 +642,8 @@ internal class LiveModelSession(
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
             if (closed.get() || ws !== webSocket) return
             val detail = reason.ifBlank { "code $code" }
+            val isQuotaClose = isQuotaText(detail)
+            if (isQuotaClose && tryFailoverToPaid(detail)) return
             if (!readyDeferred.isCompleted) {
                 readyDeferred.completeExceptionally(IllegalStateException("connection closed ($detail)"))
                 playout.note("Live AI: live connection closed before ready ($detail)")
@@ -571,10 +651,6 @@ internal class LiveModelSession(
                 return
             }
             val lower = detail.lowercase()
-            val isQuotaClose = listOf(
-                "quota", "billing", "429", "402", "resource_exhausted",
-                "depleted", "credits", "rate limit", "rate_limit", "too many requests",
-            ).any { it in lower }
             if (isQuotaClose || "inactivity" in lower || "not found" in lower || "expired" in lower) {
                 resumptionHandle = null
             }
@@ -595,14 +671,22 @@ internal class LiveModelSession(
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             if (closed.get() || ws !== webSocket) return
+            val httpCode = response?.code
+            val respBody = runCatching { response?.peekBody(512)?.string().orEmpty() }.getOrDefault("")
             val detail = response?.let { "HTTP ${it.code}" } ?: (t.message ?: t.javaClass.simpleName)
+            val quotaDetail = listOfNotNull(
+                detail,
+                response?.message?.takeIf { it.isNotBlank() },
+                respBody.takeIf { it.isNotBlank() },
+                t.message?.takeIf { it.isNotBlank() },
+            ).joinToString(" ").take(240)
+            if (isQuotaText(quotaDetail, httpCode) && tryFailoverToPaid(quotaDetail, httpCode)) return
             if (!readyDeferred.isCompleted) {
                 readyDeferred.completeExceptionally(IllegalStateException(detail, t))
                 playout.note("Live AI: live connection failed before ready ($detail)")
                 notifySessionFailed(detail)
                 return
             }
-            val httpCode = response?.code
             val isHttp4xx = httpCode != null && httpCode in 400..499
             val translateOnly = protocol == LiveProtocol.GEMINI && "translate" in model.lowercase()
             val canResume = resumptionHandle != null
@@ -625,6 +709,14 @@ internal class LiveModelSession(
 
     private fun markReady() {
         if (closed.get()) return
+        if (!switchedToFallback) {
+            val ctrl = failoverController
+            val slot = failoverSlotId
+            val pKey = failoverPrimaryKey
+            if (ctrl != null && slot != null && pKey != null) {
+                ctrl.onPrimarySuccess(slot, pKey)
+            }
+        }
         sessionReadyAtMs = System.currentTimeMillis()
         val pending = synchronized(micLock) {
             ready = true
@@ -919,6 +1011,7 @@ internal class LiveModelSession(
             ).any { fatalMsg.contains(it, ignoreCase = true) }
             if (isQuotaErr) {
                 resumptionHandle = null
+                if (tryFailoverToPaid(fatalMsg, code.takeIf { it > 0 })) return
                 val qScope = FreeUsageReporter.inferExhaustedScope(fatalMsg)
                 reportGeminiLiveFreeUsage(
                     tokens = 0,

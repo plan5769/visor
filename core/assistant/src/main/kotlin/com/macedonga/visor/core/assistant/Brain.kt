@@ -387,10 +387,14 @@ class Brain(
         }
     }
 
-    private fun ready(): AssistantConfig =
-        config().activeChatConfig.also {
-            check(it.hasModel) { if (it.isManualFree) "no free API key is set" else "no API key is set" }
+    private fun ready(): AssistantConfig {
+        val raw = config()
+        val effective = if (isFreeFirstConfig(raw)) raw else raw.activeChatConfig
+        check(effective.hasModel) {
+            if (effective.isManualFree && !isFreeFirstConfig(raw)) "no free API key is set" else "no API key is set"
         }
+        return effective
+    }
 
     /** One answer from the provider, through the API that can [search] and take [audio] when asked to. */
     private suspend fun ask(
@@ -831,10 +835,11 @@ class Brain(
             )
             return ApiKeyFailover.execute(c) { k ->
                 val kt = k.trim()
-                val isFreeKey = c.isManualFree ||
+                val freeFirst = isFreeFirstConfig(c)
+                val isFreeKey = (!freeFirst && c.isManualFree) ||
                     (c.freeApiKey.isNotBlank() && kt == c.freeApiKey.trim()) ||
                     (c.backupApiKey.isNotBlank() && kt == c.backupApiKey.trim())
-                val effectiveModel = if (isFreeKey && !c.isManualFree) {
+                val effectiveModel = if (isFreeKey && (freeFirst || !c.isManualFree)) {
                     val paidMain = c.answerModel.trim().removePrefix("models/")
                     val paidLines = c.linesModel.trim().removePrefix("models/")
                     val freeMain = c.freeModel.trim().removePrefix("models/")

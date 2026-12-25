@@ -199,14 +199,18 @@ class Assistant(
 
         override fun quotaScopeKey(): String {
             val cfg = store.config.value
-            val tier = if (cfg.isManualFree) "free" else "paid"
+            val tier = if (cfg.autoKeySwitch) "auto" else if (cfg.isManualFree) "free" else "paid"
             val mode = if (_translateMode.value || translateTargetLang != null) "translate" else "live"
             val keySuffix = cfg.activeLiveConfig.apiKey.takeLast(6)
             return "$tier:$mode:$keySuffix"
         }
 
         override val useLiveModel: Boolean
-            get() = _translateMode.value || translateTargetLang != null || store.config.value.activeLiveConfig.hasLiveModel
+            get() {
+                val cfg = store.config.value
+                return _translateMode.value || translateTargetLang != null ||
+                    cfg.activeLiveConfig.hasLiveModel || (cfg.autoKeySwitch && cfg.hasLiveModel)
+            }
 
         override suspend fun openLiveSession(locale: Locale, onFailed: (String) -> Unit): LiveModelSession? =
             startLiveModelSession(locale, onFailed)
@@ -2570,23 +2574,99 @@ class Assistant(
             activeTranslateLang = srcTag 
             _translateMode.value = true
             val myEpoch = translateEpoch.get()
-            val trProvider = if (c.isManualFree) c.freeTranslateProvider else c.translateProvider
-            val trKeyRaw = if (c.isManualFree) c.freeTranslateApiKey else c.translateApiKey
-            val trBaseUrlRaw = if (c.isManualFree) c.freeTranslateBaseUrl else c.translateBaseUrl
-            val trModelRaw = if (c.isManualFree) c.freeTranslateModel else c.translateModel
-            val trVoiceRaw = if (c.isManualFree) c.freeTranslateVoice else c.translateVoice
-            val chosenProvider = trProvider ?: Provider.GEMINI
-            val liveSameAsChosen = liveCfg.liveProvider == chosenProvider
-            val fallbackKey = (if (liveSameAsChosen) liveCfg.effectiveLiveKey else "").ifBlank {
-                if (chosenProvider == Provider.GEMINI) {
-                    if (c.isManualFree) {
-                        if (chatCfg.provider == Provider.GEMINI) chatCfg.apiKey.trim() else ""
-                    } else {
-                        effectiveGeminiTtsKey(chatCfg)
-                    }
-                } else ""
+            val freeChatKey = c.freeApiKey.ifBlank { c.backupApiKey }.trim()
+            val paidTrProvider = c.translateProvider ?: Provider.GEMINI
+            val paidLiveSame = c.liveProvider == paidTrProvider
+            val paidTrFallbackKey = (if (paidLiveSame) c.effectiveLiveKey else "").ifBlank {
+                if (paidTrProvider == Provider.GEMINI) effectiveGeminiTtsKey(c) else ""
             }
-            val translateKey = trKeyRaw.ifBlank { fallbackKey }
+            val paidTrKey = c.translateApiKey.ifBlank { paidTrFallbackKey }.trim()
+            val paidTrModel = c.translateModel.ifBlank {
+                if (paidLiveSame) c.effectiveLiveModel else ""
+            }.ifBlank {
+                if (paidTrProvider == Provider.GEMINI) "gemini-4-live-translate" else paidTrProvider.liveDefaultModel
+            }
+            val paidTrBaseUrl = c.translateBaseUrl.ifBlank { if (paidLiveSame) c.liveBaseUrl else "" }
+            val paidTrVoice = c.translateVoice.ifBlank { if (paidLiveSame) c.liveVoice else "" }
+            val paidTranslateConfig = c.copy(
+                keySwitchMode = KeySwitchMode.MANUAL_PAID,
+                liveProvider = paidTrProvider,
+                liveApiKey = paidTrKey,
+                liveBaseUrl = paidTrBaseUrl,
+                baseUrl = if (paidTrProvider == Provider.OPENAI_COMPATIBLE) paidTrBaseUrl else c.baseUrl,
+                liveModel = paidTrModel,
+                liveVoice = paidTrVoice,
+                vision = false,
+                webSearch = false,
+            )
+
+            val freeTrProvider = c.freeTranslateProvider ?: if (c.autoKeySwitch) paidTrProvider else Provider.GEMINI
+            val effFreeLiveProvider = c.freeLiveProvider ?: if (c.autoKeySwitch) c.liveProvider else null
+            val freeLiveSame = effFreeLiveProvider == freeTrProvider
+            val freeLiveResolvedKey = c.freeLiveApiKey.trim().ifBlank {
+                if (effFreeLiveProvider == c.provider) freeChatKey else ""
+            }
+            val freeTrFallbackKey = (if (freeLiveSame) freeLiveResolvedKey else "").ifBlank {
+                if (freeTrProvider == Provider.GEMINI && c.provider == Provider.GEMINI) freeChatKey else ""
+            }
+            val freeTrKey = c.freeTranslateApiKey.ifBlank { freeTrFallbackKey }.trim()
+            val freeTrModel = c.freeTranslateModel.ifBlank {
+                if (c.autoKeySwitch) paidTrModel
+                else if (freeLiveSame) c.freeLiveModel
+                else ""
+            }.ifBlank {
+                if (freeTrProvider == Provider.GEMINI) "gemini-4-live-translate" else freeTrProvider.liveDefaultModel
+            }
+            val freeTrBaseUrl = c.freeTranslateBaseUrl.ifBlank {
+                if (freeLiveSame) c.freeLiveBaseUrl.ifBlank { if (c.autoKeySwitch) paidTrBaseUrl else "" }
+                else if (c.autoKeySwitch) paidTrBaseUrl else ""
+            }
+            val freeTrVoice = c.freeTranslateVoice.ifBlank {
+                if (freeLiveSame) c.freeLiveVoice.ifBlank { if (c.autoKeySwitch) paidTrVoice else "" }
+                else if (c.autoKeySwitch) paidTrVoice else ""
+            }
+            val freeTranslateConfig = c.copy(
+                keySwitchMode = KeySwitchMode.MANUAL_FREE,
+                apiKey = freeChatKey,
+                freeApiKey = freeChatKey,
+                baseUrl = if (freeTrProvider == Provider.OPENAI_COMPATIBLE) freeTrBaseUrl else c.freeBaseUrl.ifBlank { c.baseUrl },
+                liveProvider = freeTrProvider,
+                liveApiKey = freeTrKey,
+                liveBaseUrl = freeTrBaseUrl,
+                liveModel = freeTrModel,
+                liveVoice = freeTrVoice,
+                vision = false,
+                webSearch = false,
+            )
+
+            val trAutoFailover = c.autoKeySwitch &&
+                freeTrKey.isNotBlank() &&
+                paidTrKey.isNotBlank() &&
+                freeTrKey != paidTrKey
+            var trFallbackCfg: AssistantConfig? = null
+            var trFailoverSlot: String? = null
+            var trFailoverPrimary: String? = null
+            val translateConfig = when {
+                trAutoFailover -> {
+                    val slot = "TRANSLATE:${freeTrProvider.name}"
+                    val attempt = ApiKeyFailover.translateController.chooseAttempt(slot, freeTrKey, paidTrKey, true)
+                    if (attempt.kind == KeyAttemptKind.BACKUP) {
+                        say("Translate mode: 무료 한도 소진 중 → 유료 자동 전환 ($paidTrModel)")
+                        paidTranslateConfig
+                    } else {
+                        trFallbackCfg = paidTranslateConfig
+                        trFailoverSlot = slot
+                        trFailoverPrimary = freeTrKey
+                        freeTranslateConfig
+                    }
+                }
+                c.autoKeySwitch -> if (freeTrKey.isNotBlank()) freeTranslateConfig else paidTranslateConfig
+                c.isManualFree -> freeTranslateConfig
+                else -> paidTranslateConfig
+            }
+            val chosenProvider = translateConfig.liveProvider ?: Provider.GEMINI
+            val translateKey = translateConfig.effectiveLiveKey
+            val translateModel = translateConfig.effectiveLiveModel
             if (chosenProvider != Provider.OPENAI_COMPATIBLE && translateKey.isBlank()) {
                 if (translateEpoch.get() == myEpoch) {
                     _translateMode.value = false
@@ -2596,23 +2676,6 @@ class Assistant(
                 playToneCue(LiveAudioPlayout(), intArrayOf(440, 311), isError = true)
                 return null
             }
-            val translateModel = trModelRaw.ifBlank {
-                if (liveSameAsChosen) liveCfg.effectiveLiveModel else ""
-            }.ifBlank {
-                if (chosenProvider == Provider.GEMINI) "gemini-4-live-translate"
-                else chosenProvider.liveDefaultModel
-            }
-            val translateBaseUrl = trBaseUrlRaw.ifBlank { if (liveSameAsChosen) liveCfg.liveBaseUrl else "" }
-            val translateConfig = liveCfg.copy(
-                liveProvider = chosenProvider,
-                liveApiKey = translateKey,
-                liveBaseUrl = translateBaseUrl,
-                baseUrl = if (chosenProvider == Provider.OPENAI_COMPATIBLE) translateBaseUrl else liveCfg.baseUrl,
-                liveModel = translateModel,
-                liveVoice = trVoiceRaw.ifBlank { if (liveSameAsChosen) liveCfg.liveVoice else "" },
-                vision = false,
-                webSearch = false,
-            )
             val srcEn = translateLangEn(srcTag)
             val dstEn = translateLangEn(dstTag)
             val srcKo = translateLangKo(srcTag)
@@ -2675,6 +2738,11 @@ class Assistant(
                 offlineSttLocale = if (useOfflineTranslate) Locale.forLanguageTag(srcTag) else null,
                 offlineTranslator = if (useOfflineTranslate) { t -> brain.translateFast(t, srcEn, dstEn) } else null,
                 isTranslateSession = true,
+                fallbackConfig = trFallbackCfg,
+                failoverController = if (trFallbackCfg != null) ApiKeyFailover.translateController else null,
+                failoverSlotId = trFailoverSlot,
+                failoverPrimaryKey = trFailoverPrimary,
+                failoverBaseCreditMinutes = c.keyRetryMinutes,
             )
             activeLiveSession = session
             session.onSessionReady = { playLiveEntryFeedback(translatePlayout, session, spokenCue) }
@@ -2683,19 +2751,68 @@ class Assistant(
         }
         _translateMode.value = false
         activeTranslateLang = null
-        val provider = liveCfg.liveProvider ?: run {
-            say("Live AI failed: ${if (c.isManualFree) "무료" else "유료"} Live 제공업체가 미설정 상태입니다.")
+        val paidLiveCfg = c.copy(keySwitchMode = KeySwitchMode.MANUAL_PAID)
+        val freeChatKeyForLive = c.freeApiKey.ifBlank { c.backupApiKey }.trim()
+        val effFreeLiveProv = c.freeLiveProvider ?: if (c.autoKeySwitch) c.liveProvider else null
+        val effFreeLiveKey = c.freeLiveApiKey.trim().ifBlank {
+            if (effFreeLiveProv == c.provider) freeChatKeyForLive else ""
+        }
+        val freeLiveCfg = if (effFreeLiveProv != null) {
+            c.copy(
+                keySwitchMode = KeySwitchMode.MANUAL_FREE,
+                apiKey = freeChatKeyForLive,
+                freeApiKey = freeChatKeyForLive,
+                baseUrl = c.freeBaseUrl.ifBlank { c.baseUrl },
+                liveProvider = effFreeLiveProv,
+                liveApiKey = effFreeLiveKey,
+                liveBaseUrl = c.freeLiveBaseUrl.ifBlank { c.liveBaseUrl },
+                liveModel = c.freeLiveModel.ifBlank { if (c.autoKeySwitch) c.liveModel else "" },
+                liveVoice = c.freeLiveVoice.ifBlank { if (c.autoKeySwitch) c.liveVoice else "" },
+            )
+        } else {
+            c.copy(keySwitchMode = KeySwitchMode.MANUAL_FREE, liveProvider = null)
+        }
+
+        val liveAutoFailover = c.autoKeySwitch &&
+            freeLiveCfg.hasLiveModel &&
+            paidLiveCfg.hasLiveModel &&
+            freeLiveCfg.effectiveLiveKey.trim() != paidLiveCfg.effectiveLiveKey.trim()
+        var liveFallbackCfg: AssistantConfig? = null
+        var liveFailoverSlot: String? = null
+        var liveFailoverPrimary: String? = null
+        val chosenLiveCfg = when {
+            liveAutoFailover -> {
+                val fKey = freeLiveCfg.effectiveLiveKey.trim()
+                val pKey = paidLiveCfg.effectiveLiveKey.trim()
+                val slot = "LIVE:${freeLiveCfg.liveProvider!!.name}"
+                val attempt = ApiKeyFailover.liveController.chooseAttempt(slot, fKey, pKey, true)
+                if (attempt.kind == KeyAttemptKind.BACKUP) {
+                    say("Live AI: 무료 한도 소진 중 → 유료 자동 전환 (${paidLiveCfg.effectiveLiveModel})")
+                    paidLiveCfg
+                } else {
+                    liveFallbackCfg = paidLiveCfg
+                    liveFailoverSlot = slot
+                    liveFailoverPrimary = fKey
+                    freeLiveCfg
+                }
+            }
+            c.autoKeySwitch -> if (freeLiveCfg.hasLiveModel) freeLiveCfg else paidLiveCfg
+            else -> liveCfg
+        }
+
+        val provider = chosenLiveCfg.liveProvider ?: run {
+            say("Live AI failed: ${if (chosenLiveCfg.isManualFree) "무료" else "유료"} Live 제공업체가 미설정 상태입니다.")
             playToneCue(LiveAudioPlayout(), intArrayOf(440, 311), isError = true)
             return null
         }
-        if (!liveCfg.hasLiveModel) {
-            say("Live AI failed: ${if (c.isManualFree) "무료" else "유료"} ${provider.title} API 키 또는 모델이 비어 있습니다.")
+        if (!chosenLiveCfg.hasLiveModel) {
+            say("Live AI failed: ${if (chosenLiveCfg.isManualFree) "무료" else "유료"} ${provider.title} API 키 또는 모델이 비어 있습니다.")
             playToneCue(LiveAudioPlayout(), intArrayOf(440, 311), isError = true)
             return null
         }
-        val protocol = liveProtocolFor(provider, liveCfg.effectiveLiveModel)
+        val protocol = liveProtocolFor(provider, chosenLiveCfg.effectiveLiveModel)
         liveCameraOn = false
-        val hasCamera = liveCfg.vision && provider != Provider.GROK
+        val hasCamera = chosenLiveCfg.vision && provider != Provider.GROK
         val capturePhoto: (suspend () -> ByteArray?)? = if (hasCamera) {
             { captureLivePhoto() }
         } else null
@@ -2709,7 +2826,7 @@ class Assistant(
         val noFrame: suspend () -> ByteArray? = { null }
         val session = LiveModelSession(
             scope,
-            liveCfg,
+            chosenLiveCfg,
             locale,
             toolset,
             livePlayout,
@@ -2720,6 +2837,11 @@ class Assistant(
             },
             onUserTranscript = ::handleLiveUserSpeech,
             localSynthesizer = if (LocalTtsManager.firstInstalledPack(context) != null) { t -> synthesizeLocalLive(t) } else null,
+            fallbackConfig = liveFallbackCfg,
+            failoverController = if (liveFallbackCfg != null) ApiKeyFailover.liveController else null,
+            failoverSlotId = liveFailoverSlot,
+            failoverPrimaryKey = liveFailoverPrimary,
+            failoverBaseCreditMinutes = c.keyRetryMinutes,
         )
         activeLiveSession = session
         session.onSessionReady = {

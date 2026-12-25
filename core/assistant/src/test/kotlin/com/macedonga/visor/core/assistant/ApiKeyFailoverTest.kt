@@ -197,4 +197,35 @@ class ApiKeyFailoverTest {
         assertEquals(KeyAttemptKind.PRIMARY_PROBE, first.kind)
         assertEquals(KeyAttemptKind.BACKUP, second.kind)
     }
+
+    @Test
+    fun freeFirstDailyQuotaWaitsUntilPacificMidnightAndMinuteUsesShortBackoff() = runBlocking {
+        var now = 1_766_600_000_000L
+        val ctrl = ApiKeyFailoverController { now }
+        val used = mutableListOf<String>()
+        val res = ctrl.execute("GEMINI", "free", "paid", true, 15, true) { key ->
+            used += key
+            if (key == "free") throw ModelRefused(429, "Quota exceeded for GenerateRequestsPerDayPerProjectPerModel", Refusal.LIMIT)
+            "ok:$key"
+        }
+        assertEquals("ok:paid", res)
+        assertEquals(listOf("free", "paid"), used)
+        assertTrue(ctrl.status.value.usingBackup)
+        assertTrue(ctrl.status.value.dailyExhausted)
+        assertEquals(nextPacificMidnightEpochMs(now), ctrl.status.value.nextRetryAtMs)
+
+        now = ctrl.status.value.nextRetryAtMs
+        val recovered = ctrl.execute("GEMINI", "free", "paid", true, 15, true) { key -> "ok:$key" }
+        assertEquals("ok:free", recovered)
+        assertFalse(ctrl.status.value.usingBackup)
+        assertFalse(ctrl.status.value.dailyExhausted)
+
+        ctrl.execute("GEMINI", "free", "paid", true, 15, true) { key ->
+            if (key == "free") throw ModelRefused(429, "Too many requests per minute", Refusal.LIMIT)
+            "ok:$key"
+        }
+        assertTrue(ctrl.status.value.usingBackup)
+        assertFalse(ctrl.status.value.dailyExhausted)
+        assertEquals(now + 60_000L, ctrl.status.value.nextRetryAtMs)
+    }
 }

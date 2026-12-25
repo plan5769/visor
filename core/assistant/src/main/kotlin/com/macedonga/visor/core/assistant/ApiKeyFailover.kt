@@ -26,7 +26,7 @@ data class KeyFailoverStatus(
 )
 
 fun isFreeFirstConfig(config: AssistantConfig): Boolean {
-    if (config.provider != Provider.GEMINI || !config.autoKeySwitch || config.isManualFree) return false
+    if (!config.autoKeySwitch) return false
     val freeKey = config.freeApiKey.ifBlank { config.backupApiKey }.trim()
     val paidKey = config.apiKey.trim()
     return freeKey.isNotEmpty() && paidKey.isNotEmpty() && freeKey != paidKey
@@ -329,15 +329,24 @@ class ApiKeyFailoverController(
 
 object ApiKeyFailover {
     val controller = ApiKeyFailoverController()
+    val liveController = ApiKeyFailoverController()
+    val translateController = ApiKeyFailoverController()
     val status: StateFlow<KeyFailoverStatus> = controller.status
+    val liveStatus: StateFlow<KeyFailoverStatus> = liveController.status
+    val translateStatus: StateFlow<KeyFailoverStatus> = translateController.status
 
     fun syncConfig(config: AssistantConfig) {
+        val freeFirst = isFreeFirstConfig(config)
         controller.syncConfig(
             slotId = config.provider.name,
             primaryKey = resolvedPrimaryKey(config),
             backupKey = resolvedBackupKey(config),
-            enabled = config.autoKeySwitch && !config.isManualFree,
+            enabled = freeFirst,
         )
+        if (!config.autoKeySwitch) {
+            liveController.resetToPrimary()
+            translateController.resetToPrimary()
+        }
     }
 
     fun retryPrimaryNow(config: AssistantConfig) {
@@ -345,6 +354,8 @@ object ApiKeyFailover {
             slotId = config.provider.name,
             primaryKey = resolvedPrimaryKey(config),
         )
+        liveController.resetToPrimary()
+        translateController.resetToPrimary()
     }
 
     fun setManualLock(config: AssistantConfig, mode: String?) {
@@ -369,17 +380,22 @@ object ApiKeyFailover {
         config: AssistantConfig,
         call: suspend (apiKey: String) -> T,
     ): T {
-        if (config.isManualFree) {
-            return call(config.freeApiKey.ifBlank { config.backupApiKey })
-        }
         val freeFirst = isFreeFirstConfig(config)
+        if (!freeFirst) {
+            val fixedKey = if (config.isManualFree) {
+                config.freeApiKey.ifBlank { config.backupApiKey }
+            } else {
+                config.apiKey
+            }
+            return call(fixedKey)
+        }
         return controller.execute(
             slotId = config.provider.name,
             primaryKey = resolvedPrimaryKey(config),
             backupKey = resolvedBackupKey(config),
-            enabled = config.autoKeySwitch,
+            enabled = true,
             baseCreditMinutes = config.keyRetryMinutes,
-            freeFirst = freeFirst,
+            freeFirst = true,
             call = call,
         )
     }

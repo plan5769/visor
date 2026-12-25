@@ -636,12 +636,14 @@ fun AiQuickSwitchCard(
     val colors = Visor.colors
     val isFreeTier = config.keySwitchMode == KeySwitchMode.MANUAL_FREE
     val paidTarget = if (config.autoKeySwitch) KeySwitchMode.AUTO_PAID_FIRST else KeySwitchMode.MANUAL_PAID
-    val tierWord = if (isFreeTier) "무료" else if (com.macedonga.visor.core.assistant.isFreeFirstConfig(config)) "무료우선→유료" else "유료"
-    val chatModelLabel = (if (isFreeTier) config.freeModel.ifBlank { config.answerModel } else config.answerModel)
+    val autoFreeFirst = com.macedonga.visor.core.assistant.isFreeFirstConfig(config)
+    val showFreeModel = isFreeTier || autoFreeFirst
+    val tierWord = if (autoFreeFirst) "자동(무료→유료)" else if (isFreeTier) "무료" else "유료"
+    val chatModelLabel = (if (showFreeModel) config.freeModel.ifBlank { config.answerModel } else config.answerModel)
         .removePrefix("models/")
-    val liveModelLabel = (if (isFreeTier) config.freeLiveModel.ifBlank { config.effectiveLiveModel } else config.effectiveLiveModel)
+    val liveModelLabel = (if (showFreeModel) config.freeLiveModel.ifBlank { config.effectiveLiveModel } else config.effectiveLiveModel)
         .removePrefix("models/")
-    val trModelLabel = (if (isFreeTier) config.freeTranslateModel else config.translateModel)
+    val trModelLabel = (if (showFreeModel) config.freeTranslateModel.ifBlank { config.translateModel } else config.translateModel)
         .ifBlank { liveModelLabel }
         .removePrefix("models/")
 
