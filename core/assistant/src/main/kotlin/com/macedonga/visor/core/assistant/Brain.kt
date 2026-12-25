@@ -410,7 +410,7 @@ class Brain(
         val model = c.answerModel
         val recent = past.takeLast(5)
         return when {
-            c.provider == Provider.CLAUDE -> claude(c, model, system, recent, question, image, tokens, search, turn)
+            c.provider == Provider.CLAUDE -> claude(c, model, system, recent, question, image, tokens, search, turn, readTimeoutMs = if (image != null) 13_000 else 7_000)
             c.provider == Provider.CHATGPT -> responses(c, model, system, recent, question, image, audio, tokens, search, turn)
             c.provider.search == WebSearch.GEMINI -> gemini(c, model, system, recent, question, image, audio, tokens, search, turn)
             search && c.provider.search == WebSearch.RESPONSES -> responses(c, model, system, recent, question, image, audio, tokens, true, turn)
@@ -580,7 +580,7 @@ class Brain(
 
     private suspend fun claude(
         c: AssistantConfig, model: String, system: String, past: List<Exchange>, question: String, image: ByteArray?,
-        tokens: Int, webSearch: Boolean, turn: Turn?,
+        tokens: Int, webSearch: Boolean, turn: Turn?, readTimeoutMs: Int = 45_000,
     ): String {
         val messages = JSONArray().putPast(past)
         val content = JSONArray()
@@ -592,12 +592,36 @@ class Brain(
         turn?.let { specs(c, it) }.orEmpty().forEach { (name, help, input) ->
             tools.put(JSONObject().put("name", name).put("description", help).put("input_schema", input))
         }
+        val budgetMs = if (readTimeoutMs <= 15_000) (if (image != null) 20_000L else 14_500L) else readTimeoutMs.toLong()
+        val turnDeadlineMs = System.currentTimeMillis() + budgetMs
+        fun roundTimeoutMs(): Int {
+            val rem = turnDeadlineMs - System.currentTimeMillis()
+            if (rem < 1_000L) throw java.net.SocketTimeoutException("turn budget exhausted")
+            val cap = if (image != null || turn?.photo != null) maxOf(readTimeoutMs, 13_000) else readTimeoutMs
+            return rem.coerceIn(1_000L, cap.toLong()).toInt()
+        }
         var said = ""
-        repeat(MAX_TOOL_ROUNDS) {
+        repeat(MAX_TOOL_ROUNDS) { roundIdx ->
             // Current models think before they answer, and the thinking counts toward max_tokens.
             val body = JSONObject().put("model", model).put("max_tokens", tokens + THINKING_TOKENS).put("system", system).put("messages", messages)
             if (tools.length() > 0) body.put("tools", tools)
-            val answer = ApiKeyFailover.execute(c) { k -> post("$ANTHROPIC_API/messages", anthropicHeaders(k), body) }
+            val callT0 = System.currentTimeMillis()
+            val curTimeout = roundTimeoutMs()
+            val answer = try {
+                ApiKeyFailover.execute(c) { k -> post("$ANTHROPIC_API/messages", anthropicHeaders(k), body, readTimeoutMs = curTimeout) }
+            } catch (io: java.io.IOException) {
+                onUsage?.invoke("Brain err: CLAUDE/$model r=$roundIdx ${io.javaClass.simpleName}: ${io.message?.take(100)}")
+                throw io
+            } catch (err: IllegalStateException) {
+                if (err is kotlin.coroutines.cancellation.CancellationException) throw err
+                onUsage?.invoke("Brain err: CLAUDE/$model r=$roundIdx ${err.javaClass.simpleName}: ${err.message?.take(100)}")
+                throw err
+            }
+            val callMs = System.currentTimeMillis() - callT0
+            val u = answer.optJSONObject("usage")
+            val pTok = u?.optInt("input_tokens", 0) ?: 0
+            val cTok = u?.optInt("output_tokens", 0) ?: 0
+            onUsage?.invoke("Brain tokens (CLAUDE/$model): src=claude in=$pTok out=$cTok ms=$callMs r=$roundIdx img=${image != null || turn?.photo != null} srch=$webSearch")
             val blocks = answer.getJSONArray("content")
             val list = blocks.objects()
             // With web search the answer is split into several text blocks around the citations.
