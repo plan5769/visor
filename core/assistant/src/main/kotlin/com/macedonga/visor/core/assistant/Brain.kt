@@ -1463,7 +1463,7 @@ private val PHOTO_PROMPT = " When a glasses photo is available, hand it to a too
     "that argument's value for the JPEG as base64, or \"$PHOTO_DATA_URL\" for it as a data URL; Visor puts the photo there."
 
 private val CAMERA_WORD_SPACES = Regex("""[\s\p{Z}]+""")
-private val CAMERA_WAKE_PREFIX = Regex("""^(?:hey meta|헤이\s*메타|하이\s*메타|메타야|메타)(?:[,\s]+)""")
+private val CAMERA_WAKE_PREFIX = Regex("""^(?:hey meta|헤이\s*메타|하이\s*메타|에미터|메타야|메타|아니면\s*타)(?:[,\s]+)""")
 private val KO_STOP_RECORD_RX = Regex(
     """^(?:지금\s*|바로\s*)?(?:(?:동영상|영상|비디오|하이퍼랩스|타임랩스)\s*)?(?:녹화|촬영)\s*(?:멈춰(?:\s*줘|\s*주세요)?|중지(?:해(?:\s*줘|\s*주세요)?)?|종료(?:해(?:\s*줘|\s*주세요)?)?|꺼(?:\s*줘|\s*주세요)?|끝(?:내(?:\s*줘|\s*주세요)?)?|그만(?:해)?|스톱|스탑)(?:\s*라)?$"""
 )
@@ -1474,7 +1474,7 @@ private val KO_RECORD_VIDEO_RX = Regex(
     """^(?:지금\s*|바로\s*)?(?:(?:동영상|영상|비디오)\s*(?:좀\s*)?(?:녹화|촬영|찍어)(?:\s*시작)?|녹화(?:\s*좀)?(?:\s*시작)?|촬영\s*시작)(?:\s*(?:해(?:\s*줘|\s*주세요|라)?|줘|주세요|켜(?:\s*줘|\s*주세요)?|하기))?$"""
 )
 private val KO_TAKE_PHOTO_RX = Regex(
-    """^(?:지금\s*|바로\s*)?(?:사진(?:\s*한\s*장)?(?:\s*좀)?\s*(?:찍어(?:\s*줘|\s*주세요|라)?|찍기|촬영(?:해(?:\s*줘|\s*주세요)?)?)|(?:사진\s*)?촬영(?:해(?:\s*줘|\s*주세요)?)|찍어(?:\s*줘|\s*주세요)|사진|찰칵)$"""
+    """^(?:지금\s*|바로\s*)?(?:(?:타|더)\s*)?(?:사진(?:\s*한\s*장)?(?:\s*좀)?\s*(?:찍어(?:\s*줘|\s*주세요|라)?|찍기|촬영(?:해(?:\s*줘|\s*주세요)?)?)|(?:사진\s*)?촬영(?:해(?:\s*줘|\s*주세요)?)|찍어(?:\s*줘|\s*주세요)|사진|찰칵)$"""
 )
 
 internal fun matchCameraKeyword(question: String, locale: Locale = Locale.getDefault()): CameraAction? {

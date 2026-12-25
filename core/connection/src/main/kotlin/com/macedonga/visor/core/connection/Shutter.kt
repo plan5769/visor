@@ -71,7 +71,7 @@ class Shutter(private val connection: GlassesConnection) {
             connection.submit { it.sendOnService(SVC_STATUS, SnApp.MT_SNINTENT, intent()) }
             seen.await()
         }
-        _notes.tryEmit(if (answered != null) "$what: $answered" else "$what: no answer from the glasses")
+        _notes.tryEmit(if (answered != null) "$what: $answered" else "$what: no answer from the glasses (cam=${connection.state.value.device?.camera}, link=${connection.state.value.link})")
         return answered != null
     }
 
