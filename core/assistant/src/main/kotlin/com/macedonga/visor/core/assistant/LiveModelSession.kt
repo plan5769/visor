@@ -223,9 +223,24 @@ internal class LiveModelSession(
         connect(resuming = readyDeferred.isCompleted)
         return true
     }
+    private fun tryFallbackTextToAudio(reason: String, expectWs: WebSocket? = ws): Boolean {
+        if (!sentTextModality || readyDeferred.isCompleted || closed.get()) return false
+        if (expectWs != null && ws !== expectWs) return false
+        val modelId = "models/" + model.removePrefix("models/")
+        textModalityUnsupported += modelId
+        sentTextModality = false
+        resumptionHandle = null
+        val oldWs = ws
+        ws = null
+        runCatching { oldWs?.cancel() }
+        playout.note("Live AI: TEXT modality unsupported ($reason) → AUDIO 자동 전환 ($modelId)")
+        connect(resuming = false)
+        return true
+    }
     private val freePanelBase: String = FreeUsageReporter.resolvePanelBase(config.baseUrl, config.phraseBaseUrl)
     @kotlin.jvm.Volatile internal var onSessionReady: (() -> Unit)? = null
     @kotlin.jvm.Volatile internal var muteInputUntilMs: Long = 0L
+    @kotlin.jvm.Volatile private var sentTextModality: Boolean = false
     @kotlin.jvm.Volatile private var diagLastInTrAtMs: Long = 0L
     @kotlin.jvm.Volatile private var diagFirstPcmAtMs: Long = 0L
     private val pcmRateRegex = Regex("rate\\s*=\\s*(\\d+)", RegexOption.IGNORE_CASE)
@@ -661,6 +676,7 @@ internal class LiveModelSession(
             val detail = reason.ifBlank { "code $code" }
             val isQuotaClose = isQuotaText(detail)
             if (isQuotaClose && tryFailoverToPaid(detail)) return
+            if (!isQuotaClose && code != 1000 && tryFallbackTextToAudio("closed: $detail", webSocket)) return
             if (!readyDeferred.isCompleted) {
                 readyDeferred.completeExceptionally(IllegalStateException("connection closed ($detail)"))
                 playout.note("Live AI: live connection closed before ready ($detail)")
@@ -698,6 +714,7 @@ internal class LiveModelSession(
                 t.message?.takeIf { it.isNotBlank() },
             ).joinToString(" ").take(240)
             if (isQuotaText(quotaDetail, httpCode) && tryFailoverToPaid(quotaDetail, httpCode)) return
+            if ((httpCode == null || httpCode == 400) && tryFallbackTextToAudio("failed: $detail", webSocket)) return
             if (!readyDeferred.isCompleted) {
                 readyDeferred.completeExceptionally(IllegalStateException(detail, t))
                 playout.note("Live AI: live connection failed before ready ($detail)")
@@ -822,7 +839,9 @@ internal class LiveModelSession(
     private fun sendGeminiSetup(socket: WebSocket) {
         val modelId = "models/" + model.removePrefix("models/")
         val isLiveTranslate = "translate" in modelId.lowercase()
-        val genConfig = JSONObject().put("responseModalities", JSONArray().put("AUDIO"))
+        val useTextOnly = useLocalTts && !isLiveTranslate && modelId !in textModalityUnsupported
+        sentTextModality = useTextOnly
+        val genConfig = JSONObject().put("responseModalities", JSONArray().put(if (useTextOnly) "TEXT" else "AUDIO"))
         if (isLiveTranslate) {
             genConfig.put(
                 "translationConfig",
@@ -832,13 +851,15 @@ internal class LiveModelSession(
             )
         }
         val sendVoice = if (
-            isLiveTranslate &&
-            (config.liveVoice.isBlank() || isLocalLiveVoice(config.liveVoice) || isCustomVoiceId(voice))
+            useTextOnly ||
+            (isLiveTranslate &&
+                (config.liveVoice.isBlank() || isLocalLiveVoice(config.liveVoice) || isCustomVoiceId(voice)))
         ) {
             ""
         } else {
             voice
         }
+        playout.note("Live AI setup: model=$modelId mod=${if (useTextOnly) "TEXT" else "AUDIO"} local=$useLocalTts")
         if (sendVoice.isNotBlank()) {
             genConfig.put(
                 "speechConfig",
@@ -873,7 +894,7 @@ internal class LiveModelSession(
             .put("generationConfig", genConfig)
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", instructions))))
             .put("inputAudioTranscription", JSONObject())
-            .put("outputAudioTranscription", JSONObject())
+            .apply { if (!useTextOnly) put("outputAudioTranscription", JSONObject()) }
         if (!isLiveTranslate) {
             val (triggerTok, targetTok) = if (isTranslateSession) "800" to "300" else "1800" to "900"
             setup.put("contextWindowCompression", JSONObject().put("triggerTokens", triggerTok).put("slidingWindow", JSONObject().put("targetTokens", targetTok)))
@@ -1037,6 +1058,9 @@ internal class LiveModelSession(
                     exhaustedScope = qScope,
                 )
             }
+            if (!isQuotaErr && (code == 400 || code == 0 || listOf("modalit", "text", "voice", "speech", "unsupported", "invalid").any { fatalMsg.contains(it, ignoreCase = true) })) {
+                if (tryFallbackTextToAudio("error: $fatalMsg")) return
+            }
             if (!readyDeferred.isCompleted) {
                 readyDeferred.completeExceptionally(IllegalStateException(fatalMsg))
                 playout.note("Live AI: Gemini error before ready: $fatalMsg")
@@ -1164,27 +1188,7 @@ internal class LiveModelSession(
                 }
                 outTrLog?.let(playout::note)
                 appendAssistantTranscript(delta, replace = false)
-                if (useLocalTts) {
-                    var readySentence: Triple<String, String, String>? = null
-                    synchronized(stateLock) {
-                        pendingTtsText.append(delta)
-                        val curText = pendingTtsText.toString()
-                        val endIdx = curText.indexOfLast { it == '.' || it == '?' || it == '!' || it == '。' || it == '？' || it == '！' || it == '\n' }
-                        if (endIdx >= 1) {
-                            val piece = curText.substring(0, endIdx + 1).trim()
-                            pendingTtsText.delete(0, endIdx + 1)
-                            // R1_OUTTR_FRAGMENT_GUARD: drop single-char/filler fragments in translate mode
-                            val normPiece = piece.replace(Regex("""[^\p{L}\p{N}]+"""), "")
-                            val validPiece = piece.isNotEmpty() && (!(isTranslateSession || isDedicatedTranslate) || normPiece.length >= 2)
-                            if (validPiece) {
-                                val turn = ensureTurnLocked()
-                                streamedTtsInTurn = true
-                                readySentence = Triple(turn.id, turn.question.toString().trim(), piece)
-                            }
-                        }
-                    }
-                    readySentence?.let { ttsQueue.trySend(it) }
-                }
+                if (useLocalTts) enqueueLocalTtsDelta(delta)
             }
             sc.optJSONObject("modelTurn")?.optJSONArray("parts")?.objects()?.forEach { part ->
                 val textPart = part.optString("text")
@@ -1194,6 +1198,10 @@ internal class LiveModelSession(
                             if (part.optBoolean("thought")) diagTurnText.append("[T]")
                             diagTurnText.append(textPart)
                         }
+                    }
+                    if (sentTextModality && !part.optBoolean("thought")) {
+                        appendAssistantTranscript(textPart, replace = false)
+                        if (useLocalTts) enqueueLocalTtsDelta(textPart)
                     }
                 }
                 val inline = part.optJSONObject("inlineData") ?: return@forEach
@@ -1758,6 +1766,28 @@ internal class LiveModelSession(
         playout.finishAudio(turnId)
     }
 
+    private fun enqueueLocalTtsDelta(delta: String) {
+        var readySentence: Triple<String, String, String>? = null
+        synchronized(stateLock) {
+            pendingTtsText.append(delta)
+            val curText = pendingTtsText.toString()
+            val endIdx = curText.indexOfLast { it == '.' || it == '?' || it == '!' || it == '。' || it == '？' || it == '！' || it == '\n' }
+            if (endIdx >= 1) {
+                val piece = curText.substring(0, endIdx + 1).trim()
+                pendingTtsText.delete(0, endIdx + 1)
+                // R1_OUTTR_FRAGMENT_GUARD: drop single-char/filler fragments in translate mode
+                val normPiece = piece.replace(Regex("""[^\p{L}\p{N}]+"""), "")
+                val validPiece = piece.isNotEmpty() && (!(isTranslateSession || isDedicatedTranslate) || normPiece.length >= 2)
+                if (validPiece) {
+                    val turn = ensureTurnLocked()
+                    streamedTtsInTurn = true
+                    readySentence = Triple(turn.id, turn.question.toString().trim(), piece)
+                }
+            }
+        }
+        readySentence?.let { ttsQueue.trySend(it) }
+    }
+
     private fun interruptTurn() {
         idleTurnJob?.cancel()
         localTtsJob?.cancel()
@@ -1804,6 +1834,7 @@ internal class LiveModelSession(
     }
 
     private companion object {
+        private val textModalityUnsupported = java.util.Collections.synchronizedSet(HashSet<String>())
         const val GEMINI_WS_URL =
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
         const val DEFAULT_GPT_LIVE_BACKEND = "gpt-6-luna"
