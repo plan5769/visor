@@ -451,29 +451,37 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                     },
                     if (!plan && !isFreeProfile) row {
                         val failoverState by ApiKeyFailover.status.collectAsStateWithLifecycle()
-                        LaunchedEffect(config.provider, config.apiKey, config.backupApiKey, config.autoKeySwitch) {
+                        val freeKey = config.freeApiKey.ifBlank { config.backupApiKey }
+                        val freeFirst = config.provider == Provider.GEMINI
+                        LaunchedEffect(config.provider, config.apiKey, config.backupApiKey, config.freeApiKey, config.autoKeySwitch, config.keySwitchMode) {
                             ApiKeyFailover.syncConfig(config)
                         }
                         val onBackup = failoverState.isActiveBackupFor(config)
                         val subText = when {
-                            !config.autoKeySwitch || config.backupApiKey.isBlank() ->
-                                "402·429 시 자동 전환용 (유료 복구 시 자동 우선)"
+                            !config.autoKeySwitch || freeKey.isBlank() ->
+                                if (freeFirst) "스위칭 켜면 무료 우선 사용 · 소진 시 유료 자동 전환"
+                                else "402·429 시 자동 전환용 (유료 복구 시 자동 우선)"
                             onBackup -> {
-                                val reasonText = if (failoverState.reason == FailoverReason.CREDIT) "크레딧 부족" else "요청 한도 초과"
                                 val retryAt = formatRetryTime(failoverState.nextRetryAtMs)
-                                "보조(무료) 사용 중 ($reasonText) · 유료 재확인 $retryAt"
+                                if (freeFirst) {
+                                    val reasonText = if (failoverState.dailyExhausted) "무료 일일 한도 소진" else "무료 분당 한도 초과"
+                                    "유료 자동 전환 중 ($reasonText) · 무료 복귀 $retryAt"
+                                } else {
+                                    val reasonText = if (failoverState.reason == FailoverReason.CREDIT) "크레딧 부족" else "요청 한도 초과"
+                                    "보조(무료) 사용 중 ($reasonText) · 유료 재확인 $retryAt"
+                                }
                             }
-                            else -> "유료(기본) 우선 사용 중"
+                            else -> if (freeFirst) "무료 키 우선 사용 중 (소진 시 유료 자동 전환)" else "유료(기본) 우선 사용 중"
                         }
                         RowFrame(
                             "보조(무료) API 키",
                             onClick = { sheet = "backup_key" },
-                            value = masked(config.backupApiKey) ?: stringResource(R.string.settings_not_set),
+                            value = masked(freeKey) ?: stringResource(R.string.settings_not_set),
                             sub = subText,
                             below = if (onBackup && config.autoKeySwitch) {
                                 {
                                     ActionPill(
-                                        "지금 유료 키 재시도",
+                                        if (freeFirst) "지금 무료 키 재시도" else "지금 유료 키 재시도",
                                         { ApiKeyFailover.retryPrimaryNow(config) },
                                         Modifier.padding(top = 8.dp),
                                         quiet = true,
@@ -486,11 +494,12 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                     } else null,
                     if (!plan && !isFreeProfile) row {
                         ToggleRow(
-                            "무료 키 자동 스위칭 (유료 복구 시 우선)",
+                            if (config.provider == Provider.GEMINI) "무료 우선 → 소진 시 유료 자동 전환" else "무료 키 자동 스위칭 (유료 복구 시 우선)",
                             config.autoKeySwitch,
                             { on ->
-                                model.store.update { it.copy(autoKeySwitch = on) }
-                                ApiKeyFailover.syncConfig(config.copy(autoKeySwitch = on))
+                                val nextMode = if (config.isManualFree) config.keySwitchMode else if (on) KeySwitchMode.AUTO_PAID_FIRST else KeySwitchMode.MANUAL_PAID
+                                model.store.update { it.copy(autoKeySwitch = on, keySwitchMode = nextMode) }
+                                ApiKeyFailover.syncConfig(config.copy(autoKeySwitch = on, keySwitchMode = nextMode))
                             },
                         )
                     } else null,

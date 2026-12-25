@@ -820,18 +820,46 @@ class Brain(
         val totalBudgetMs = if (image != null) 34_000L else 22_000L
         var reqMeta = ""
         suspend fun postGeminiOnce(targetId: String, b: JSONObject, readTimeoutMs: Int = geminiReadTimeoutMs): JSONObject {
-            val targetUrl = "$GEMINI_API/models/$targetId:generateContent"
+            val cleanTarget = targetId.removePrefix("models/")
+            val paidOnlyFreeSet = setOf(
+                "gemini-4-carbon",
+                "gemini-4-neon",
+                "gemini-4-argon",
+                "gemini-3.1-pro-preview",
+                "gemini-3.1-pro-preview-customtools",
+                "gemini-pro-latest",
+            )
             return ApiKeyFailover.execute(c) { k ->
                 val kt = k.trim()
                 val isFreeKey = c.isManualFree ||
                     (c.freeApiKey.isNotBlank() && kt == c.freeApiKey.trim()) ||
                     (c.backupApiKey.isNotBlank() && kt == c.backupApiKey.trim())
+                val effectiveModel = if (isFreeKey && !c.isManualFree) {
+                    val paidMain = c.answerModel.trim().removePrefix("models/")
+                    val paidLines = c.linesModel.trim().removePrefix("models/")
+                    val freeMain = c.freeModel.trim().removePrefix("models/")
+                    val freeLines = c.freeLinesModel.trim().removePrefix("models/")
+                    when {
+                        paidLines.isNotEmpty() && cleanTarget.equals(paidLines, ignoreCase = true) && freeLines.isNotEmpty() -> freeLines
+                        cleanTarget.equals(paidMain, ignoreCase = true) && freeMain.isNotEmpty() -> freeMain
+                        cleanTarget.lowercase(Locale.US) in paidOnlyFreeSet -> freeMain.ifEmpty { "gemini-3.5-flash-lite" }
+                        else -> cleanTarget
+                    }
+                } else {
+                    cleanTarget
+                }
+                val targetUrl = "$GEMINI_API/models/$effectiveModel:generateContent"
+                val reqBody = if (effectiveModel != cleanTarget && b.optJSONObject("generationConfig")?.has("thinkingConfig") == true) {
+                    withThinkingFor(b, effectiveModel)
+                } else {
+                    b
+                }
                 val panelBase = FreeUsageReporter.resolvePanelBase(c.baseUrl, c.phraseBaseUrl)
-                val hasGoogleSearch = b.optJSONArray("tools")?.let { arr ->
+                val hasGoogleSearch = reqBody.optJSONArray("tools")?.let { arr ->
                     (0 until arr.length()).any { arr.optJSONObject(it)?.has("googleSearch") == true }
                 } == true
                 try {
-                    val res = post(targetUrl, mapOf("x-goog-api-key" to kt), b, readTimeoutMs = readTimeoutMs)
+                    val res = post(targetUrl, mapOf("x-goog-api-key" to kt), reqBody, readTimeoutMs = readTimeoutMs)
                     val u = res.optJSONObject("usageMetadata")
                     val pTok = u?.optInt("promptTokenCount", 0) ?: 0
                     val cTok = u?.optInt("candidatesTokenCount", 0) ?: 0
@@ -841,7 +869,7 @@ class Brain(
                     val detail = "src=gen in=$pTok out=$cTok th=$thTok cache=$caTok tot=$tok $reqMeta"
                     if (tok > 0 || pTok > 0) {
                         val tier = if (isFreeKey) "free" else "paid"
-                        onUsage?.invoke("Brain tokens ($tier/$targetId): $detail")
+                        onUsage?.invoke("Brain tokens ($tier/$effectiveModel): $detail")
                     }
                     if (isFreeKey && panelBase.isNotEmpty()) {
                         FreeUsageReporter.report(panelBase, tokens = tok, requests = 1, exhausted = false, authToken = c.phraseApiKey, detail = detail)

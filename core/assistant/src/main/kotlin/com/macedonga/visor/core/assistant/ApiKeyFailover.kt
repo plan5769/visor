@@ -22,12 +22,44 @@ data class KeyFailoverStatus(
     val lastPrimaryError: String = "",
     val probing: Boolean = false,
     val manualLock: String? = null, // "PAID" or "FREE" or null
+    val dailyExhausted: Boolean = false,
 )
+
+fun isFreeFirstConfig(config: AssistantConfig): Boolean {
+    if (config.provider != Provider.GEMINI || !config.autoKeySwitch || config.isManualFree) return false
+    val freeKey = config.freeApiKey.ifBlank { config.backupApiKey }.trim()
+    val paidKey = config.apiKey.trim()
+    return freeKey.isNotEmpty() && paidKey.isNotEmpty() && freeKey != paidKey
+}
+
+internal fun resolvedPrimaryKey(config: AssistantConfig): String =
+    if (isFreeFirstConfig(config)) config.freeApiKey.ifBlank { config.backupApiKey } else config.apiKey
+
+internal fun resolvedBackupKey(config: AssistantConfig): String =
+    if (isFreeFirstConfig(config)) config.apiKey else config.freeApiKey.ifBlank { config.backupApiKey }
+
+fun isDailyQuotaExhausted(detail: String): Boolean {
+    val low = detail.lowercase(Locale.US)
+    return "perday" in low ||
+        "per_day" in low ||
+        "per day" in low ||
+        "requestsperday" in low ||
+        "tokensperday" in low ||
+        "daily" in low ||
+        "rpd" in low ||
+        "limit: 0" in low
+}
+
+fun nextPacificMidnightEpochMs(nowMs: Long): Long {
+    val zone = java.time.ZoneId.of("America/Los_Angeles")
+    val nextDate = java.time.Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate().plusDays(1)
+    return nextDate.atStartOfDay(zone).toInstant().toEpochMilli() + 60_000L
+}
 
 fun KeyFailoverStatus.isActiveBackupFor(config: AssistantConfig): Boolean =
     usingBackup &&
         activeSlot == config.provider.name &&
-        primaryKeyFingerprint == keyFingerprint(config.apiKey)
+        primaryKeyFingerprint == keyFingerprint(resolvedPrimaryKey(config))
 
 fun failoverReasonFor(error: ModelRefused): FailoverReason? {
     val detail = error.detail.lowercase(Locale.US)
@@ -193,30 +225,38 @@ class ApiKeyFailoverController(
         reason: FailoverReason,
         baseCreditMinutes: Int,
         detail: String,
+        freeFirst: Boolean = false,
     ) {
         synchronized(lock) {
             val now = clock()
             val fp = keyFingerprint(primaryKey)
             val cur = _status.value
             val sameKey = cur.activeSlot == slotId && cur.primaryKeyFingerprint == fp
+            val daily = freeFirst && (reason == FailoverReason.CREDIT || isDailyQuotaExhausted(detail))
             val nextLimit = when {
-                reason == FailoverReason.LIMIT && sameKey -> cur.limitRetryCount + 1
-                reason == FailoverReason.LIMIT -> 1
+                reason == FailoverReason.LIMIT && !daily && sameKey -> cur.limitRetryCount + 1
+                reason == FailoverReason.LIMIT && !daily -> 1
                 else -> 0
             }
-            val waitMs = when (reason) {
-                FailoverReason.CREDIT -> creditCooldownMs(baseCreditMinutes)
-                FailoverReason.LIMIT -> limitCooldownMs(nextLimit)
+            val nextRetryAt = if (daily) {
+                nextPacificMidnightEpochMs(now)
+            } else {
+                val waitMs = when (reason) {
+                    FailoverReason.CREDIT -> creditCooldownMs(baseCreditMinutes)
+                    FailoverReason.LIMIT -> limitCooldownMs(nextLimit)
+                }
+                now + waitMs
             }
             _status.value = KeyFailoverStatus(
                 activeSlot = slotId,
                 primaryKeyFingerprint = fp,
                 usingBackup = true,
                 reason = reason,
-                nextRetryAtMs = now + waitMs,
+                nextRetryAtMs = nextRetryAt,
                 limitRetryCount = nextLimit,
                 lastPrimaryError = detail.take(120),
                 probing = false,
+                dailyExhausted = daily,
             )
         }
     }
@@ -227,6 +267,16 @@ class ApiKeyFailoverController(
         backupKey: String,
         enabled: Boolean,
         baseCreditMinutes: Int,
+        call: suspend (apiKey: String) -> T,
+    ): T = execute(slotId, primaryKey, backupKey, enabled, baseCreditMinutes, false, call)
+
+    suspend fun <T> execute(
+        slotId: String,
+        primaryKey: String,
+        backupKey: String,
+        enabled: Boolean,
+        baseCreditMinutes: Int,
+        freeFirst: Boolean,
         call: suspend (apiKey: String) -> T,
     ): T {
         val primary = primaryKey.trim()
@@ -264,7 +314,8 @@ class ApiKeyFailoverController(
                         primaryKey = primary,
                         reason = reason,
                         baseCreditMinutes = baseCreditMinutes,
-                        detail = e.detail,
+                        detail = e.detail.ifBlank { e.message.orEmpty() },
+                        freeFirst = freeFirst,
                     )
                     call(backup)
                 } catch (e: Throwable) {
@@ -283,30 +334,31 @@ object ApiKeyFailover {
     fun syncConfig(config: AssistantConfig) {
         controller.syncConfig(
             slotId = config.provider.name,
-            primaryKey = config.apiKey,
-            backupKey = config.backupApiKey,
-            enabled = config.autoKeySwitch,
+            primaryKey = resolvedPrimaryKey(config),
+            backupKey = resolvedBackupKey(config),
+            enabled = config.autoKeySwitch && !config.isManualFree,
         )
     }
 
     fun retryPrimaryNow(config: AssistantConfig) {
         controller.resetToPrimary(
             slotId = config.provider.name,
-            primaryKey = config.apiKey,
+            primaryKey = resolvedPrimaryKey(config),
         )
     }
 
     fun setManualLock(config: AssistantConfig, mode: String?) {
         controller.setManualLock(
             slotId = config.provider.name,
-            primaryKey = config.apiKey,
+            primaryKey = resolvedPrimaryKey(config),
             mode = mode,
         )
     }
 
     fun currentLockMode(config: AssistantConfig): String? {
         val cur = status.value
-        return if (cur.activeSlot == config.provider.name && cur.primaryKeyFingerprint == keyFingerprint(config.apiKey)) {
+        val pk = resolvedPrimaryKey(config)
+        return if (cur.activeSlot == config.provider.name && cur.primaryKeyFingerprint == keyFingerprint(pk)) {
             cur.manualLock
         } else {
             null
@@ -320,12 +372,14 @@ object ApiKeyFailover {
         if (config.isManualFree) {
             return call(config.freeApiKey.ifBlank { config.backupApiKey })
         }
+        val freeFirst = isFreeFirstConfig(config)
         return controller.execute(
             slotId = config.provider.name,
-            primaryKey = config.apiKey,
-            backupKey = config.backupApiKey,
+            primaryKey = resolvedPrimaryKey(config),
+            backupKey = resolvedBackupKey(config),
             enabled = config.autoKeySwitch,
             baseCreditMinutes = config.keyRetryMinutes,
+            freeFirst = freeFirst,
             call = call,
         )
     }
