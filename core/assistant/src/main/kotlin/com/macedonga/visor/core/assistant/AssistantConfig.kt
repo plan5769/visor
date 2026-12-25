@@ -628,23 +628,23 @@ class AssistantConfigStore(context: Context) {
             apiKey = prefs.getString("api_key", d.apiKey).orEmpty(),
             backupApiKey = prefs.getString("backup_api_key", d.backupApiKey).orEmpty(),
             freeApiKey = prefs.getString("free_api_key", d.freeApiKey).orEmpty(),
-            freeModel = prefs.getString("free_model", d.freeModel).orEmpty(),
-            freeLinesModel = prefs.getString("free_lines_model", d.freeLinesModel).orEmpty(),
+            freeModel = migrateGeminiChatModel(prefs.getString("free_model", d.freeModel).orEmpty()),
+            freeLinesModel = migrateGeminiChatModel(prefs.getString("free_lines_model", d.freeLinesModel).orEmpty()),
             freeBaseUrl = prefs.getString("free_base_url", d.freeBaseUrl).orEmpty(),
             freeLiveProvider = prefs.getString("free_live_provider", "").orEmpty().takeIf { it.isNotBlank() }?.let { runCatching { Provider.valueOf(it) }.getOrNull() },
             freeLiveApiKey = prefs.getString("free_live_api_key", d.freeLiveApiKey).orEmpty(),
             freeLiveBaseUrl = prefs.getString("free_live_base_url", d.freeLiveBaseUrl).orEmpty(),
-            freeLiveModel = prefs.getString("free_live_model", d.freeLiveModel).orEmpty(),
+            freeLiveModel = migrateGeminiLiveModel(prefs.getString("free_live_model", d.freeLiveModel).orEmpty()),
             freeLiveVoice = prefs.getString("free_live_voice", d.freeLiveVoice).orEmpty(),
             translateProvider = prefs.getString("translate_provider", "").orEmpty().takeIf { it.isNotBlank() }?.let { runCatching { Provider.valueOf(it) }.getOrNull() },
             translateApiKey = prefs.getString("translate_api_key", d.translateApiKey).orEmpty(),
             translateBaseUrl = prefs.getString("translate_base_url", d.translateBaseUrl).orEmpty(),
-            translateModel = prefs.getString("translate_model", d.translateModel).orEmpty(),
+            translateModel = migrateGeminiLiveModel(prefs.getString("translate_model", d.translateModel).orEmpty()),
             translateVoice = prefs.getString("translate_voice", d.translateVoice).orEmpty(),
             freeTranslateProvider = prefs.getString("free_translate_provider", "").orEmpty().takeIf { it.isNotBlank() }?.let { runCatching { Provider.valueOf(it) }.getOrNull() },
             freeTranslateApiKey = prefs.getString("free_translate_api_key", d.freeTranslateApiKey).orEmpty(),
             freeTranslateBaseUrl = prefs.getString("free_translate_base_url", d.freeTranslateBaseUrl).orEmpty(),
-            freeTranslateModel = prefs.getString("free_translate_model", d.freeTranslateModel).orEmpty(),
+            freeTranslateModel = migrateGeminiLiveModel(prefs.getString("free_translate_model", d.freeTranslateModel).orEmpty()),
             freeTranslateVoice = prefs.getString("free_translate_voice", d.freeTranslateVoice).orEmpty(),
             translateSourceLang = prefs.getString("translate_source_lang", d.translateSourceLang).orEmpty().ifBlank { "auto" },
             translateTargetLang = prefs.getString("translate_target_lang", d.translateTargetLang).orEmpty().ifBlank { "ko-KR" },
@@ -654,8 +654,8 @@ class AssistantConfigStore(context: Context) {
             translatePitch = prefs.getFloat("translate_pitch", d.translatePitch).coerceIn(0.90f, 1.10f),
             autoKeySwitch = prefs.getBoolean("auto_key_switch", d.autoKeySwitch),
             keyRetryMinutes = prefs.getInt("key_retry_minutes", d.keyRetryMinutes).coerceIn(1, 240),
-            model = prefs.getString("model", d.model).orEmpty(),
-            linesModel = prefs.getString("lines_model", d.linesModel).orEmpty(),
+            model = migrateGeminiChatModel(prefs.getString("model", d.model).orEmpty()),
+            linesModel = migrateGeminiChatModel(prefs.getString("lines_model", d.linesModel).orEmpty()),
             baseUrl = baseUrl,
             webSearch = prefs.getBoolean("web_search", d.webSearch),
             audioInput = prefs.getBoolean("audio_input", d.audioInput),
@@ -686,7 +686,7 @@ class AssistantConfigStore(context: Context) {
             liveProvider = liveProvider,
             liveApiKey = prefs.getString("live_api_key", d.liveApiKey).orEmpty(),
             liveBaseUrl = liveBaseUrl,
-            liveModel = prefs.getString("live_model", d.liveModel).orEmpty(),
+            liveModel = migrateGeminiLiveModel(prefs.getString("live_model", d.liveModel).orEmpty()),
             liveVoice = prefs.getString("live_voice", d.liveVoice).orEmpty(),
             routingMode = prefs.getString("routing_mode", null)
                 ?.let { runCatching { RoutingMode.valueOf(it) }.getOrNull() }
@@ -728,3 +728,30 @@ fun normalizeGeminiVoiceId(id: String): String {
 /** All selectable Gemini voices, with Korean-friendly presets first. */
 fun geminiLiveVoiceIds(): List<String> =
     (KOREAN_TTS_PRESETS.map { it.id } + GEMINI_TTS_VOICES).distinct()
+
+private fun migrateGeminiChatModel(raw: String): String {
+    val clean = raw.trim().removePrefix("models/")
+    return when (clean.lowercase(java.util.Locale.US)) {
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-flash",
+        "gemini-2.0-flash",
+        "gemini-2.0-flash-lite",
+        "gemini-3.1-flash-lite-preview" -> "gemini-3.5-flash-lite"
+        "gemini-2.5-pro",
+        "gemini-3.7-flash" -> "gemini-3.8-flash"
+        "gemini-3.5-flash" -> "gemini-3.6-flash"
+        "gemini-4-argon",
+        "gemini-3-pro-preview" -> "gemini-4-carbon"
+        else -> raw
+    }
+}
+
+private fun migrateGeminiLiveModel(raw: String): String {
+    val clean = raw.trim().removePrefix("models/")
+    return when (clean.lowercase(java.util.Locale.US)) {
+        "gemini-2.5-flash-native-audio-latest",
+        "gemini-3.8-live",
+        "gemini-3.8-live-extended-thinking" -> "gemini-live-1"
+        else -> raw
+    }
+}

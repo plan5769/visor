@@ -1384,7 +1384,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
             if (liveProvider != null) {
                 ModelSheet(
                     title = "Live ($tierLabel) · " + stringResource(R.string.ai_model),
-                    check = liveModelCheck(if (activeLiveSameProvider && activeLiveApiKey.isBlank()) check else liveCheck, liveProvider),
+                    check = liveModelCheck(if (activeLiveSameProvider && activeLiveApiKey.isBlank()) check else liveCheck, liveProvider, isFreeProfile, false),
                     current = activeLiveModel.removePrefix("models/"),
                     emptyLabel = liveProvider.liveDefaultModel.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_default_model, it) },
                     onPick = { id ->
@@ -1474,7 +1474,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                 }
                 ModelSheet(
                     title = "번역 모델 ($tierLabel) · " + stringResource(R.string.ai_model),
-                    check = liveModelCheck(trCheck, trProvider),
+                    check = liveModelCheck(trCheck, trProvider, isFreeProfile, true),
                     current = activeTranslateModel.removePrefix("models/"),
                     emptyLabel = trProvider.liveDefaultModel.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_default_model, it) },
                     onPick = { id ->
@@ -1577,19 +1577,34 @@ private fun TranslateLangSheet(
     }
 }
 
-private val GEMINI_CHAT_FREE = listOf(
-    "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
-    "gemini-3.8-flash",
-    "gemini-3.6-flash",
-    "gemini-4-hydrogen",
-    "gemini-helium",
-)
-private val GEMINI_CHAT_PAID_ONLY = listOf(
-    "gemini-3.1-pro-preview",
-    "gemini-4-neon",
-    "gemini-4-carbon",
-)
+private fun isGeminiPromoEnded(): Boolean =
+    java.time.LocalDate.now(java.time.ZoneOffset.UTC) >= java.time.LocalDate.of(2027, 1, 1)
+
+private fun geminiChatModels(isFreeProfile: Boolean): List<ModelInfo> {
+    val fp = if (isGeminiPromoEnded()) "$1.50 / $7.50" else "$0.75 / $3.75"
+    val free = listOf(
+        ModelInfo("gemini-3.5-flash-lite", if (isFreeProfile) "3.5 Flash-Lite · 무료 (추천)" else "3.5 Flash-Lite · $0.30 / $2.50", 0L),
+        ModelInfo("gemini-3.1-flash-lite", if (isFreeProfile) "3.1 Flash-Lite · 무료 (27년 5월 종료)" else "3.1 Flash-Lite · $0.25 / $1.50 (27년 5월 종료)", 0L),
+        ModelInfo("gemini-3.8-flash", if (isFreeProfile) "3.8 Flash · 무료" else "3.8 Flash · $fp", 0L),
+        ModelInfo("gemini-3.6-flash", if (isFreeProfile) "3.6 Flash · 무료" else "3.6 Flash · $fp", 0L),
+        ModelInfo("gemini-4-hydrogen", if (isFreeProfile) "4 Hydrogen · 무료" else "4 Hydrogen · $1.50 / $7.50", 0L),
+        ModelInfo("gemini-helium", if (isFreeProfile) "Helium · 무료" else "Helium · $1.50 / $7.50", 0L),
+    )
+    if (isFreeProfile) return free
+    return free + listOf(
+        ModelInfo("gemini-3.1-pro-preview", "3.1 Pro Preview · 유료 전용 · $2.00 / $12.00", 0L),
+        ModelInfo("gemini-4-neon", "4 Neon · 유료 전용 · $3.00 / $15.00", 0L),
+        ModelInfo("gemini-4-carbon", "4 Carbon · 유료 전용 · $4.00 / $20.00", 0L),
+    )
+}
+
+private fun geminiLiveModels(isFreeProfile: Boolean, translateOnly: Boolean): List<ModelInfo> {
+    val live1 = ModelInfo("gemini-live-1", if (isFreeProfile) "Live 1 · 무료 (기본 권장)" else "Live 1 · 기본 권장", 0L)
+    val live4 = ModelInfo("gemini-4-live", if (isFreeProfile) "4 Live · 무료" else "4 Live · 오디오 $3.00 / $12.00", 0L)
+    val tr4 = ModelInfo("gemini-4-live-translate", if (isFreeProfile) "4 Live Translate · 통역 전용 (무료)" else "4 Live Translate · 통역 전용 · 오디오 $3.50 / $21.00", 0L)
+    val dup = ModelInfo("gemini-live-duplex-1", if (isFreeProfile) "Live Duplex 1 · 무료 (실험)" else "Live Duplex 1 · 실험", 0L)
+    return if (translateOnly) listOf(tr4, live1, live4) else listOf(live1, live4, dup)
+}
 
 private fun geminiChatModelCheck(
     base: KeyCheck,
@@ -1597,29 +1612,22 @@ private fun geminiChatModelCheck(
     isFreeProfile: Boolean,
 ): KeyCheck {
     if (provider != Provider.GEMINI) return base
-    val allowed = if (isFreeProfile) GEMINI_CHAT_FREE
-        else GEMINI_CHAT_FREE + GEMINI_CHAT_PAID_ONLY
     return when (base) {
-        is KeyCheck.Works -> {
-            val byId = base.models.associate {
-                it.id.removePrefix("models/") to it.created
-            }
-            KeyCheck.Works(allowed.map {
-                ModelInfo(it, it, byId[it] ?: 0L)
-            })
-        }
-        KeyCheck.None -> KeyCheck.Works(
-            allowed.map { ModelInfo(it, it, 0L) }
-        )
+        is KeyCheck.Works, KeyCheck.None -> KeyCheck.Works(geminiChatModels(isFreeProfile))
         else -> base
     }
 }
 
-private fun liveModelCheck(base: KeyCheck, provider: Provider): KeyCheck {
+private fun liveModelCheck(
+    base: KeyCheck,
+    provider: Provider,
+    isFreeProfile: Boolean = false,
+    translateOnly: Boolean = false,
+): KeyCheck {
     val known = provider.knownLiveModels.map { ModelInfo(it, it, 0L) }
     if (provider == Provider.GEMINI) {
         return when (base) {
-            is KeyCheck.Works, KeyCheck.None -> KeyCheck.Works(known)
+            is KeyCheck.Works, KeyCheck.None -> KeyCheck.Works(geminiLiveModels(isFreeProfile, translateOnly))
             else -> base
         }
     }
