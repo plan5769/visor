@@ -359,6 +359,8 @@ object LocalTtsManager {
         }
     }
 
+    @Volatile var lastSynthStats: String = ""
+
     suspend fun synthesize(
         context: Context,
         modelId: String,
@@ -379,19 +381,32 @@ object LocalTtsManager {
                 ?: throw SpeechError("설치된 오프라인 TTS 모델이 없습니다. 설정에서 먼저 다운로드하세요.")
             else -> throw SpeechError("선택한 오프라인 TTS 모델이 설치되어 있지 않습니다.")
         }
+        if (pack.arch == LocalTtsArch.VITS_MIMIC3) {
+            throw SpeechError("현재 내장된 sherpa-onnx 2.0.4는 espeak-ng(dataDir)를 지원하지 않아 VITS Mimic3 모델을 실행할 수 없습니다. Supertonic 3 또는 Supertonic 2를 선택하세요.")
+        }
         val safePitch = pitchMultiplier.coerceIn(0.88f, 1.12f)
         val baseSpeed = (pack.defaultSpeed * speedMultiplier).coerceIn(0.75f, 1.65f)
         val effectiveSpeed = (baseSpeed / safePitch).coerceIn(0.68f, 1.75f)
         val effectiveSteps = if (numStepsOverride in 3..10) numStepsOverride else pack.defaultNumSteps
         val cacheKey = "${pack.id}:${pack.defaultLang}:$baseSpeed:$safePitch:$effectiveSteps:${voiceId.trim().ifEmpty { "0" }}:$cleanText"
-        if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] }?.let { return it }
+        if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] }?.let {
+            lastSynthStats = "cache=hit len=${cleanText.length}"
+            return it
+        }
+        val synthEnterMs = System.currentTimeMillis()
         return withContext(Dispatchers.Default) {
             engineMutex.withLock {
                 coroutineContext.ensureActive()
+                val waitDoneMs = System.currentTimeMillis()
+                val wasLoadedId = loadedPackId
+                val loadStartMs = System.currentTimeMillis()
                 val engine = ensureLoadedLocked(app, pack)
+                val loadMs = System.currentTimeMillis() - loadStartMs
+                val reloaded = wasLoadedId != pack.id
                 val count = engine.numSpeakers().coerceAtLeast(1)
                 runCatching { File(packDir(app, pack.id), SPEAKERS_MARKER).writeText(count.toString()) }
                 val sid = parseLocalSpeakerId(voiceId, count)
+                val genStartMs = System.currentTimeMillis()
                 val audio = try {
                     when (pack.arch) {
                         LocalTtsArch.SUPERTONIC -> {
@@ -416,6 +431,8 @@ object LocalTtsManager {
                     throw SpeechError("오프라인 TTS 합성 실패: ${e.message ?: e.javaClass.simpleName}")
                 }
                 coroutineContext.ensureActive()
+                val genMs = System.currentTimeMillis() - genStartMs
+                lastSynthStats = "cache=miss reloaded=$reloaded lockMs=${waitDoneMs - synthEnterMs} loadMs=$loadMs genMs=$genMs steps=$effectiveSteps len=${cleanText.length}"
                 val samples = audio.samples
                 if (samples.isEmpty()) {
                     val dir = packDir(app, pack.id)
@@ -491,7 +508,7 @@ object LocalTtsManager {
                 }
             }
             numThreads = 4
-            debug = (pack.arch == LocalTtsArch.VITS_MIMIC3)
+            debug = false
             provider = "cpu"
         }
         val ttsConfig = OfflineTtsConfig().apply {
