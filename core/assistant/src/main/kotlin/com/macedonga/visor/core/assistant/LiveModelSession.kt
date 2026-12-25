@@ -241,6 +241,7 @@ internal class LiveModelSession(
     @kotlin.jvm.Volatile internal var onSessionReady: (() -> Unit)? = null
     @kotlin.jvm.Volatile internal var muteInputUntilMs: Long = 0L
     @kotlin.jvm.Volatile private var sentTextModality: Boolean = false
+    private val emptyRepromptedTurns = java.util.Collections.synchronizedSet(HashSet<String>())
     @kotlin.jvm.Volatile private var diagLastInTrAtMs: Long = 0L
     @kotlin.jvm.Volatile private var diagFirstPcmAtMs: Long = 0L
     private val pcmRateRegex = Regex("rate\\s*=\\s*(\\d+)", RegexOption.IGNORE_CASE)
@@ -1756,7 +1757,14 @@ internal class LiveModelSession(
             if (validTail && !closed.get()) {
                 ttsQueue.trySend(Triple(turnId, q, toSpeak))
             } else if (!hadStreamed && a.isEmpty()) {
-                playout.note("Live AI: empty outputTranscription (local TTS skipped)")
+                val isTr = isTranslateSession || isDedicatedTranslate
+                if (!isTr && !closed.get() && emptyRepromptedTurns.add(turnId)) {
+                    val prompt = if (config.locale.language == "ko") "잘 못 들었어요. 다시 말씀해 주세요." else "Could you say that again?"
+                    playout.note("Live AI: empty outputTranscription -> reprompt")
+                    ttsQueue.trySend(Triple(turnId, q, prompt))
+                } else {
+                    playout.note("Live AI: empty outputTranscription (local TTS skipped)")
+                }
             } else if (toSpeak.isNotEmpty() && !validTail) {
                 playout.note("Live AI: skipped short translate tail \"$toSpeak\"")
             }

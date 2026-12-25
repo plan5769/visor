@@ -288,7 +288,11 @@ class Brain(
                 text = retrySaid.replace(VISOR_NOTE, "").trim()
             }
         }
-        check(text.isNotEmpty()) { "the model gave an empty answer" }
+        if (text.isEmpty() && turn.actions.isEmpty()) {
+            val msg = if (locale.language == "ko") "잘 이해하지 못했어요. 다시 말씀해 주세요." else "I didn't catch that. Please say it again."
+            onUsage?.invoke("Brain empty answer -> reprompt")
+            return Reply(msg, turn.remembered, turn.actions, ends = false, heardAudio = usedAudio)
+        }
         Reply(text, turn.remembered, turn.actions, turn.ends, heardAudio = usedAudio)
     }
 
@@ -1327,7 +1331,7 @@ class Brain(
         const val PHONE_TOKENS = 500
         const val SYSTEM_PROMPT =
             "You are Visor, a smart glasses voice assistant. Reply in 1-2 brief, direct spoken sentences in the wearer's language unless asked for details. " +
-                "No markdown, lists, emoji, or status tags. Only claim actions after calling a tool. Put full details in save_memo content."
+                "No markdown, lists, emoji, or status tags. Only claim actions after calling a tool. Put full details in save_memo content. If the transcript is garbled, incomplete, or nonsensical, do not guess or call tools; ask one brief clarifying question to repeat."
         const val PHONE_PROMPT =
             "You are Visor on the user's phone. Reply briefly in plain text in the user's language without markdown, emoji, or status tags. Only claim actions after calling a tool."
         const val REMEMBER_HELP = "Keep a lasting fact about the wearer for later conversations."

@@ -2104,8 +2104,9 @@ class Assistant(
                 val language = l.locale.getDisplayLanguage(Locale.ENGLISH)
                 if (text.isEmpty() || isWakeWordOnly(text)) {
                     say("Heard nothing in $language myself for $interaction")
+                    val allowRetry = markOnce(repromptedTurns, interaction)
                     runTurn(l, interaction) { token ->
-                        speakTurn(l, interaction, "", "Tell the wearer you did not catch the question.", listen = false, turnToken = token)
+                        speakTurn(l, interaction, "", "Tell the wearer you did not catch the question.", listen = allowRetry, turnToken = token)
                     }
                     return@launch
                 }
@@ -2534,7 +2535,10 @@ class Assistant(
         }
         update(turn) { it.copy(question = shownQuestion.ifEmpty { it.question }, answer = diaryText, problem = problem, modelMs = modelMs, remembered = reply.remembered, actions = reply.actions) }
         // Rule 10: do not reopen automatic follow-up listening right after an error.
-        val shouldListen = !reply.ends && problem.isEmpty()
+        val unclearErr = problem.contains("no question was heard", ignoreCase = true) ||
+            problem.contains("empty answer", ignoreCase = true)
+        val retryListen = unclearErr && markOnce(repromptedTurns, interaction)
+        val shouldListen = !reply.ends && (problem.isEmpty() || retryListen)
         if (!shouldListen && problem.isEmpty()) say("The model ended the conversation: the glasses stop listening after this answer")
         // Every tool did what was asked and that is the answer, such as music that now plays: the turn ends without a word.
         val quiet = store.config.value.quietAfterActions && problem.isEmpty() && (!l.sessionTurn || interaction in l.partnerTurns) &&
@@ -4581,6 +4585,13 @@ class Assistant(
         val interaction = parts.subList(1, parts.size - 2).joinToString("_")
         update(link?.typedOf?.get(interaction) ?: interaction) { it.copy(playedMs = pcm / PCM_BYTES_PER_MS) }
         if (pcm < (ms - PLAYED_SLACK_MS) * PCM_BYTES_PER_MS) say("The glasses played only ${pcm / PCM_BYTES_PER_MS} ms of $ms ms")
+    }
+
+    private val repromptedTurns = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
+    private fun markOnce(set: MutableSet<String>, key: String): Boolean = synchronized(set) {
+        if (key.isEmpty() || !set.add(key)) return false
+        if (set.size > 256) set.iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
+        true
     }
 
     private fun fallback(locale: Locale): String {
