@@ -411,9 +411,9 @@ class Brain(
         val recent = past.takeLast(5)
         return when {
             c.provider == Provider.CLAUDE -> claude(c, model, system, recent, question, image, tokens, search, turn, readTimeoutMs = if (image != null) 13_000 else 7_000)
-            c.provider == Provider.CHATGPT -> responses(c, model, system, recent, question, image, audio, tokens, search, turn)
+            c.provider == Provider.CHATGPT -> responses(c, model, system, recent, question, image, audio, tokens, search, turn, readTimeoutMs = if (image != null) 13_000 else 7_000)
             c.provider.search == WebSearch.GEMINI -> gemini(c, model, system, recent, question, image, audio, tokens, search, turn)
-            search && c.provider.search == WebSearch.RESPONSES -> responses(c, model, system, recent, question, image, audio, tokens, true, turn)
+            search && c.provider.search == WebSearch.RESPONSES -> responses(c, model, system, recent, question, image, audio, tokens, true, turn, readTimeoutMs = if (image != null) 13_000 else 7_000)
             else -> openAi(c, model, system, recent, question, image, audio, tokens, turn, if (search) chatSearch(c.provider) else null, readTimeoutMs = if (image != null) 13_000 else 7_000)
         }
     }
@@ -743,7 +743,7 @@ class Brain(
      */
     private suspend fun responses(
         c: AssistantConfig, model: String, system: String, past: List<Exchange>, question: String, image: ByteArray?,
-        audio: ByteArray?, tokens: Int, search: Boolean, turn: Turn?,
+        audio: ByteArray?, tokens: Int, search: Boolean, turn: Turn?, readTimeoutMs: Int = 45_000,
     ): String {
         val input = JSONArray()
         for (e in past) {
@@ -767,15 +767,38 @@ class Brain(
         }
         fun body() = JSONObject().put("model", model).put("instructions", system).put("input", input).put("store", false)
             .apply { tools().takeIf { it.length() > 0 }?.let { put("tools", it) } }
+        val budgetMs = if (readTimeoutMs <= 15_000) (if (image != null) 20_000L else 14_500L) else readTimeoutMs.toLong()
+        val turnDeadlineMs = System.currentTimeMillis() + budgetMs
+        fun roundTimeoutMs(): Int {
+            val rem = turnDeadlineMs - System.currentTimeMillis()
+            if (rem < 1_000L) throw java.net.SocketTimeoutException("turn budget exhausted")
+            val cap = if (image != null || turn?.photo != null) maxOf(readTimeoutMs, 13_000) else readTimeoutMs
+            return rem.coerceIn(1_000L, cap.toLong()).toInt()
+        }
         var said = ""
-        repeat(MAX_TOOL_ROUNDS) {
+        repeat(MAX_TOOL_ROUNDS) { roundIdx ->
+            val callT0 = System.currentTimeMillis()
+            val curTimeout = roundTimeoutMs()
             val answer = try {
-                respond(c, body(), tokens)
+                respond(c, body(), tokens, readTimeoutMs = curTimeout)
+            } catch (io: java.io.IOException) {
+                onUsage?.invoke("Brain err: ${c.provider.name}/$model r=$roundIdx ${io.javaClass.simpleName}: ${io.message?.take(100)}")
+                throw io
             } catch (error: IllegalStateException) {
-                if (!plan || PLAN_FLAT in refused || functions.isEmpty() || !NAMESPACE_REFUSED.containsMatchIn(error.message.orEmpty())) throw error
+                if (error is kotlin.coroutines.cancellation.CancellationException) throw error
+                if (!plan || PLAN_FLAT in refused || functions.isEmpty() || !NAMESPACE_REFUSED.containsMatchIn(error.message.orEmpty())) {
+                    onUsage?.invoke("Brain err: ${c.provider.name}/$model r=$roundIdx ${error.javaClass.simpleName}: ${error.message?.take(100)}")
+                    throw error
+                }
                 refused += PLAN_FLAT
-                respond(c, body(), tokens)
+                respond(c, body(), tokens, readTimeoutMs = roundTimeoutMs())
             }
+            val callMs = System.currentTimeMillis() - callT0
+            val u = answer.optJSONObject("usage")
+            val pTok = u?.optInt("input_tokens", 0) ?: 0
+            val cTok = u?.optInt("output_tokens", 0) ?: 0
+            val tTok = u?.optInt("total_tokens", 0) ?: (pTok + cTok)
+            onUsage?.invoke("Brain tokens (${c.provider.name}/$model): src=resp in=$pTok out=$cTok tot=$tTok ms=$callMs r=$roundIdx img=${image != null || turn?.photo != null} srch=$search")
             val items = answer.optJSONArray("output")?.objects().orEmpty()
             val text = items.filter { it.optString("type") == "message" }
                 .flatMap { it.optJSONArray("content")?.objects().orEmpty() }
@@ -805,13 +828,13 @@ class Brain(
      * its encrypted reasoning comes back for the next round; a model that does not reason refuses both, and is then
      * asked without them.
      */
-    private suspend fun respond(c: AssistantConfig, body: JSONObject, tokens: Int): JSONObject {
+    private suspend fun respond(c: AssistantConfig, body: JSONObject, tokens: Int, readTimeoutMs: Int = 45_000): JSONObject {
         val plan = c.provider == Provider.CHATGPT
         val url = c.api.trimEnd('/') + "/responses"
         val key = (if (plan) "plan " else "$url ") + body.optString("model")
         // The plan takes no length limit; it sets its own.
         if (!plan) body.put("max_output_tokens", tokens + THINKING_TOKENS)
-        val call: suspend (JSONObject) -> JSONObject = if (plan) chatGpt::respond else { b -> ApiKeyFailover.execute(c) { k -> post(url, bearerHeaders(k), b) } }
+        val call: suspend (JSONObject) -> JSONObject = if (plan) chatGpt::respond else { b -> ApiKeyFailover.execute(c) { k -> post(url, bearerHeaders(k), b, readTimeoutMs = readTimeoutMs) } }
         if (key in refused) return call(body)
         return try {
             call(reasoned(JSONObject(body.toString())))

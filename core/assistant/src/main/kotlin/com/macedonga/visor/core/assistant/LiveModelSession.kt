@@ -1187,8 +1187,10 @@ internal class LiveModelSession(
                     }
                 }
                 outTrLog?.let(playout::note)
-                appendAssistantTranscript(delta, replace = false)
-                if (useLocalTts) enqueueLocalTtsDelta(delta)
+                if (!sentTextModality) {
+                    appendAssistantTranscript(delta, replace = false)
+                    if (useLocalTts) enqueueLocalTtsDelta(delta)
+                }
             }
             sc.optJSONObject("modelTurn")?.optJSONArray("parts")?.objects()?.forEach { part ->
                 val textPart = part.optString("text")
