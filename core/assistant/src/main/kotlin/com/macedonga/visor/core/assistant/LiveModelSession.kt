@@ -107,7 +107,7 @@ internal class LiveModelSession(
     private val protocol = liveProtocolFor(provider, model)
     private val isDedicatedTranslate = "translate" in model.lowercase()
     private val useOfflineSttTranslate =
-        offlineSttContext != null && offlineSttLocale != null && offlineTranslator != null && localSynthesizer != null
+        config.translateOfflineStt && offlineSttContext != null && offlineSttLocale != null && offlineTranslator != null && localSynthesizer != null
     private val useLocalTts = (useOfflineSttTranslate || isLocalLiveVoice(config.liveVoice)) && localSynthesizer != null
     internal val isUsingLocalTts: Boolean get() = useLocalTts
     private var vadWasSpeech = false
