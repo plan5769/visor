@@ -291,9 +291,10 @@ class Brain(
         if (text.isEmpty() && turn.actions.isEmpty()) {
             val msg = if (locale.language == "ko") "잘 이해하지 못했어요. 다시 말씀해 주세요." else "I didn't catch that. Please say it again."
             onUsage?.invoke("Brain empty answer -> reprompt")
-            return Reply(msg, turn.remembered, turn.actions, ends = false, heardAudio = usedAudio)
+            Reply(msg, turn.remembered, turn.actions, false, heardAudio = usedAudio)
+        } else {
+            Reply(text, turn.remembered, turn.actions, turn.ends, heardAudio = usedAudio)
         }
-        Reply(text, turn.remembered, turn.actions, turn.ends, heardAudio = usedAudio)
     }
 
     /** One sentence for the wearer, in [locale]'s language, written from [what]; outside the conversation. */
