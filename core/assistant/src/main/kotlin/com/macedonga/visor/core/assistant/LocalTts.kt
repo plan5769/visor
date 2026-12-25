@@ -348,10 +348,6 @@ object LocalTtsManager {
         }
     }
 
-    @Volatile
-    var lastTimingStats: String = ""
-        private set
-
     private val pcmCache = object : java.util.LinkedHashMap<String, SpeechPcm>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SpeechPcm>?): Boolean = size > 24
     }
@@ -454,12 +450,8 @@ object LocalTtsManager {
                             "d=$dCount, koLang=$koLang, koDict=$koDict, phondata=$pData)"
                     )
                 }
-                val synthMs = System.currentTimeMillis() - synthStartMs
                 val rate = audio.sampleRate.takeIf { it > 0 } ?: 44_100
-                val pcmOut = applySoftTail(floatToPcm16(normalizeForGlasses(applyPitchShift(samples, safePitch))), rate)
-                val durMs = (pcmOut.size * 1000L) / rate.coerceAtLeast(1)
-                lastTimingStats = "lock=${lockWaitMs}ms load=${loadMs}ms(reload=${!wasLoaded}) synth=${synthMs}ms steps=$effectiveSteps dur=${durMs}ms"
-                SpeechPcm(pcmOut, rate).also { pcm ->
+                SpeechPcm(applySoftTail(floatToPcm16(normalizeForGlasses(applyPitchShift(samples, safePitch))), rate), rate).also { pcm ->
                     if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] = pcm }
                 }
             }
