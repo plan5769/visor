@@ -2177,7 +2177,7 @@ class Assistant(
         record(TurnRecord(interaction, started, transcript))
         say("${claim.app} answers $interaction")
         setPhase(l, AssistantPhase.THINKING)
-        val waiting = scope.launch { if (directCamera == null) holdOn(l, interaction, turnToken) }.also { if (directCamera == null) registerHoldOn(turnToken, it) }
+        val waiting = scope.launch { holdOn(l, interaction, turnToken) }.also { registerHoldOn(turnToken, it) }
         val budget = (processingTimeoutS() ?: FACTORY_PROCESSING_S) * 1000 - DELIVERY_MS
         val reply = try {
             isToolInFlight = true
