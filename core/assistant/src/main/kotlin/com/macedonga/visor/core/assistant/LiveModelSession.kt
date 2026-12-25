@@ -217,7 +217,9 @@ internal class LiveModelSession(
         key = fb.effectiveLiveKey
         api = fb.effectiveLiveApi
         isFreeGeminiKey = false
-        playout.note("Live AI: 무료 한도 소진($detail) → 유료 자동 전환 ($nextModel)")
+        playout.note("Live AI: 무료 한도 소진 → 유료 자동 전환 ($nextModel)")
+        playout.note("Live AI quota detail: ${detail.take(220)}")
+        if (detail.length > 220) playout.note("Live AI quota tail: ${detail.takeLast(220)}")
         connect(resuming = readyDeferred.isCompleted)
         return true
     }
