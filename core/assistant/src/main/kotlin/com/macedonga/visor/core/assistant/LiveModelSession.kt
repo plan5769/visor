@@ -567,6 +567,8 @@ internal class LiveModelSession(
         idleTurnJob?.cancel()
         localTtsJob?.cancel()
         localTtsJob = null
+        pendingTtsText.setLength(0)
+        while (ttsQueue.tryReceive().isSuccess) { /* drain stale chunks */ }
         ttsWorkerJob?.cancel()
         ttsWorkerJob = null
         ttsQueue.close()
@@ -1750,6 +1752,8 @@ internal class LiveModelSession(
         idleTurnJob?.cancel()
         localTtsJob?.cancel()
         localTtsJob = null
+        pendingTtsText.setLength(0)
+        while (ttsQueue.tryReceive().isSuccess) { /* drain stale chunks */ }
         while (ttsQueue.tryReceive().isSuccess) Unit
         val interruptedQ = synchronized(stateLock) {
             pendingTtsText.setLength(0)

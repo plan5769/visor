@@ -2390,7 +2390,7 @@ class Assistant(
         if (live != null) say("Answering with the Live view's picture")
         val partner = interaction in l.partnerTurns
         val rawCommandText = transcript.ifBlank { fallbackTranscript }
-        val directCamera = matchCameraKeyword(rawCommandText, spoken(l))
+        val directCamera = matchCameraKeyword(rawCommandText, spoken(l)) ?: matchCameraKeyword(withoutCustomWake(rawCommandText), spoken(l))
         val alwaysPhoto = store.config.value.alwaysPhoto
         val visualQuestion = directCamera == null && (live != null || (store.config.value.vision &&
             (alwaysPhoto || visual.glassesCaptured || visual.glassesWantImage || KoreanTurnPolicy.isKoreanVisualRequest(rawCommandText) || isVisualAnalysisRequest(rawCommandText) || (!partner && audio == null && soundsVisual(transcript)))))
@@ -3626,7 +3626,7 @@ class Assistant(
                         runCatching {
                             val cfgPitch = store.config.value.translatePitch.coerceIn(0.90f, 1.10f)
                             val cfgSpeed = if (_translateMode.value && !isLocalTtsTurn) store.config.value.translateSpeed.coerceIn(0.85f, 1.25f) else 1.0f
-                            if (track.playbackParams.speed != cfgSpeed || track.playbackParams.pitch != cfgPitch) {
+                            if (!isLocalTtsTurn && (track.playbackParams.speed != cfgSpeed || track.playbackParams.pitch != cfgPitch)) {
                                 runCatching {
                                     track.playbackParams = android.media.PlaybackParams().setSpeed(cfgSpeed).setPitch(cfgPitch)
                                 }

@@ -1484,7 +1484,7 @@ internal fun matchCameraKeyword(question: String, locale: Locale = Locale.getDef
         .trimEnd('.', '!', '?', '~', '。', '！', '？')
         .trim()
         .replace(CAMERA_WORD_SPACES, " ")
-        .replace(CAMERA_WAKE_PREFIX, "")
+        .replace(CAMERA_WAKE_PREFIX, "").replace(Regex("""^(?:\d+\s*m|헤이|하이|메타|에미터)\s+"""), "")
         .trim()
     if (words.isEmpty()) return null
     when (words) {

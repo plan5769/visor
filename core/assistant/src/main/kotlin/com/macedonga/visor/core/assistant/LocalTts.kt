@@ -14,6 +14,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.Normalizer
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.coroutineContext
@@ -408,13 +409,19 @@ object LocalTtsManager {
                             engine.generateWithConfig(cleanText, genConfig)
                         }
                         LocalTtsArch.VITS_MIMIC3 -> {
+                            val nfdText = Normalizer.normalize(cleanText, Normalizer.Form.NFD)
+                            val strippedNfd = Normalizer.normalize(
+                                cleanText.replace(Regex("""[^\p{L}\p{N}\s]"""), " ").trim(),
+                                Normalizer.Form.NFD,
+                            )
                             val candidates = listOf(
+                                nfdText to effectiveSpeed,
                                 cleanText to effectiveSpeed,
+                                nfdText to 1.0f,
+                                strippedNfd to 1.0f,
                                 cleanText to 1.0f,
-                                cleanText.replace(Regex("""[^\p{L}\p{N}\s]"""), " ").trim() to 1.0f,
-                                "안녕하세요" to 1.0f,
                             ).filter { it.first.isNotEmpty() }.distinct()
-                            var chosen = engine.generate(cleanText, sid, effectiveSpeed)
+                            var chosen = engine.generate(nfdText, 0, effectiveSpeed)
                             for ((candText, candSpeed) in candidates) {
                                 if (chosen.samples.isNotEmpty()) break
                                 chosen = engine.generate(candText, 0, candSpeed)
@@ -431,6 +438,26 @@ object LocalTtsManager {
                 coroutineContext.ensureActive()
                 val samples = audio.samples
                 if (samples.isEmpty()) {
+                    if (pack.arch == LocalTtsArch.VITS_MIMIC3) {
+                        val alt = LocalTtsCatalog.packs.firstOrNull { it.arch == LocalTtsArch.SUPERTONIC && isInstalled(app, it) }
+                        if (alt != null) {
+                            val altEngine = ensureLoadedLocked(app, alt)
+                            val altGen = GenerationConfig().apply {
+                                this.sid = 0
+                                this.speed = baseSpeed
+                                this.numSteps = alt.defaultNumSteps
+                                this.extra = mapOf("lang" to alt.defaultLang, "num_steps" to alt.defaultNumSteps.toString(), "silence_duration" to "0.3")
+                            }
+                            val altAudio = altEngine.generateWithConfig(cleanText, altGen)
+                            if (altAudio.samples.isNotEmpty()) {
+                                val altRate = altAudio.sampleRate.takeIf { it > 0 } ?: 44_100
+                                return@withLock SpeechPcm(
+                                    applySoftTail(floatToPcm16(normalizeForGlasses(applyPitchShift(altAudio.samples, safePitch))), altRate),
+                                    altRate,
+                                )
+                            }
+                        }
+                    }
                     val dir = packDir(app, pack.id)
                     val hasModel = File(dir, "ko_KO-kss_low.onnx").exists()
                     val hasTokens = File(dir, "tokens.txt").exists()
