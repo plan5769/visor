@@ -258,7 +258,7 @@ internal fun opusDurationUs(packet: ByteArray): Long {
 }
 
 /** 16-bit mono PCM and its sample rate. */
-class SpeechPcm(val samples: ShortArray, val rate: Int)
+class SpeechPcm(val samples: ShortArray, val rate: Int, val gainStats: String = "", val synthStats: String = "")
 
 /** 16-bit PCM or 32-bit float WAV, mixed down to mono. Some engines and services leave the data size unset, so it runs to the end. */
 internal fun parseWav(bytes: ByteArray): SpeechPcm {

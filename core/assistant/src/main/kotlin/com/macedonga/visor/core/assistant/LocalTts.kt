@@ -144,8 +144,11 @@ internal fun applyPitchShift(samples: FloatArray, pitch: Float): FloatArray {
     }
 }
 
-internal fun normalizeForGlasses(samples: FloatArray): FloatArray {
-    if (samples.isEmpty()) return samples
+internal fun normalizeForGlasses(samples: FloatArray): FloatArray =
+    normalizeForGlassesWithStats(samples).first
+
+internal fun normalizeForGlassesWithStats(samples: FloatArray): Pair<FloatArray, String> {
+    if (samples.isEmpty()) return samples to "empty"
     var peak = 0f
     var activeSumSq = 0.0
     var activeCount = 0
@@ -158,17 +161,17 @@ internal fun normalizeForGlasses(samples: FloatArray): FloatArray {
         }
     }
     if (peak < 0.01f || activeCount == 0) {
-        LocalTtsManager.lastGainStats = String.format(Locale.US, "pk=%.2f g=1.00(quiet)", peak)
-        return samples
+        val st = String.format(Locale.US, "pk=%.2f g=1.00(quiet)", peak)
+        return samples to st
     }
     val activeRms = kotlin.math.sqrt(activeSumSq / activeCount).toFloat()
     val gain = (0.20f / activeRms.coerceAtLeast(0.015f)).coerceIn(0.5f, 6.0f)
-    LocalTtsManager.lastGainStats = String.format(Locale.US, "pk=%.2f rms=%.2f g=%.2f(rms)", peak, activeRms, gain)
-    if (gain in 0.98f..1.02f && peak <= 0.78f) return samples
+    val st = String.format(Locale.US, "pk=%.2f rms=%.2f g=%.2f(rms)", peak, activeRms, gain)
+    if (gain in 0.98f..1.02f && peak <= 0.78f) return samples to st
     val thr = 0.78f
     val ceil = 0.95f
     val knee = ceil - thr
-    return FloatArray(samples.size) { i ->
+    val out = FloatArray(samples.size) { i ->
         val x = samples[i] * gain
         val ax = kotlin.math.abs(x)
         if (ax <= thr) {
@@ -178,6 +181,7 @@ internal fun normalizeForGlasses(samples: FloatArray): FloatArray {
             if (x < 0f) -y else y
         }
     }
+    return out to st
 }
 
 internal fun floatToPcm16(samples: FloatArray): ShortArray {
@@ -386,8 +390,9 @@ object LocalTtsManager {
         val effectiveSteps = if (numStepsOverride in 3..10) numStepsOverride else pack.defaultNumSteps
         val cacheKey = "${pack.id}:${pack.defaultLang}:$baseSpeed:$safePitch:$effectiveSteps:${voiceId.trim().ifEmpty { "0" }}:$cleanText"
         if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] }?.let {
-            lastSynthStats = "cache=hit len=${cleanText.length}"
-            return it
+            val st = "cache=hit len=${cleanText.length}"
+            lastSynthStats = st
+            return SpeechPcm(it.samples, it.rate, it.gainStats, st)
         }
         val synthEnterMs = System.currentTimeMillis()
         return withContext(Dispatchers.Default) {
@@ -427,13 +432,16 @@ object LocalTtsManager {
                 }
                 coroutineContext.ensureActive()
                 val genMs = System.currentTimeMillis() - genStartMs
-                lastSynthStats = "cache=miss reloaded=$reloaded lockMs=${waitDoneMs - synthEnterMs} loadMs=$loadMs genMs=$genMs steps=$effectiveSteps len=${cleanText.length}"
+                val synthStats = "cache=miss reloaded=$reloaded lockMs=${waitDoneMs - synthEnterMs} loadMs=$loadMs genMs=$genMs steps=$effectiveSteps len=${cleanText.length}"
+                lastSynthStats = synthStats
                 val samples = audio.samples
                 if (samples.isEmpty()) {
                     throw SpeechError("오프라인 TTS가 빈 오디오를 반환했습니다 (pack=${pack.id}, sid=$sid, nSpk=$count)")
                 }
                 val rate = audio.sampleRate.takeIf { it > 0 } ?: 44_100
-                SpeechPcm(applySoftTail(floatToPcm16(normalizeForGlasses(applyPitchShift(samples, safePitch))), rate), rate).also { pcm ->
+                val (normSamples, gainStats) = normalizeForGlassesWithStats(applyPitchShift(samples, safePitch))
+                lastGainStats = gainStats
+                SpeechPcm(applySoftTail(floatToPcm16(normSamples), rate), rate, gainStats, synthStats).also { pcm ->
                     if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] = pcm }
                 }
             }

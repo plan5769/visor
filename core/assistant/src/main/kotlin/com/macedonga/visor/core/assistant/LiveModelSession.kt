@@ -391,7 +391,7 @@ internal class LiveModelSession(
                     if (muteMs > 0L) {
                         muteInputUntilMs = maxOf(muteInputUntilMs, System.currentTimeMillis() + muteMs)
                     }
-                    playout.note("Live AI: local TTS (${text.length} chars, ${pcm.rate}Hz, ${LocalTtsManager.lastGainStats}, mute=${muteMs}ms)")
+                    playout.note("Live AI: local TTS (${text.length} chars, ${pcm.rate}Hz, ${pcm.gainStats.ifBlank { LocalTtsManager.lastGainStats }}, mute=${muteMs}ms)")
                     playout.pushAudio(turnId, pcm.samples, pcm.rate, q, text)
                 } catch (cancel: CancellationException) {
                     throw cancel

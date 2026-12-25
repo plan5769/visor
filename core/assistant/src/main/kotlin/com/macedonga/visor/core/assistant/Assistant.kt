@@ -3459,7 +3459,15 @@ class Assistant(
                     null
                 } else if (cur != null && !cur.closing && cur.turnId == turnId && !cur.interrupted) {
                     if (question.isNotEmpty()) cur.question = question
-                    if (answer.isNotEmpty()) cur.answer = answer
+                    val norm = answer.trim()
+                    if (norm.isNotEmpty()) {
+                        val prevA = cur.answer.trim()
+                        cur.answer = when {
+                            prevA.isEmpty() || norm.startsWith(prevA) -> norm
+                            prevA.startsWith(norm) -> prevA
+                            else -> "$prevA $norm"
+                        }
+                    }
                     cur
                 } else {
                     cur?.let { prev ->
@@ -4211,7 +4219,7 @@ class Assistant(
                 val encStartMs = System.currentTimeMillis()
                 val encoded = voice.encode(audio)
                 val encMs = System.currentTimeMillis() - encStartMs
-                say("Speech: ${text.length} characters from local ${c.localTtsModel.ifBlank { "auto" }} (sid=${c.localTtsVoice.ifBlank { "0" }}, ${LocalTtsManager.lastSynthStats}, encMs=$encMs)")
+                say("Speech: ${text.length} characters from local ${c.localTtsModel.ifBlank { "auto" }} (sid=${c.localTtsVoice.ifBlank { "0" }}, ${audio.synthStats}, encMs=$encMs)")
                 return encoded
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -4343,7 +4351,7 @@ class Assistant(
                 val encStartMs = System.currentTimeMillis()
                 val packets = voice.encode(firstPcm)
                 val encMs = System.currentTimeMillis() - encStartMs
-                say("Speech: ${text.length} characters from local ${c.localTtsModel.ifBlank { "auto" }} (sid=${c.localTtsVoice.ifBlank { "0" }}, ${LocalTtsManager.lastSynthStats}, encMs=$encMs)")
+                say("Speech: ${text.length} characters from local ${c.localTtsModel.ifBlank { "auto" }} (sid=${c.localTtsVoice.ifBlank { "0" }}, ${firstPcm.synthStats}, encMs=$encMs)")
                 stream(l, interaction, transcript, text, packets, complete, listen, card, diaryTurnId, turnToken, isLive)
                 return packets.sumOf { it.durationUs } / 1000
             }
@@ -4397,7 +4405,7 @@ class Assistant(
                 }
                 mux.send(s0, header, messageType = MT_STREAM_HEADER); headerSent = true
                 setPhase(l, AssistantPhase.SPEAKING)
-                say("Speech: streaming ${text.length} characters (${chunks.size} chunks) from local ${c.localTtsModel.ifBlank { "auto" }} (sid=${c.localTtsVoice.ifBlank { "0" }}, ${LocalTtsManager.lastSynthStats})")
+                say("Speech: streaming ${text.length} characters (${chunks.size} chunks) from local ${c.localTtsModel.ifBlank { "auto" }} (sid=${c.localTtsVoice.ifBlank { "0" }}, ${firstPcm.synthStats})")
                 pendingPackets.addAll(encoder.encode(firstPcm.samples)); flushPairs(false)
                 var chunkIdx = 1
                 for (res in pcmChannel) {
