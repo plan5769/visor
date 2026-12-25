@@ -721,7 +721,7 @@ internal class LiveModelSession(
         val instructions = systemPromptOverride?.takeIf { it.isNotBlank() }
             ?: if (isLiveTranslate) {
                 "Translate spoken speech naturally and accurately into Korean. " +
-                    "Preserve the speaker's tone and meaning without commentary or greetings."
+                    "Preserve the speaker's tone and meaning without commentary, greetings, or standalone fillers/interjections (such as 음, 아, 오, 에, 응, あの, うん)."
             } else {
                 toolset.instructions
             }

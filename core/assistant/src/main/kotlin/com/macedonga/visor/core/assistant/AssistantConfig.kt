@@ -98,7 +98,7 @@ data class AssistantConfig(
     val translateTargetLang: String = "ko-KR",
     val translateOfflineStt: Boolean = true,
     val diagWavEnabled: Boolean = false,
-    val translateSpeed: Float = 1.0f,
+    val translateSpeed: Float = 1.15f,
     val translatePitch: Float = 1.0f,
 ) {
     /** True when the auxiliary OCI / custom OpenAI-compatible server URL is configured. */
