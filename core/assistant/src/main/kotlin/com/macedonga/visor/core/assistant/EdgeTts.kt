@@ -39,15 +39,9 @@ data class EdgeVoicePreset(
 )
 
 val EDGE_KOREAN_VOICES: List<EdgeVoicePreset> = listOf(
-    EdgeVoicePreset("ko-KR-SunHiNeural", "선희 · 자연스러운 여성 (기본)", "가장 자연스럽고 안정적인 표준 여성 톤"),
-    EdgeVoicePreset("ko-KR-InJoonNeural", "인준 · 자연스러운 남성", "또렷하고 친근한 표준 남성 톤"),
-    EdgeVoicePreset("ko-KR-HyunsuMultilingualNeural", "현수 · 다국어 남성", "한·영 혼용 발음이 자연스러운 남성 톤"),
-    EdgeVoicePreset("ko-KR-JiMinNeural", "지민 · 밝은 여성", "경쾌하고 또렷한 젊은 여성 톤"),
-    EdgeVoicePreset("ko-KR-SeoHyeonNeural", "서현 · 차분한 여성", "부드럽고 단정한 안내 여성 톤"),
-    EdgeVoicePreset("ko-KR-YuJinNeural", "유진 · 친근한 여성", "따뜻하고 편안한 대화형 여성 톤"),
-    EdgeVoicePreset("ko-KR-BongJinNeural", "봉진 · 중저음 남성", "묵직하고 신뢰감 있는 남성 톤"),
-    EdgeVoicePreset("ko-KR-GookMinNeural", "국민 · 활기찬 남성", "명료하고 힘 있는 안내 남성 톤"),
-    EdgeVoicePreset("ko-KR-SoonBokNeural", "순복 · 온화한 여성", "차분하고 부드러운 중년 여성 톤"),
+    EdgeVoicePreset("ko-KR-SunHiNeural", "선희 · 자연스러운 여성 (기본)", "Read Aloud 지원 · 가장 자연스럽고 안정적인 표준 여성 톤"),
+    EdgeVoicePreset("ko-KR-InJoonNeural", "인준 · 자연스러운 남성", "Read Aloud 지원 · 또렷하고 친근한 표준 남성 톤"),
+    EdgeVoicePreset("ko-KR-HyunsuMultilingualNeural", "현수 · 다국어 남성", "Read Aloud 지원 · 한·영 혼용 발음이 자연스러운 남성 톤"),
 )
 
 fun edgeKoreanVoicePreset(id: String): EdgeVoicePreset? =
@@ -390,13 +384,26 @@ object EdgeTtsClient {
         val cleaned = escapeXml(text.trim())
         if (cleaned.isBlank()) throw SpeechError("Edge TTS text is empty")
         val targetVoice = voice.trim().ifBlank { DEFAULT_EDGE_KOREAN_VOICE }
-        try {
-            requestMp3Once(cleaned, targetVoice, formatRate(speed), formatPitch(pitch))
+        val rateStr = formatRate(speed)
+        val pitchStr = formatPitch(pitch)
+        suspend fun runForVoice(v: String): ByteArray = try {
+            requestMp3Once(cleaned, v, rateStr, pitchStr)
         } catch (e: EdgeHttp403Exception) {
             if (EdgeTtsDrm.adjustClockSkewFromDateHeader(e.dateHeader)) {
-                requestMp3Once(cleaned, targetVoice, formatRate(speed), formatPitch(pitch))
+                requestMp3Once(cleaned, v, rateStr, pitchStr)
             } else {
                 throw SpeechError("Edge TTS rejected request (403)")
+            }
+        }
+        return@withContext try {
+            runForVoice(targetVoice)
+        } catch (e: SpeechError) {
+            val isUnsupportedVoice = e.message?.contains("1007", ignoreCase = true) == true &&
+                !targetVoice.equals(DEFAULT_EDGE_KOREAN_VOICE, ignoreCase = true)
+            if (isUnsupportedVoice) {
+                runForVoice(DEFAULT_EDGE_KOREAN_VOICE)
+            } else {
+                throw e
             }
         }
     }

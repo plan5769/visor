@@ -566,7 +566,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                             ValueRow(
                                 stringResource(R.string.ai_tts_voice),
                                 edgeKoreanVoiceLabel(config.edgeTtsVoice),
-                                sub = edgePreset?.tone ?: "Edge 무료 신경망 한국어 9종 · 미리듣기 가능",
+                                sub = edgePreset?.tone ?: "Edge 무료 신경망 한국어 3종 · 미리듣기 가능",
                                 onClick = { sheet = "edge_tts_voice" },
                             )
                         } else {
@@ -1166,7 +1166,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                         ValueRow(
                             "Edge 무료 신경망 보이스",
                             edgeKoreanVoiceLabel(config.edgeTtsVoice),
-                            sub = edgePreset?.tone ?: "한국어 9종 · API 키 불필요 · 오프라인 시 내장 TTS 자동 전환",
+                            sub = edgePreset?.tone ?: "한국어 3종 · API 키 불필요 · 오프라인 시 내장 TTS 자동 전환",
                             onClick = { sheet = "edge_tts_voice" },
                         )
                     } else null,

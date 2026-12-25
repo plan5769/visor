@@ -95,7 +95,7 @@ internal fun EdgeTtsVoiceSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("Edge 무료 신경망 보이스 (9종)", style = MaterialTheme.typography.titleLarge)
+            Text("Edge 무료 신경망 보이스 (3종)", style = MaterialTheme.typography.titleLarge)
             Text(
                 "API 키나 별도 서버 없이 앱에서 직접 Microsoft Edge 한국어 신경망 음성을 합성합니다. 오프라인일 때는 내장 Supertonic으로 자동 전환됩니다.",
                 style = MaterialTheme.typography.bodySmall,
