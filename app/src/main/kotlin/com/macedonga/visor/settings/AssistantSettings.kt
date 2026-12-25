@@ -1313,7 +1313,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
             val lines = sheet == "lines"
             ModelSheet(
                 title = stringResource(if (lines) R.string.ai_lines_model else R.string.ai_model) + " ($tierLabel)",
-                check = check,
+                check = geminiChatModelCheck(check, config.provider, isFreeProfile),
                 current = if (lines) activeChatLinesModel else activeChatModel,
                 emptyLabel = if (lines) stringResource(R.string.ai_same_model)
                     else config.provider.defaultModel.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_default_model, modelWords(it)) },
@@ -1577,8 +1577,52 @@ private fun TranslateLangSheet(
     }
 }
 
+private val GEMINI_CHAT_FREE = listOf(
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-4-hydrogen",
+    "gemini-helium",
+)
+private val GEMINI_CHAT_PAID_ONLY = listOf(
+    "gemini-3.1-pro-preview",
+    "gemini-4-neon",
+    "gemini-4-carbon",
+)
+
+private fun geminiChatModelCheck(
+    base: KeyCheck,
+    provider: Provider,
+    isFreeProfile: Boolean,
+): KeyCheck {
+    if (provider != Provider.GEMINI) return base
+    val allowed = if (isFreeProfile) GEMINI_CHAT_FREE
+        else GEMINI_CHAT_FREE + GEMINI_CHAT_PAID_ONLY
+    return when (base) {
+        is KeyCheck.Works -> {
+            val byId = base.models.associate {
+                it.id.removePrefix("models/") to it.created
+            }
+            KeyCheck.Works(allowed.map {
+                ModelInfo(it, it, byId[it] ?: 0L)
+            })
+        }
+        KeyCheck.None -> KeyCheck.Works(
+            allowed.map { ModelInfo(it, it, 0L) }
+        )
+        else -> base
+    }
+}
+
 private fun liveModelCheck(base: KeyCheck, provider: Provider): KeyCheck {
     val known = provider.knownLiveModels.map { ModelInfo(it, it, 0L) }
+    if (provider == Provider.GEMINI) {
+        return when (base) {
+            is KeyCheck.Works, KeyCheck.None -> KeyCheck.Works(known)
+            else -> base
+        }
+    }
     return when (base) {
         is KeyCheck.Works -> {
             val seen = HashSet<String>()

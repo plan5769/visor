@@ -319,7 +319,7 @@ class Brain(
         lastTranslateAtMs = now
         val c = ready()
         val fastModel = when {
-            c.provider == Provider.GEMINI -> c.linesModel.ifBlank { "gemini-2.5-flash-lite" }
+            c.provider == Provider.GEMINI -> c.linesModel.ifBlank { "gemini-3.5-flash-lite" }
             else -> c.linesModel.ifBlank { c.answerModel }
         }
         val sys = "Translate from $sourceLang into natural spoken $targetLang only. " +
@@ -908,7 +908,7 @@ class Brain(
                 postGeminiWithThinkingFallback(id, b, deadlineMs)
             } catch (firstErr: Exception) {
                 if (firstErr is kotlin.coroutines.cancellation.CancellationException || !isTransient(firstErr)) throw firstErr
-                val fallbacks = listOf("gemini-3.1-flash-lite", "gemini-2.5-flash-lite").filter { !it.equals(id, ignoreCase = true) }
+                val fallbacks = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite").filter { !it.equals(id, ignoreCase = true) }
                 var lastErr: Exception = firstErr
                 for (fbId in fallbacks) {
                     if (deadlineMs - System.currentTimeMillis() < 3_000L) break

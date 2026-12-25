@@ -2599,7 +2599,7 @@ class Assistant(
             val translateModel = trModelRaw.ifBlank {
                 if (liveSameAsChosen) liveCfg.effectiveLiveModel else ""
             }.ifBlank {
-                if (chosenProvider == Provider.GEMINI) "gemini-2.5-flash-native-audio-latest"
+                if (chosenProvider == Provider.GEMINI) "gemini-live-1"
                 else chosenProvider.liveDefaultModel
             }
             val translateBaseUrl = trBaseUrlRaw.ifBlank { if (liveSameAsChosen) liveCfg.liveBaseUrl else "" }
