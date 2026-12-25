@@ -797,7 +797,11 @@ class Brain(
         audio: ByteArray?, tokens: Int, search: Boolean, turn: Turn?,
     ): String {
         val id = model.removePrefix("models/")
-        val geminiReadTimeoutMs = if (image != null) 15_000 else 7_000
+        val hasInitialImg = image != null
+        val turnDeadlineMs = System.currentTimeMillis() + (if (hasInitialImg) 20_000L else 14_500L)
+        fun currentImgPresent(): Boolean = image != null || turn?.photo != null
+        fun currentReadTimeoutMs(): Int = if (currentImgPresent()) 13_000 else 6_500
+        var lastEffectiveModel = id
         fun fastThinkingConfigFor(targetId: String, preferLowOnly: Boolean = false): JSONObject? {
             val low = targetId.lowercase(Locale.US)
             if ("gemini $targetId" in refused) return null
@@ -827,9 +831,36 @@ class Brain(
         fun withThinkingFor(base: JSONObject, targetId: String, preferLowOnly: Boolean = false): JSONObject =
             shallowCopyWithThinking(base, targetId, preferLowOnly)
         fun withoutThinking(base: JSONObject): JSONObject = shallowCopyWithThinking(base, null)
-        val totalBudgetMs = if (image != null) 20_000L else 14_000L
         var reqMeta = ""
-        suspend fun postGeminiOnce(targetId: String, b: JSONObject, readTimeoutMs: Int = geminiReadTimeoutMs): JSONObject {
+        fun stripGoogleSearch(src: JSONObject): JSONObject {
+            val out = JSONObject()
+            val keys = src.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (k != "tools" && k != "toolConfig") out.put(k, src.get(k))
+            }
+            val oldTools = src.optJSONArray("tools")
+            val newTools = JSONArray()
+            var keptFn = false
+            if (oldTools != null) {
+                for (i in 0 until oldTools.length()) {
+                    val item = oldTools.optJSONObject(i) ?: continue
+                    if (item.has("googleSearch")) continue
+                    if (item.has("functionDeclarations")) keptFn = true
+                    newTools.put(item)
+                }
+            }
+            if (newTools.length() > 0) out.put("tools", newTools)
+            if (keptFn) {
+                src.optJSONObject("toolConfig")?.let { oldTc ->
+                    val newTc = JSONObject(oldTc.toString())
+                    newTc.remove("includeServerSideToolInvocations")
+                    if (newTc.length() > 0) out.put("toolConfig", newTc)
+                }
+            }
+            return out
+        }
+        suspend fun postGeminiOnce(targetId: String, b: JSONObject, readTimeoutMs: Int = currentReadTimeoutMs(), rewriteThinking: Boolean = true): JSONObject {
             val cleanTarget = targetId.removePrefix("models/")
             val paidOnlyFreeSet = setOf(
                 "gemini-4-carbon",
@@ -860,15 +891,18 @@ class Brain(
                     cleanTarget
                 }
                 val targetUrl = "$GEMINI_API/models/$effectiveModel:generateContent"
-                val reqBody = if (effectiveModel != cleanTarget && b.optJSONObject("generationConfig")?.has("thinkingConfig") == true) {
+                val baseReqBody = if (rewriteThinking && effectiveModel != cleanTarget && b.optJSONObject("generationConfig")?.has("thinkingConfig") == true) {
                     withThinkingFor(b, effectiveModel)
                 } else {
                     b
                 }
                 val panelBase = FreeUsageReporter.resolvePanelBase(c.baseUrl, c.phraseBaseUrl)
-                val hasGoogleSearch = reqBody.optJSONArray("tools")?.let { arr ->
+                val hasGoogleSearch = baseReqBody.optJSONArray("tools")?.let { arr ->
                     (0 until arr.length()).any { arr.optJSONObject(it)?.has("googleSearch") == true }
                 } == true
+                val sentGoogleSearch = hasGoogleSearch && !isFreeKey
+                val reqBody = if (isFreeKey && hasGoogleSearch) stripGoogleSearch(baseReqBody) else baseReqBody
+                lastEffectiveModel = effectiveModel
                 val callT0 = System.currentTimeMillis()
                 val tier = if (isFreeKey) "free" else "paid"
                 try {
@@ -880,14 +914,14 @@ class Brain(
                     val thTok = u?.optInt("thoughtsTokenCount", 0) ?: 0
                     val caTok = u?.optInt("cachedContentTokenCount", 0) ?: 0
                     val tok = u?.optInt("totalTokenCount", 0) ?: 0
-                    val detail = "src=gen in=$pTok out=$cTok th=$thTok cache=$caTok tot=$tok ms=$callMs $reqMeta"
+                    val detail = "src=gen in=$pTok out=$cTok th=$thTok cache=$caTok tot=$tok ms=$callMs${if (isFreeKey && hasGoogleSearch) " srchStrip=1" else ""} $reqMeta"
                     onUsage?.invoke("Brain tokens ($tier/$effectiveModel): $detail")
                     if (isFreeKey && panelBase.isNotEmpty()) {
                         FreeUsageReporter.report(panelBase, tokens = tok, requests = 1, exhausted = false, authToken = c.phraseApiKey, detail = detail)
                     }
                     res
                 } catch (e: ModelRefused) {
-                    if (isFreeKey && panelBase.isNotEmpty() && !(c.isManualFree && hasGoogleSearch) && (e.code == 429 || e.why == Refusal.LIMIT)) {
+                    if (isFreeKey && panelBase.isNotEmpty() && !sentGoogleSearch && (e.code == 429 || e.why == Refusal.LIMIT)) {
                         val qScope = FreeUsageReporter.inferExhaustedScope(e.message)
                         FreeUsageReporter.report(
                             panelBase,
@@ -906,7 +940,11 @@ class Brain(
         suspend fun postGeminiWithThinkingFallback(targetId: String, baseBody: JSONObject, deadlineMs: Long): JSONObject {
             val shapedBody = withThinkingFor(baseBody, targetId)
             val hadThinking = shapedBody.optJSONObject("generationConfig")?.has("thinkingConfig") == true
-            val firstLeft = (deadlineMs - System.currentTimeMillis()).coerceIn(2_500L, geminiReadTimeoutMs.toLong()).toInt()
+            val readCapMs = currentReadTimeoutMs()
+            val remFirst = deadlineMs - System.currentTimeMillis()
+            if (remFirst < 1_000L) throw java.net.SocketTimeoutException("turn budget exhausted")
+            val firstLeft = remFirst.coerceIn(1_000L, readCapMs.toLong()).toInt()
+            lastEffectiveModel = targetId.removePrefix("models/")
             return try {
                 postGeminiOnce(targetId, shapedBody, readTimeoutMs = firstLeft)
             } catch (error: Exception) {
@@ -922,20 +960,20 @@ class Brain(
                 if (!badThinking || retryLeft < 2_000) throw error
                 val usedLevel = shapedBody.optJSONObject("generationConfig")?.optJSONObject("thinkingConfig")?.optString("thinkingLevel")
                 if (usedLevel == "MINIMAL") {
-                    val lowBody = withThinkingFor(baseBody, targetId, preferLowOnly = true)
+                    val lowBody = withThinkingFor(baseBody, lastEffectiveModel, preferLowOnly = true)
                     try {
-                        return postGeminiOnce(targetId, lowBody, readTimeoutMs = minOf(geminiReadTimeoutMs, retryLeft))
+                        return postGeminiOnce(targetId, lowBody, readTimeoutMs = minOf(readCapMs, retryLeft), rewriteThinking = false)
                     } catch (e2: Exception) {
                         if (e2 is kotlin.coroutines.cancellation.CancellationException) throw e2
                     }
                 }
-                refused += "gemini $targetId"
-                val finalLeft = (deadlineMs - System.currentTimeMillis()).toInt().coerceAtLeast(2_000)
-                postGeminiOnce(targetId, withoutThinking(baseBody), readTimeoutMs = minOf(geminiReadTimeoutMs, finalLeft))
+                refused += "gemini $lastEffectiveModel"
+                val finalLeft = (deadlineMs - System.currentTimeMillis()).toInt().coerceAtLeast(1_500)
+                postGeminiOnce(targetId, withoutThinking(baseBody), readTimeoutMs = minOf(readCapMs, finalLeft), rewriteThinking = false)
             }
         }
         suspend fun postGemini(b: JSONObject): JSONObject {
-            val deadlineMs = System.currentTimeMillis() + totalBudgetMs
+            val deadlineMs = turnDeadlineMs
             fun isTransient(e: Exception): Boolean = when (e) {
                 is ModelRefused -> e.code in setOf(500, 502, 503, 504, 529) ||
                     e.message.orEmpty().contains("high demand", ignoreCase = true) ||
@@ -988,7 +1026,7 @@ class Brain(
         val toolChars = functions.toString().length
         var said = ""
         repeat(MAX_TOOL_ROUNDS) { roundIdx ->
-            reqMeta = "r=$roundIdx sys=${system.length} hist=$histChars q=${question.length} tools=$toolCount/$toolChars srch=$search img=${image != null} aud=${audio != null}"
+            reqMeta = "r=$roundIdx sys=${system.length} hist=$histChars q=${question.length} tools=$toolCount/$toolChars srch=$search img=${currentImgPresent()} aud=${audio != null}"
             val body = JSONObject()
                 .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
                 .put("contents", contents)

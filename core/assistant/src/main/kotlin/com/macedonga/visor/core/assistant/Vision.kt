@@ -43,7 +43,7 @@ internal fun soundsVisual(transcript: String): Boolean = VISUAL.containsMatchIn(
 private val KO_CAP = Regex("""사진|촬영|찍어|찍고""")
 private val KO_ANA = Regex("""번역|해석|읽어|읽기|설명|알려|뭐야|뭔지|무엇|무슨|보조|도와|분석|검색|봐\s*줘|봐줘|요약|정리|이름|가격|얼마|확인""")
 private val KO_PAST = Regex("""방금|아까|갤러리|앨범|저장된|어디""")
-private val KO_DIR = Regex("""앞에\s*(?:뭐|있|보)|눈\s*앞에|보고\s*있는\s*(?:게|거|것|건|이|저)|들고\s*있는|보이는\s*(?:게|거|것|건)|(?:이게|이거|이건|저게|저거|저건)\s*(?:뭐|누구|얼마|무슨(?!\s*(?:뜻|말|소리|의미)))|저\s*(?:사람|분|건물|가게|차|나무|꽃).{0,8}(?:누구|뭐|뭔|무슨|어떤|얼마)|저기\s*(?:걸어가는|서\s*있는|앉아\s*있는|지나가는|있는|가는|오는).{0,10}(?:누구|뭐|뭔|무슨|어떤)|이\s*(?:글자|표지판|메뉴|간판|라벨|영수증)|이거\s*번역|이거\s*읽어|이거\s*봐|읽어\s*줘|번역해\s*줘""")
+private val KO_DIR = Regex("""앞에\s*(?:뭐|있|보)|눈\s*앞에|보고\s*있는\s*(?:게|거|것|건|이|저)|들고\s*있는(?!\s*(?:생각|기분|느낌|걱정|고민|계획|꿈|마음))|보이는\s*(?:게|거|것|건)|(?:이게|이거|이건|저게|저거|저건)\s*(?:뭐|누구|얼마|무슨(?!\s*(?:뜻|말|소리|의미)))|저\s*(?:사람|분|건물|가게|차|나무|꽃).{0,8}(?:누구|뭐|뭔|무슨|어떤|얼마)|저기\s*(?:걸어가는|서\s*있는|앉아\s*있는|지나가는|있는|가는|오는).{0,10}(?:누구|뭐|뭔|무슨|어떤)|이\s*(?:글자|표지판|메뉴|간판|라벨|영수증)|이거\s*번역|이거\s*읽어|이거\s*봐|읽어\s*줘|번역해\s*줘""")
 private val EN_CAP_ANA = Regex("""\b(?:take|snap|capture)\s+(?:a\s+)?(?:photo|picture|pic)\s+(?:and|to)\s+(?:translate|read|describe|explain|identify|check|analyze|analyse|help|tell|see|look)\b""", RegexOption.IGNORE_CASE)
 
 internal fun isVisualAnalysisRequest(transcript: String): Boolean {

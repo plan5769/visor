@@ -3024,19 +3024,21 @@ class Assistant(
                 return@launch
             }
             if (pcm != null && pcm.samples.isNotEmpty()) {
-                val preRoll = ShortArray(24_000 * 180 / 1000)
-                val chime = generateChime24k(intArrayOf(784, 1047))
-                val gap = ShortArray(24_000 * 240 / 1000)
-                val tts24 = resampleMonoPcm(pcm.samples, pcm.rate, 24_000)
-                val combined = ShortArray(preRoll.size + chime.size + gap.size + tts24.size)
+                val outRate = if (session.isUsingLocalTts && pcm.rate > 0) pcm.rate else 24_000
+                val preRoll = ShortArray(outRate * 180 / 1000)
+                val chimeRaw = generateChime24k(intArrayOf(784, 1047))
+                val chime = if (outRate == 24_000) chimeRaw else resampleMonoPcm(chimeRaw, 24_000, outRate)
+                val gap = ShortArray(outRate * 240 / 1000)
+                val ttsOut = if (pcm.rate == outRate) pcm.samples else resampleMonoPcm(pcm.samples, pcm.rate, outRate)
+                val combined = ShortArray(preRoll.size + chime.size + gap.size + ttsOut.size)
                 System.arraycopy(chime, 0, combined, preRoll.size, chime.size)
-                System.arraycopy(tts24, 0, combined, preRoll.size + chime.size + gap.size, tts24.size)
-                val totalMs = combined.size * 1000L / 24_000L
+                System.arraycopy(ttsOut, 0, combined, preRoll.size + chime.size + gap.size, ttsOut.size)
+                val totalMs = combined.size * 1000L / outRate.toLong()
                 val muteUntil = System.currentTimeMillis() + totalMs + 350L
                 if (muteUntil > session.muteInputUntilMs) session.muteInputUntilMs = muteUntil
-                say("Live AI entry cue: waited=${waitedMs}ms hs=${liveAi.hsActive} localMic=${liveAi.localMicActive} comm=${liveAi.usingCommAudio} srcRate=${pcm.rate} totalMs=$totalMs")
+                say("Live AI entry cue: waited=${waitedMs}ms hs=${liveAi.hsActive} localMic=${liveAi.localMicActive} comm=${liveAi.usingCommAudio} srcRate=${pcm.rate} outRate=$outRate totalMs=$totalMs")
                 val cueId = "cue-tts-${UUID.randomUUID()}"
-                playout.pushAudio(cueId, combined, 24_000, "", "")
+                playout.pushAudio(cueId, combined, outRate, "", "")
                 playout.finishAudio(cueId)
             } else {
                 val muteUntil = System.currentTimeMillis() + 2_200L

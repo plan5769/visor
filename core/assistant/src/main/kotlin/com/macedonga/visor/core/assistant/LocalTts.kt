@@ -147,18 +147,37 @@ internal fun applyPitchShift(samples: FloatArray, pitch: Float): FloatArray {
 internal fun normalizeForGlasses(samples: FloatArray): FloatArray {
     if (samples.isEmpty()) return samples
     var peak = 0f
+    var activeSumSq = 0.0
+    var activeCount = 0
     for (s in samples) {
         val a = kotlin.math.abs(s)
         if (a > peak) peak = a
+        if (a >= 0.015f) {
+            activeSumSq += (s * s).toDouble()
+            activeCount++
+        }
     }
-    if (peak < 0.01f) {
+    if (peak < 0.01f || activeCount == 0) {
         LocalTtsManager.lastGainStats = String.format(Locale.US, "pk=%.2f g=1.00(quiet)", peak)
         return samples
     }
-    val gain = (0.88f / peak).coerceIn(0.5f, 6.0f)
-    LocalTtsManager.lastGainStats = String.format(Locale.US, "pk=%.2f g=%.2f(peak)", peak, gain)
-    if (gain in 0.98f..1.02f) return samples
-    return FloatArray(samples.size) { i -> (samples[i] * gain).coerceIn(-0.95f, 0.95f) }
+    val activeRms = kotlin.math.sqrt(activeSumSq / activeCount).toFloat()
+    val gain = (0.20f / activeRms.coerceAtLeast(0.015f)).coerceIn(0.5f, 6.0f)
+    LocalTtsManager.lastGainStats = String.format(Locale.US, "pk=%.2f rms=%.2f g=%.2f(rms)", peak, activeRms, gain)
+    if (gain in 0.98f..1.02f && peak <= 0.78f) return samples
+    val thr = 0.78f
+    val ceil = 0.95f
+    val knee = ceil - thr
+    return FloatArray(samples.size) { i ->
+        val x = samples[i] * gain
+        val ax = kotlin.math.abs(x)
+        if (ax <= thr) {
+            x
+        } else {
+            val y = thr + knee * kotlin.math.tanh(((ax - thr) / knee).toDouble()).toFloat()
+            if (x < 0f) -y else y
+        }
+    }
 }
 
 internal fun floatToPcm16(samples: FloatArray): ShortArray {
@@ -411,20 +430,7 @@ object LocalTtsManager {
                 lastSynthStats = "cache=miss reloaded=$reloaded lockMs=${waitDoneMs - synthEnterMs} loadMs=$loadMs genMs=$genMs steps=$effectiveSteps len=${cleanText.length}"
                 val samples = audio.samples
                 if (samples.isEmpty()) {
-                    val dir = packDir(app, pack.id)
-                    val mFile = File(dir, "ko_KO-kss_low.onnx")
-                    val tFile = File(dir, "tokens.txt")
-                    val dDir = File(dir, "espeak-ng-data")
-                    val koLang = File(dDir, "lang/ko").exists()
-                    val koDict = File(dDir, "ko_dict").exists()
-                    val pData = File(dDir, "phondata").exists()
-                    val dCount = dDir.list()?.size ?: -1
-                    throw SpeechError(
-                        "오프라인 TTS가 빈 오디오를 반환했습니다 " +
-                            "(pack=${pack.id}, sid=$sid, nSpk=$count, " +
-                            "m=${mFile.length()}, t=${tFile.length()}, " +
-                            "d=$dCount, koLang=$koLang, koDict=$koDict, phondata=$pData)"
-                    )
+                    throw SpeechError("오프라인 TTS가 빈 오디오를 반환했습니다 (pack=${pack.id}, sid=$sid, nSpk=$count)")
                 }
                 val rate = audio.sampleRate.takeIf { it > 0 } ?: 44_100
                 SpeechPcm(applySoftTail(floatToPcm16(normalizeForGlasses(applyPitchShift(samples, safePitch))), rate), rate).also { pcm ->
