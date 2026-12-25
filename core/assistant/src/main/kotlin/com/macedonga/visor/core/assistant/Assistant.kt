@@ -3500,7 +3500,7 @@ class Assistant(
                     if (!useAdaptiveSpeed) {
                         runCatching {
                             val cfgPitch = store.config.value.translatePitch.coerceIn(0.90f, 1.10f)
-                            val cfgSpeed = if (_translateMode.value) store.config.value.translateSpeed.coerceIn(0.85f, 1.25f) else 1.0f
+                            val cfgSpeed = if (_translateMode.value && !isLocalTtsTurn) store.config.value.translateSpeed.coerceIn(0.85f, 1.25f) else 1.0f
                             if (track.playbackParams.speed != cfgSpeed || track.playbackParams.pitch != cfgPitch) {
                                 runCatching {
                                     track.playbackParams = android.media.PlaybackParams().setSpeed(cfgSpeed).setPitch(cfgPitch)

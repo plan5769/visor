@@ -83,8 +83,8 @@ object LocalTtsCatalog {
             ),
             defaultSpeakerCount = 10,
             defaultLang = "ko",
-            defaultSpeed = 1.08f,
-            defaultNumSteps = 3,
+            defaultSpeed = 1.00f,
+            defaultNumSteps = 6,
         ),
         LocalTtsPack(
             id = "supertonic-2-int8",
@@ -105,8 +105,8 @@ object LocalTtsCatalog {
             ),
             defaultSpeakerCount = 10,
             defaultLang = "ko",
-            defaultSpeed = 1.08f,
-            defaultNumSteps = 3,
+            defaultSpeed = 1.00f,
+            defaultNumSteps = 6,
         ),
         LocalTtsPack(
             id = "vits-mimic3-ko-kss",
