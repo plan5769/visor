@@ -414,7 +414,7 @@ class Brain(
             c.provider == Provider.CHATGPT -> responses(c, model, system, recent, question, image, audio, tokens, search, turn)
             c.provider.search == WebSearch.GEMINI -> gemini(c, model, system, recent, question, image, audio, tokens, search, turn)
             search && c.provider.search == WebSearch.RESPONSES -> responses(c, model, system, recent, question, image, audio, tokens, true, turn)
-            else -> openAi(c, model, system, recent, question, image, audio, tokens, turn, if (search) chatSearch(c.provider) else null)
+            else -> openAi(c, model, system, recent, question, image, audio, tokens, turn, if (search) chatSearch(c.provider) else null, readTimeoutMs = if (image != null) 13_000 else 7_000)
         }
     }
 
@@ -645,24 +645,47 @@ class Brain(
                 put(function(name, help, JSONObject(input.toString()).apply { remove("\$schema") }))
             }
         }.takeIf { it.length() > 0 }
+        val budgetMs = if (readTimeoutMs <= 15_000) (if (image != null) 20_000L else 14_500L) else readTimeoutMs.toLong()
+        val turnDeadlineMs = System.currentTimeMillis() + budgetMs
+        fun roundTimeoutMs(): Int {
+            val rem = turnDeadlineMs - System.currentTimeMillis()
+            if (rem < 1_000L) throw java.net.SocketTimeoutException("turn budget exhausted")
+            val cap = if (image != null || turn?.photo != null) maxOf(readTimeoutMs, 13_000) else readTimeoutMs
+            return rem.coerceIn(1_000L, cap.toLong()).toInt()
+        }
         var said = ""
-        repeat(MAX_TOOL_ROUNDS) {
+        repeat(MAX_TOOL_ROUNDS) { roundIdx ->
             val body = JSONObject().put("model", model).put("messages", messages).put("max_tokens", tokens)
             tools?.let { body.put("tools", it) }
+            val callT0 = System.currentTimeMillis()
+            val curTimeout = roundTimeoutMs()
             val answer = try {
-                ApiKeyFailover.execute(c) { k -> send(url, authHeaders(k), body, readTimeoutMs) }
+                ApiKeyFailover.execute(c) { k -> send(url, authHeaders(k), body, curTimeout) }
+            } catch (io: java.io.IOException) {
+                onUsage?.invoke("Brain err: ${c.provider.name}/$model r=$roundIdx ${io.javaClass.simpleName}: ${io.message?.take(100)}")
+                throw io
             } catch (error: IllegalStateException) {
+                if (error is kotlin.coroutines.cancellation.CancellationException) throw error
                 // A server without tools refuses the field; then the conversation goes on without memory. The person's
                 // own tools are never dropped unseen: their refusal is the answer's error.
                 // With search on, a refusal may be the search's own: answer() asks again without it.
-                if (searchTool != null || tools == null || turn?.box?.tools.orEmpty().isNotEmpty() || !TOOLS_REFUSED.containsMatchIn(error.message.orEmpty())) throw error
+                if (searchTool != null || tools == null || turn?.box?.tools.orEmpty().isNotEmpty() || !TOOLS_REFUSED.containsMatchIn(error.message.orEmpty())) {
+                    onUsage?.invoke("Brain err: ${c.provider.name}/$model r=$roundIdx ${error.javaClass.simpleName}: ${error.message?.take(100)}")
+                    throw error
+                }
                 tools = null
                 if (turn?.capturePhoto != null) messages.put(JSONObject().put("role", "system").put("content", NO_PHOTO))
                 if (turn?.cameraAction != null) messages.put(JSONObject().put("role", "system").put("content",
                     "Camera commands are unavailable for this answer. If the wearer asked for a camera action, explain " +
                         "that this model cannot use camera tools. Otherwise answer normally. Do not claim a camera action succeeded."))
-                ApiKeyFailover.execute(c) { k -> send(url, authHeaders(k), body.apply { remove("tools") }, readTimeoutMs) }
+                ApiKeyFailover.execute(c) { k -> send(url, authHeaders(k), body.apply { remove("tools") }, roundTimeoutMs()) }
             }
+            val callMs = System.currentTimeMillis() - callT0
+            val u = answer.optJSONObject("usage")
+            val pTok = u?.optInt("prompt_tokens", 0) ?: 0
+            val cTok = u?.optInt("completion_tokens", 0) ?: 0
+            val tTok = u?.optInt("total_tokens", 0) ?: 0
+            onUsage?.invoke("Brain tokens (${c.provider.name}/$model): src=oai in=$pTok out=$cTok tot=$tTok ms=$callMs r=$roundIdx img=${image != null || turn?.photo != null} srch=${searchTool != null}")
             val choice = answer.getJSONArray("choices").getJSONObject(0)
             val message = choice.getJSONObject("message")
             val text = (message.optString("content").takeUnless { message.isNull("content") }.orEmpty()
