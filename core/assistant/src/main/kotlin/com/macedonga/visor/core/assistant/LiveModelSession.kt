@@ -241,7 +241,11 @@ internal class LiveModelSession(
     @kotlin.jvm.Volatile internal var onSessionReady: (() -> Unit)? = null
     @kotlin.jvm.Volatile internal var muteInputUntilMs: Long = 0L
     @kotlin.jvm.Volatile private var sentTextModality: Boolean = false
-    private val emptyRepromptedTurns = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val consecutiveEmptyTurns = java.util.concurrent.atomic.AtomicInteger(0)
+    private fun isModalityErr(msg: String): Boolean = listOf(
+        "modalit", "response_modalit", "voice", "speech",
+        "unsupported", "not supported", "invalid argument",
+    ).any { msg.contains(it, ignoreCase = true) }
     @kotlin.jvm.Volatile private var diagLastInTrAtMs: Long = 0L
     @kotlin.jvm.Volatile private var diagFirstPcmAtMs: Long = 0L
     private val pcmRateRegex = Regex("rate\\s*=\\s*(\\d+)", RegexOption.IGNORE_CASE)
@@ -677,7 +681,7 @@ internal class LiveModelSession(
             val detail = reason.ifBlank { "code $code" }
             val isQuotaClose = isQuotaText(detail)
             if (isQuotaClose && tryFailoverToPaid(detail)) return
-            if (!isQuotaClose && code != 1000 && tryFallbackTextToAudio("closed: $detail", webSocket)) return
+            if (!isQuotaClose && (code in setOf(1002, 1003, 1007, 1008, 1011) || isModalityErr(detail)) && tryFallbackTextToAudio("closed: $detail", webSocket)) return
             if (!readyDeferred.isCompleted) {
                 readyDeferred.completeExceptionally(IllegalStateException("connection closed ($detail)"))
                 playout.note("Live AI: live connection closed before ready ($detail)")
@@ -715,7 +719,7 @@ internal class LiveModelSession(
                 t.message?.takeIf { it.isNotBlank() },
             ).joinToString(" ").take(240)
             if (isQuotaText(quotaDetail, httpCode) && tryFailoverToPaid(quotaDetail, httpCode)) return
-            if ((httpCode == null || httpCode == 400) && tryFallbackTextToAudio("failed: $detail", webSocket)) return
+            if ((httpCode == 400 || isModalityErr(quotaDetail)) && tryFallbackTextToAudio("failed: $detail", webSocket)) return
             if (!readyDeferred.isCompleted) {
                 readyDeferred.completeExceptionally(IllegalStateException(detail, t))
                 playout.note("Live AI: live connection failed before ready ($detail)")
@@ -1059,7 +1063,7 @@ internal class LiveModelSession(
                     exhaustedScope = qScope,
                 )
             }
-            if (!isQuotaErr && (code == 400 || code == 0 || listOf("modalit", "text", "voice", "speech", "unsupported", "invalid").any { fatalMsg.contains(it, ignoreCase = true) })) {
+            if (!isQuotaErr && (code == 400 || code == 0 || isModalityErr(fatalMsg))) {
                 if (tryFallbackTextToAudio("error: $fatalMsg")) return
             }
             if (!readyDeferred.isCompleted) {
@@ -1754,21 +1758,25 @@ internal class LiveModelSession(
             val isTr = isTranslateSession || isDedicatedTranslate
             val normTail = toSpeak.replace(Regex("""[^\p{L}\p{N}]+"""), "")
             val validTail = toSpeak.isNotEmpty() && (!isTr || normTail.length >= 2)
+            var sentEmptyReprompt = false
+            if (validTail || hadStreamed) {
+                consecutiveEmptyTurns.set(0)
+            }
             if (validTail && !closed.get()) {
                 ttsQueue.trySend(Triple(turnId, q, toSpeak))
             } else if (!hadStreamed && a.isEmpty()) {
-                val isTr = isTranslateSession || isDedicatedTranslate
-                if (!isTr && !closed.get() && emptyRepromptedTurns.add(turnId)) {
-                    val prompt = if (config.locale.language == "ko") "잘 못 들었어요. 다시 말씀해 주세요." else "Could you say that again?"
+                if (!isTr && !closed.get() && consecutiveEmptyTurns.incrementAndGet() <= 1) {
+                    val prompt = if ((config.speechLanguage.startsWith("ko", ignoreCase = true) || (config.speechLanguage.isBlank() && java.util.Locale.getDefault().language == "ko"))) "잘 못 들었어요. 다시 말씀해 주세요." else "Could you say that again?"
                     playout.note("Live AI: empty outputTranscription -> reprompt")
                     ttsQueue.trySend(Triple(turnId, q, prompt))
+                    sentEmptyReprompt = true
                 } else {
                     playout.note("Live AI: empty outputTranscription (local TTS skipped)")
                 }
             } else if (toSpeak.isNotEmpty() && !validTail) {
                 playout.note("Live AI: skipped short translate tail \"$toSpeak\"")
             }
-            if ((validTail || hadStreamed) && !closed.get()) {
+            if ((validTail || hadStreamed || sentEmptyReprompt) && !closed.get()) {
                 ttsQueue.trySend(Triple(turnId, q, ""))
             }
             return

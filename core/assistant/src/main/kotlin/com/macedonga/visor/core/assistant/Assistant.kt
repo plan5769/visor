@@ -2104,7 +2104,7 @@ class Assistant(
                 val language = l.locale.getDisplayLanguage(Locale.ENGLISH)
                 if (text.isEmpty() || isWakeWordOnly(text)) {
                     say("Heard nothing in $language myself for $interaction")
-                    val allowRetry = markOnce(repromptedTurns, interaction)
+                    val allowRetry = allowUnclearRetry()
                     runTurn(l, interaction) { token ->
                         speakTurn(l, interaction, "", "Tell the wearer you did not catch the question.", listen = allowRetry, turnToken = token)
                     }
@@ -2537,8 +2537,13 @@ class Assistant(
         // Rule 10: do not reopen automatic follow-up listening right after an error.
         val unclearErr = problem.contains("no question was heard", ignoreCase = true) ||
             problem.contains("empty answer", ignoreCase = true)
-        val retryListen = unclearErr && markOnce(repromptedTurns, interaction)
-        val shouldListen = !reply.ends && (problem.isEmpty() || retryListen)
+        val unclearReply = problem.isEmpty() && isUnclearReprompt(text)
+        val shouldListen = when {
+            reply.ends -> false
+            unclearErr || unclearReply -> allowUnclearRetry()
+            problem.isEmpty() -> { consecutiveUnclear.set(0); true }
+            else -> false
+        }
         if (!shouldListen && problem.isEmpty()) say("The model ended the conversation: the glasses stop listening after this answer")
         // Every tool did what was asked and that is the answer, such as music that now plays: the turn ends without a word.
         val quiet = store.config.value.quietAfterActions && problem.isEmpty() && (!l.sessionTurn || interaction in l.partnerTurns) &&
@@ -2553,6 +2558,9 @@ class Assistant(
             l.answered.add(interaction)
             l.sessionOf[interaction]?.let { l.answered.add(it) }
             update(turn) { it.copy(sentMs = sentMs) }
+            if (problem.isEmpty() && turnSeq.get() == turnToken) {
+                warmFallbackPhrasesAsync(spoken(l))
+            }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
@@ -4587,11 +4595,50 @@ class Assistant(
         if (pcm < (ms - PLAYED_SLACK_MS) * PCM_BYTES_PER_MS) say("The glasses played only ${pcm / PCM_BYTES_PER_MS} ms of $ms ms")
     }
 
-    private val repromptedTurns = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
-    private fun markOnce(set: MutableSet<String>, key: String): Boolean = synchronized(set) {
-        if (key.isEmpty() || !set.add(key)) return false
-        if (set.size > 256) set.iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
-        true
+    private val consecutiveUnclear = java.util.concurrent.atomic.AtomicInteger(0)
+    @Volatile private var warmedTtsKey: String = ""
+    @Volatile private var warmingTts: Boolean = false
+    private fun allowUnclearRetry(): Boolean = consecutiveUnclear.incrementAndGet() <= 1
+    private fun isUnclearReprompt(text: String): Boolean {
+        val t = text.trim()
+        return t == "잘 이해하지 못했어요. 다시 말씀해 주세요." ||
+            t == "I didn't catch that. Please say it again."
+    }
+    private fun warmFallbackPhrasesAsync(locale: Locale) {
+        val c = store.config.value
+        if (c.tts != TtsPath.LOCAL || warmingTts) return
+        val key = "${c.localTtsModel}:${c.localTtsVoice}:${c.localTtsSpeed}:" +
+            "${c.localTtsPitch}:${c.localTtsNumSteps}:${locale.language}"
+        if (warmedTtsKey == key) return
+        val phrases = if (locale.language == "ko") listOf(
+            "응답이 늦어지고 있어요. 다시 말씀해 주세요.",
+            "잘 이해하지 못했어요. 다시 말씀해 주세요.",
+            "잘 못 들었어요. 다시 말씀해 주세요.",
+        ) else listOf(
+            "That took too long. Please say it again.",
+            "I didn't catch that. Please say it again.",
+        )
+        val expectedSeq = turnSeq.get()
+        warmingTts = true
+        scope.launch(Dispatchers.Default) {
+            try {
+                var doneAll = true
+                for (phrase in phrases) {
+                    if (turnSeq.get() != expectedSeq) { doneAll = false; break }
+                    runCatching {
+                        LocalTtsManager.synthesize(
+                            context, c.localTtsModel, c.localTtsVoice, phrase,
+                            speedMultiplier = c.localTtsSpeed,
+                            numStepsOverride = c.localTtsNumSteps,
+                            pitchMultiplier = c.localTtsPitch,
+                        )
+                    }.onFailure { doneAll = false }
+                }
+                if (doneAll) warmedTtsKey = key
+            } finally {
+                warmingTts = false
+            }
+        }
     }
 
     private fun fallback(locale: Locale): String {

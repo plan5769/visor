@@ -284,7 +284,7 @@ class Brain(
             val retryQ = question.ifBlank { fallbackQuestion }.trim()
             if (retryQ.isNotEmpty()) {
                 val emptyTurn = Turn(Toolbox(emptyList(), ""), photo = null, glasses = null, capturePhoto = null, cameraAction = null, apps = emptyList())
-                val retrySaid = runCatching { ask(c, systemFor(false), recent, retryQ, image, null, tokens, false, emptyTurn) }.getOrDefault("")
+                val retrySaid = runCatching { ask(c, systemFor(false), recent, retryQ, (turn.photo ?: image), null, tokens, false, emptyTurn) }.getOrDefault("")
                 text = retrySaid.replace(VISOR_NOTE, "").trim()
             }
         }
