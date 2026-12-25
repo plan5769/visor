@@ -240,6 +240,7 @@ class Brain(
         var usedAudio = sentAudio != null
         val prompt = if (usedAudio) question.ifBlank { AUDIO_TURN_TEXT } else question.ifBlank { fallbackQuestion }
         check(usedAudio || prompt.isNotBlank()) { "no question was heard" }
+        onUsage?.invoke("Brain start: ${c.provider.name}/${c.answerModel} img=${image != null} cap=${capturePhoto != null} srch=$search tools=${turn.box.tools.size} free=${c.isManualFree}")
         var searchFellBack = false
         suspend fun tryAsk(sys: String, q: String, wav: ByteArray?, withSearch: Boolean): String = try {
             ask(c, sys, recent, q, image, wav, tokens, withSearch, turn)
@@ -796,7 +797,7 @@ class Brain(
         audio: ByteArray?, tokens: Int, search: Boolean, turn: Turn?,
     ): String {
         val id = model.removePrefix("models/")
-        val geminiReadTimeoutMs = if (image != null) 25_000 else 12_000
+        val geminiReadTimeoutMs = if (image != null) 15_000 else 7_000
         fun fastThinkingConfigFor(targetId: String, preferLowOnly: Boolean = false): JSONObject? {
             val low = targetId.lowercase(Locale.US)
             if ("gemini $targetId" in refused) return null
@@ -826,7 +827,7 @@ class Brain(
         fun withThinkingFor(base: JSONObject, targetId: String, preferLowOnly: Boolean = false): JSONObject =
             shallowCopyWithThinking(base, targetId, preferLowOnly)
         fun withoutThinking(base: JSONObject): JSONObject = shallowCopyWithThinking(base, null)
-        val totalBudgetMs = if (image != null) 34_000L else 22_000L
+        val totalBudgetMs = if (image != null) 20_000L else 14_000L
         var reqMeta = ""
         suspend fun postGeminiOnce(targetId: String, b: JSONObject, readTimeoutMs: Int = geminiReadTimeoutMs): JSONObject {
             val cleanTarget = targetId.removePrefix("models/")
@@ -868,19 +869,19 @@ class Brain(
                 val hasGoogleSearch = reqBody.optJSONArray("tools")?.let { arr ->
                     (0 until arr.length()).any { arr.optJSONObject(it)?.has("googleSearch") == true }
                 } == true
+                val callT0 = System.currentTimeMillis()
+                val tier = if (isFreeKey) "free" else "paid"
                 try {
                     val res = post(targetUrl, mapOf("x-goog-api-key" to kt), reqBody, readTimeoutMs = readTimeoutMs)
+                    val callMs = System.currentTimeMillis() - callT0
                     val u = res.optJSONObject("usageMetadata")
                     val pTok = u?.optInt("promptTokenCount", 0) ?: 0
                     val cTok = u?.optInt("candidatesTokenCount", 0) ?: 0
                     val thTok = u?.optInt("thoughtsTokenCount", 0) ?: 0
                     val caTok = u?.optInt("cachedContentTokenCount", 0) ?: 0
                     val tok = u?.optInt("totalTokenCount", 0) ?: 0
-                    val detail = "src=gen in=$pTok out=$cTok th=$thTok cache=$caTok tot=$tok $reqMeta"
-                    if (tok > 0 || pTok > 0) {
-                        val tier = if (isFreeKey) "free" else "paid"
-                        onUsage?.invoke("Brain tokens ($tier/$effectiveModel): $detail")
-                    }
+                    val detail = "src=gen in=$pTok out=$cTok th=$thTok cache=$caTok tot=$tok ms=$callMs $reqMeta"
+                    onUsage?.invoke("Brain tokens ($tier/$effectiveModel): $detail")
                     if (isFreeKey && panelBase.isNotEmpty()) {
                         FreeUsageReporter.report(panelBase, tokens = tok, requests = 1, exhausted = false, authToken = c.phraseApiKey, detail = detail)
                     }
@@ -945,11 +946,14 @@ class Brain(
             return try {
                 postGeminiWithThinkingFallback(id, b, deadlineMs)
             } catch (firstErr: Exception) {
-                if (firstErr is kotlin.coroutines.cancellation.CancellationException || !isTransient(firstErr)) throw firstErr
+                if (firstErr is kotlin.coroutines.cancellation.CancellationException) throw firstErr
+                onUsage?.invoke("Brain err: $id ${firstErr.javaClass.simpleName}: ${firstErr.message?.take(100)}")
+                if (!isTransient(firstErr)) throw firstErr
                 val fallbacks = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite").filter { !it.equals(id, ignoreCase = true) }
                 var lastErr: Exception = firstErr
                 for (fbId in fallbacks) {
                     if (deadlineMs - System.currentTimeMillis() < 3_000L) break
+                    onUsage?.invoke("Brain fallback: $id -> $fbId")
                     try {
                         kotlinx.coroutines.delay(150)
                         return postGeminiWithThinkingFallback(fbId, b, deadlineMs)
@@ -984,7 +988,7 @@ class Brain(
         val toolChars = functions.toString().length
         var said = ""
         repeat(MAX_TOOL_ROUNDS) { roundIdx ->
-            reqMeta = "r=$roundIdx sys=${system.length} hist=$histChars q=${question.length} tools=$toolCount/$toolChars img=${image != null} aud=${audio != null}"
+            reqMeta = "r=$roundIdx sys=${system.length} hist=$histChars q=${question.length} tools=$toolCount/$toolChars srch=$search img=${image != null} aud=${audio != null}"
             val body = JSONObject()
                 .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
                 .put("contents", contents)
@@ -1011,7 +1015,9 @@ class Brain(
             var photo: ByteArray? = null
             for (call in calls) {
                 val name = call.getString("name")
+                val toolT0 = System.currentTimeMillis()
                 val out = runTool(name, call.optJSONObject("args") ?: JSONObject(), turn)
+                onUsage?.invoke("Brain tool: $name (${System.currentTimeMillis() - toolT0}ms err=${out.isError})")
                 val response = JSONObject().put("name", name).put("response", JSONObject().put(if (out.isError) "error" else "result", out.text.take(MAX_TOOL_OUTPUT)))
                 call.optString("id").takeIf { it.isNotEmpty() }?.let { response.put("id", it) }
                 results.put(JSONObject().put("functionResponse", response))

@@ -2483,6 +2483,11 @@ class Assistant(
                     audio = audio, fallbackQuestion = fallbackTranscript, byPhrase = byPhrase,
                 )
             }
+        } catch (timeout: TimeoutCancellationException) {
+            val waited = System.currentTimeMillis() - started
+            say("Model timed out after $waited ms (withTimeout)")
+            problem = "no answer in ${waited / 1000} s"
+            Reply(if (spoken(l).language == "ko") "응답이 늦어지고 있어요. 다시 말씀해 주세요." else fallback(spoken(l)))
         } catch (cancel: CancellationException) {
             cancelHoldOn(turnToken)
             throw cancel
