@@ -335,19 +335,21 @@ class Assistant(
         }
         val wasOn = liveCameraOn
         liveCameraOn = true
-        if (!wasOn) playCameraToggleTone(on = true)
         scope.launch {
             val sent = session.sendFrameNow()
             if (sent) {
+                if (!wasOn) playCameraToggleTone(on = true)
                 say("Live AI camera ON ($reason): streaming active Wi-Fi Live view frames")
                 if (explicit) {
                     session.sendContextNote("[System] Camera is now ON. Live frames are arriving from the active Wi-Fi Live view.")
                 }
             } else {
+                liveCameraOn = false
                 // BLE svc51350 returns 0xc001 on this firmware; avoid triggering a 33s stream stall.
                 say("Live AI camera ON ($reason): no active Wi-Fi Live view stream (BLE svc51350 skipped)")
                 if (explicit) {
-                    session.sendContextNote("[System] No live video stream is active right now. Do NOT call take_photo or record_video; use look_at_view only when asked what is in front of the user.")
+                    activeLivePlayout?.let { playToneCue(it, intArrayOf(440, 311), isError = true) }
+                    session.sendContextNote("[System] No live video stream is active right now. Do NOT call take_photo or record_video; tell the user live video is not active, and use look_at_view only when asked what is in front of them.")
                 }
             }
         }
@@ -1492,8 +1494,8 @@ class Assistant(
             override fun wants(offer: Offer): Boolean {
                 val namespace = offer.namespace
                 val size = offer.size
-                pending?.saw("airship")
                 val isPhotoNamespace = namespace != "telemetry" && !namespace.contains("telemetry", ignoreCase = true)
+                if (isPhotoNamespace) pending?.saw("airship")
                 val waiting = (pending != null && isPhotoNamespace && size < PHOTO_MAX_BYTES) ||
                     (namespace == NAMESPACE_SHARING && store.config.value.enabled && size < EARLY_MAX_BYTES)
                 if (waiting) say("Taking ${size / 1000} KB in namespace \"$namespace\" for the photo")

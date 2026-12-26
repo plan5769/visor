@@ -401,6 +401,9 @@ class LiveStream(
         private set
 
     private val answers = ConcurrentHashMap<Long, CompletableDeferred<StreamAnswer>>()
+    private val controlAbortCode = AtomicInteger(0)
+
+    private class ControlAbortException(val code: Int) : RuntimeException("svc51350 status 0x${code.toString(16)}")
     private var startAnswer: CompletableDeferred<Long>? = null
     private var hosted: SoftApAsk? = null
     private var onGlassesNetwork = false
@@ -504,6 +507,14 @@ class LiveStream(
         scope.launch {
             connection.warnings.collect { if ("service $SVC_MEDIA_STREAMING_CONTROL" in it || "service $SVC_STATUS " in it) say("Glasses: $it") }
         }
+        scope.launch {
+            connection.errors.collect { e ->
+                // BLE has no svc51350 media stream (0xC001 SERVICE_NOT_FOUND): fail fast instead of stalling 33s.
+                if (params?.overWifi == false && e.serviceId == SVC_MEDIA_STREAMING_CONTROL && (e.errorId == 0xC001 || e.errorId == 0xC002)) {
+                    abortPendingControl(e.errorId)
+                }
+            }
+        }
     }
 
     /** The Live view's start: over Wi-Fi, automatic quality unless the settings fix one. */
@@ -581,6 +592,7 @@ class LiveStream(
 
     private suspend fun run(p: Params) {
         startedAt = System.currentTimeMillis()
+        controlAbortCode.set(0)
         val reuse = p.overWifi && wifi != null && !_wifiLost.value && activeWifi == p.wifi && when (p.wifi) {
             LiveWifi.DIRECT -> groupBand == p.groupBand
             LiveWifi.GLASSES -> true
@@ -635,6 +647,13 @@ class LiveStream(
         // A restart asks for what the pilot had reached, not what the stream began with.
         val r = _rung.value ?: Rung(p.quality, p.bitrate, p.frameRate)
         var configured = configure(r, if (p.liveAi) 0 else 1)
+        val videoAbort = controlAbortCode.get()
+        if (videoAbort != 0) {
+            say("Stream control refused (status 0x%04x); stopping without waiting".format(java.util.Locale.ROOT, videoAbort))
+            failUnlessRestarting(LiveProblem.SESSION_FAILED)
+            finish()
+            return
+        }
         say("Configure video ${r.words}: ${configured.words()}")
         // Too much for these glasses: the pilot walks down until they take one.
         while (p.auto && configured != null && configured.code != 0L) {
@@ -647,9 +666,23 @@ class LiveStream(
 
         // The glasses' microphones, as the Meta app asks for them: 48 kHz stereo AAC-LC. Live AI hears on svc15 instead.
         val audio = ask(StreamType.CONFIGURE_AUDIO_STREAM_REQUEST) { configureAudio(it, LIVE_AUDIO, enabled = !p.liveAi) }
+        val audioAbort = controlAbortCode.get()
+        if (audioAbort != 0) {
+            say("Stream control refused (status 0x%04x); stopping without waiting".format(java.util.Locale.ROOT, audioAbort))
+            failUnlessRestarting(LiveProblem.SESSION_FAILED)
+            finish()
+            return
+        }
         say("Configure audio ${if (p.liveAi) "off" else "48 kHz stereo AAC"}: ${audio.words()}")
 
         val control = ask(StreamType.CONTROL_STREAM_REQUEST) { controlStream(it, StreamAction.START) }
+        val startAbort = controlAbortCode.get()
+        if (startAbort != 0) {
+            say("Stream control refused (status 0x%04x); stopping without waiting".format(java.util.Locale.ROOT, startAbort))
+            failUnlessRestarting(LiveProblem.SESSION_FAILED)
+            finish()
+            return
+        }
         commandedAt = System.currentTimeMillis()
         say("Start: ${control.words()}")
     }
@@ -1207,11 +1240,27 @@ class LiveStream(
         if (host != null) host.submit(work) else connection.submit(work)
     }
 
+    private fun abortPendingControl(errorId: Int) {
+        if (controlAbortCode.compareAndSet(0, errorId) || controlAbortCode.get() == errorId) {
+            val ex = ControlAbortException(errorId)
+            val waiting = answers.values.toList()
+            answers.clear()
+            waiting.forEach { it.completeExceptionally(ex) }
+        }
+    }
+
     private suspend fun ask(type: Int, body: (Int) -> ByteArray): StreamAnswer? {
+        if (controlAbortCode.get() != 0) return null
         val n = nonce.getAndIncrement()
         val answer = CompletableDeferred<StreamAnswer>().also { answers[n.toLong()] = it }
         send { it.sendOnService(SVC_MEDIA_STREAMING_CONTROL, type, body(n)) }
-        return withTimeoutOrNull(ANSWER_MS) { answer.await() }.also { answers.remove(n.toLong()) }
+        return try {
+            withTimeoutOrNull(ANSWER_MS) { answer.await() }
+        } catch (_: ControlAbortException) {
+            null
+        } finally {
+            answers.remove(n.toLong())
+        }
     }
 
     private fun onControl(message: DataXMessage) {

@@ -1421,6 +1421,20 @@ internal class LiveModelSession(
                             if (responses.length() > 0) {
                                 targetSocket.send(JSONObject().put("toolResponse", JSONObject().put("functionResponses", responses)).toString())
                             }
+                        } else if (!closed.get() && ws === targetSocket && commandEpoch.get() != batchEpoch) {
+                            val cancelResponses = JSONArray()
+                            for (call in calls) {
+                                val res = JSONObject()
+                                    .put("name", call.optString("name"))
+                                    .put("response", JSONObject().put("error", "cancelled: handled locally by the app; do not execute or reply"))
+                                val id = call.optString("id")
+                                if (id.isNotEmpty()) res.put("id", id)
+                                cancelResponses.put(res)
+                            }
+                            if (cancelResponses.length() > 0) {
+                                targetSocket.send(JSONObject().put("toolResponse", JSONObject().put("functionResponses", cancelResponses)).toString())
+                            }
+                            playout.note("Live AI: cancelled in-flight toolCall after local command: ${calls.joinToString(",") { it.optString("name") }}")
                         }
                     } catch (e: CancellationException) {
                         throw e
