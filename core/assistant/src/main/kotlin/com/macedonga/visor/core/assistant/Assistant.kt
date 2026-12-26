@@ -2461,68 +2461,6 @@ class Assistant(
         val directCamera = matchCameraKeyword(rawCommandText, spoken(l))
             ?: matchCameraKeyword(withoutCustomWake(rawCommandText), spoken(l))
             ?: matchCameraKeyword(normalizedCmd, spoken(l))
-        if (directCamera != null && live == null && !visual.glassesCaptured && !visual.glassesWantImage) {
-            cancelHoldOn(turnToken)
-            val isKo = spoken(l).language == "ko" || normalizedCmd.any { it in '가'..'힣' }
-            if (partner) {
-                val closeSignal = CompletableDeferred<Long>()
-                val pSess = l.partnerSession(interaction)
-                val closedIds = listOfNotNull(interaction, pSess?.id?.takeIf { it != interaction })
-                closedIds.forEach { l.remoteClosed[it] = closeSignal }
-                // Release active 3p interaction (ev60 complete, like handleLocalStop) so the glasses accept SnApp capture intents.
-                ears?.stop()
-                ears = null
-                l.claimed.add(interaction)
-                l.closed.add(interaction)
-                pSess?.let(l::end)
-                l.m0?.let { m0 ->
-                    runCatching { sendNetEvent(l, m0, voiceComplete(interaction, "", listen = false, card = null)) }
-                }
-                val waitStart = System.currentTimeMillis()
-                val closeCode = try {
-                    withTimeoutOrNull(7_000L) { closeSignal.await() }
-                } finally {
-                    closedIds.forEach { l.remoteClosed.remove(it, closeSignal) }
-                }
-                say("0-token camera: 3p closed code=${closeCode ?: "timeout"} wait=${System.currentTimeMillis() - waitStart}ms")
-                delay(if (closeCode != null) 250L else 100L)
-            }
-            val ok = runCatching {
-                check(store.config.value.vision || directCamera == CameraAction.STOP_RECORDING)
-                var done = cameraAction(directCamera)
-                if (!done && partner) {
-                    delay(450)
-                    done = cameraAction(directCamera)
-                }
-                done
-            }.getOrDefault(false)
-            val modelMs = System.currentTimeMillis() - started
-            val ack = when {
-                ok && isKo -> when (directCamera) {
-                    CameraAction.TAKE_PHOTO -> "사진을 찍었습니다."
-                    CameraAction.RECORD_VIDEO -> "동영상 녹화를 시작했습니다."
-                    CameraAction.RECORD_HYPERLAPSE -> "하이퍼랩스 녹화를 시작했습니다."
-                    CameraAction.STOP_RECORDING -> "녹화를 중지했습니다."
-                }
-                ok -> "Done."
-                isKo -> "카메라 동작을 실행하지 못했습니다."
-                else -> "Could not trigger camera."
-            }
-            say("0-token camera shortcut ($directCamera, partner=$partner, ok=$ok) for \"$rawCommandText\"")
-            update(turn) {
-                it.copy(
-                    question = normalizedCmd.ifEmpty { rawCommandText.ifEmpty { it.question } },
-                    answer = ack,
-                    problem = if (ok) "" else "camera action failed",
-                    modelMs = modelMs,
-                )
-            }
-            if (!partner) {
-                runCatching { speakOnGlasses(l, interaction, normalizedCmd.ifEmpty { rawCommandText }, ack, listen = false, turnToken = turnToken) }
-            }
-            if (turnSeq.get() == turnToken) setPhase(l, AssistantPhase.LISTENING)
-            return
-        }
         val alwaysPhoto = store.config.value.alwaysPhoto
         val visualQuestion = directCamera == null && (live != null || (store.config.value.vision &&
             (alwaysPhoto || visual.glassesCaptured || visual.glassesWantImage || KoreanTurnPolicy.isKoreanVisualRequest(rawCommandText) || isVisualAnalysisRequest(rawCommandText) || (!partner && audio == null && soundsVisual(transcript)))))
@@ -2552,23 +2490,8 @@ class Assistant(
         val cameraForTurn: (suspend (CameraAction) -> Boolean)? = if (directCamera != null || (partner && !visualQuestion)) {
             { action ->
                 checkCameraTurn(action != CameraAction.STOP_RECORDING)
-                if (partner) {
-                    cancelHoldOn(turnToken)
-                    l.claimed.add(interaction)
-                    l.closed.add(interaction)
-                    l.partnerSession(interaction)?.let(l::end)
-                    l.m0?.let { m0 ->
-                        runCatching { sendNetEvent(l, m0, voiceComplete(interaction, "", listen = false, card = null)) }
-                    }
-                    delay(500)
-                }
                 // Once sent, what the glasses did is the result, even if they closed the turn meanwhile.
-                var done = cameraAction(action)
-                if (!done && partner) {
-                    delay(450)
-                    done = cameraAction(action)
-                }
-                done
+                cameraAction(action)
             }
         } else null
         // The glasses' OCR of the photo they took comes just after the question; a model without vision has only this.
@@ -2612,7 +2535,7 @@ class Assistant(
                 brain.answer(
                     routedQuestion, spoken(l), pastOf(turn), image, note, glasses = glasses,
                     canEnd = interaction !in l.partnerTurns, capturePhoto = capturePhoto, cameraAction = cameraForTurn,
-                    audio = audio, fallbackQuestion = fallbackTranscript, byPhrase = byPhrase,
+                    audio = audio, fallbackQuestion = withoutWakeWord(fallbackTranscript), byPhrase = byPhrase,
                 )
             }
         } catch (timeout: TimeoutCancellationException) {
