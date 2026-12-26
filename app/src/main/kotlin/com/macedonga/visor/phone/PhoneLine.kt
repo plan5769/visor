@@ -162,9 +162,13 @@ class PhoneLine @Inject constructor(
     }
 
     override suspend fun location(): HandsetDone {
-        val fix = here(recentMs = 15 * 60_000L).getOrElse { return HandsetDone(it.message.orEmpty(), failed = true) }
+        val fix = here(recentMs = 15 * 60_000L).getOrElse {
+            log.add("Phone: location failed: ${it.message}")
+            return HandsetDone(it.message.orEmpty(), failed = true)
+        }
         val place = geocoded(fix)?.let(::addressOf)
         val minutes = (System.currentTimeMillis() - fix.time) / 60_000
+        log.add("Phone: location ok (${minutes}m ago, ${if (place != null) "addr" else "coords"})")
         val where = "%.5f, %.5f, within %d m".format(Locale.ROOT, fix.latitude, fix.longitude, fix.accuracy.toInt()) +
             if (minutes > 0) ", $minutes min ago" else ""
         return HandsetDone(if (place != null) "$place ($where)." else "No address is known for it ($where).")
@@ -326,10 +330,10 @@ class PhoneLine @Inject constructor(
         runCatching { context.getSystemService(TelecomManager::class.java)?.isInCall == true }.getOrDefault(false)
 
     private companion object {
-        const val FIX_MS = 2_500L
-        const val STALE_MS = 60 * 60_000L
+        const val FIX_MS = 5_000L
+        const val STALE_MS = 6 * 60 * 60_000L
         const val RECENT_MS = 30 * 60_000L
-        const val GEOCODE_MS = 2_500L
+        const val GEOCODE_MS = 4_000L
         const val MAX_EVENTS = 25
         const val CARD_DAY = DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_ABBREV_WEEKDAY or DateUtils.FORMAT_SHOW_DATE or
             DateUtils.FORMAT_ABBREV_MONTH or DateUtils.FORMAT_NO_YEAR

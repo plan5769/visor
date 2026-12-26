@@ -383,7 +383,7 @@ class Brain(
         val replyLang = if (locale.language == "ko") "Korean" else locale.getDisplayLanguage(Locale.ENGLISH).ifBlank { "Korean" }
         val system = "You are Visor on smart glasses. Reply in $replyLang in 1-2 short spoken sentences unless asked for detail. " +
             "Now: ${ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ENGLISH))}. " +
-            "Call location when asked where the wearer is, current address, or distance from here. " +
+            "ALWAYS call location before answering about where the wearer is, current address, nearby places, or distance from here; NEVER say you lack location permission or access without calling location first. " +
             (if (capturePhoto != null) "Call look_at_view to inspect what is in front of the wearer without saving to gallery. Call take_photo, record_video, or record_hyperlapse ONLY when explicitly asked to capture or record. " else "") +
             (if (note.isNotBlank()) note.take(180) else "")
         val openAi = JSONArray()
