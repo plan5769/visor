@@ -909,7 +909,12 @@ class Brain(
             return when {
                 low.startsWith("gemini-2.5-flash") -> JSONObject().put("thinkingBudget", 0)
                 low.startsWith("gemini-2.5-pro") -> JSONObject().put("thinkingBudget", 128)
-                low.startsWith("gemini-4") -> JSONObject().put("thinkingLevel", "LOW")
+                low.startsWith("gemini-4") -> JSONObject().put(
+                    "thinkingLevel",
+                    if (!preferLowOnly && ("hydrogen" in low ||
+                        "helium" in low || "flash" in low ||
+                        "lite" in low)) "MINIMAL" else "LOW",
+                )
                 !low.startsWith("gemini-2") && !preferLowOnly && ("flash" in low || "lite" in low) -> JSONObject().put("thinkingLevel", "MINIMAL")
                 !low.startsWith("gemini-2") -> JSONObject().put("thinkingLevel", "LOW")
                 else -> null
@@ -1334,6 +1339,7 @@ class Brain(
                         ?.takeIf { it.length() > 0 }?.let { out.put("anyOf", it) }
                     // Gemini's enums are strings.
                     "enum" -> (value as? JSONArray)?.let { a -> out.put("enum", JSONArray().apply { (0 until a.length()).forEach { put(a.get(it).toString()) } }) }
+                    "description" -> (value as? String)?.take(32)?.takeIf { it.isNotBlank() }?.let { out.put(key, it) }
                     else -> out.put(key, value)
                 }
             }

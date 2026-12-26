@@ -2727,7 +2727,32 @@ class Assistant(
             (l.byPhrase.containsKey(interaction) || customStart?.containsMatchIn(transcript.trim()) == true || ociMatched || fallbackOciMatched)
         if (ociMatched || fallbackOciMatched) say("Korean OCI prefix matched: routing to ${store.config.value.phraseBaseUrl}")
         else if (byPhrase && !l.byPhrase.containsKey(interaction)) say("The question starts with \"$customWakePhrase\": it goes to ${store.config.value.phraseBaseUrl}")
-        val reply = try {
+        val missingRequiredPhoto = visualQuestion && image == null &&
+            read.isNullOrBlank() &&
+            !(alwaysPhoto && !visual.glassesCaptured &&
+                !visual.glassesWantImage)
+        val reply = if (missingRequiredPhoto) {
+            val ks = l.onFrameKillswitch[interaction] == true
+            say("0-token local reply: missing photo (ks=$ks)")
+            val msg = if (spoken(l).language == "ko") {
+                if (ks) {
+                    "안경 카메라 차단 설정이 켜져 있어 사진을 받지 못했습니다. " +
+                        "Visor 설정의 고급 기능 플래그에서 꺼 주세요."
+                } else {
+                    "안경에서 사진이 넘어오지 않아 확인할 수 없습니다. " +
+                        "배터리나 연결 상태를 확인한 뒤 다시 시도해 주세요."
+                }
+            } else {
+                if (ks) {
+                    "The glasses camera killswitch may block photos. " +
+                        "Turn it off in Visor Settings > Advanced > Feature flags."
+                } else {
+                    "No photo arrived from the glasses, so I cannot see " +
+                        "what is in front of you. Please try again."
+                }
+            }
+            Reply(msg)
+        } else try {
             // The glasses give up after their processing timeout; speech and streaming need the last seconds of it.
             val budget = (processingTimeoutS() ?: FACTORY_PROCESSING_S) * 1000 - DELIVERY_MS
             val left = (budget - (System.currentTimeMillis() - started)).coerceIn(MIN_MODEL_MS, TURN_MAX_WAIT_MS)
