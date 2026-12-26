@@ -389,6 +389,7 @@ class Assistant(
     // The glasses' last language, kept so the speech model can be fetched at launch, before they connect.
     private val speechPrefs = context.getSharedPreferences("speech", Context.MODE_PRIVATE)
     private var lastSpeech = ""
+    private var lastKoPrepared = false
 
     // When the current microphone stream ended.
     @Volatile
@@ -1506,11 +1507,17 @@ class Assistant(
 
     /** The phone's speech model for [locale], asked for once per language. */
     private fun prepareSpeech(locale: Locale) {
-        if (speechTag(locale) == lastSpeech) return
-        lastSpeech = speechTag(locale)
-        SpeechModels.prepare(context, locale, ::say)
+        val tag = speechTag(locale)
+        if (tag != lastSpeech) {
+            lastSpeech = tag
+            SpeechModels.prepare(context, locale, ::say)
+        }
+        if (!lastKoPrepared && !tag.startsWith("ko", ignoreCase = true)) {
+            lastKoPrepared = true
+            SpeechModels.prepare(context, Locale.KOREAN, ::say)
+        }
         val srcTag = normalizeTranslateLangTag(store.config.value.translateSourceLang)
-        if (srcTag != "auto" && !srcTag.equals(speechTag(locale), ignoreCase = true)) {
+        if (srcTag != "auto" && !srcTag.equals(tag, ignoreCase = true)) {
             SpeechModels.prepare(context, Locale.forLanguageTag(srcTag), ::say)
         }
     }
@@ -2418,7 +2425,35 @@ class Assistant(
         if (live != null) say("Answering with the Live view's picture")
         val partner = interaction in l.partnerTurns
         val rawCommandText = transcript.ifBlank { fallbackTranscript }
-        val directCamera = matchCameraKeyword(rawCommandText, spoken(l)) ?: matchCameraKeyword(withoutCustomWake(rawCommandText), spoken(l))
+        val normalizedCmd = rawCommandText.replace(Regex("^\\s*(?:메타|헤이\\s*메타|hey\\s*meta)\\s+", RegexOption.IGNORE_CASE), "")
+        val directCamera = matchCameraKeyword(rawCommandText, spoken(l))
+            ?: matchCameraKeyword(withoutCustomWake(rawCommandText), spoken(l))
+            ?: matchCameraKeyword(normalizedCmd, spoken(l))
+        if (directCamera != null && !partner && live == null && !visual.glassesCaptured && !visual.glassesWantImage) {
+            cancelHoldOn(turnToken)
+            val ok = runCatching {
+                check(store.config.value.vision || directCamera == CameraAction.STOP_RECORDING)
+                cameraAction(directCamera)
+            }.getOrDefault(false)
+            val modelMs = System.currentTimeMillis() - started
+            val ack = if (ok) {
+                if (spoken(l).language == "ko") "사진을 찍었습니다." else "Photo taken."
+            } else {
+                if (spoken(l).language == "ko") "카메라 동작을 실행하지 못했습니다." else "Could not trigger camera."
+            }
+            say("0-token camera shortcut ($directCamera, ok=$ok) for \"$rawCommandText\"")
+            update(turn) {
+                it.copy(
+                    question = rawCommandText.ifEmpty { it.question },
+                    answer = ack,
+                    problem = if (ok) "" else "camera action failed",
+                    modelMs = modelMs,
+                )
+            }
+            runCatching { speakOnGlasses(l, interaction, rawCommandText, ack, listen = false, turnToken = turnToken) }
+            if (turnSeq.get() == turnToken) setPhase(l, AssistantPhase.LISTENING)
+            return
+        }
         val alwaysPhoto = store.config.value.alwaysPhoto
         val visualQuestion = directCamera == null && (live != null || (store.config.value.vision &&
             (alwaysPhoto || visual.glassesCaptured || visual.glassesWantImage || KoreanTurnPolicy.isKoreanVisualRequest(rawCommandText) || isVisualAnalysisRequest(rawCommandText) || (!partner && audio == null && soundsVisual(transcript)))))
