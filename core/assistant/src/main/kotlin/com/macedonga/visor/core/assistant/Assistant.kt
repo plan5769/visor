@@ -1602,7 +1602,7 @@ class Assistant(
                         .getOrDefault(emptyList())
                     if (inputs.isEmpty()) {
                         val is2022 = push.messageType == 2022
-                        val show = if (is2022) svc28Type2022Logs.incrementAndGet() <= 3 else svc28EmptyLogs.incrementAndGet() <= 100
+                        val show = if (is2022) svc28Type2022Logs.incrementAndGet() <= 3 else svc28EmptyLogs.incrementAndGet() <= 10
                         if (show) {
                             say("svc28 empty type=${push.messageType} len=${push.payload.size} display=${display()} hex=$sampleHex")
                         }

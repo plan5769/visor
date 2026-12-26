@@ -82,7 +82,10 @@ internal fun SettingsState.changed(key: String, info: SettingInfo?): Boolean {
 @Composable
 internal fun ReadSettingsWhenReady(settings: GlassesSettings, ready: Boolean) {
     LaunchedEffect(Unit) {
-        if (ready) settings.read(full = settings.state.value.readAt == null)
+        val lastRead = settings.state.value.readAt
+        if (ready && (lastRead == null || System.currentTimeMillis() - lastRead > 15_000L)) {
+            settings.read(full = lastRead == null)
+        }
     }
 }
 

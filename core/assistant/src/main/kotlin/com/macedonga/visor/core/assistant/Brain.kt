@@ -378,11 +378,13 @@ class Brain(
         val apps = emptyList<AppTool>()
         val described = null
         val seed = Turn(box, glasses = described, capturePhoto = capturePhoto, cameraAction = cameraAction, apps = apps)
-        val allowedLiveTools = setOf(PHOTO_TOOL, "take_photo", "record_video", "record_hyperlapse", "stop_recording", "weather", "media_control")
+        val allowedLiveTools = setOf(PHOTO_TOOL, "take_photo", "record_video", "record_hyperlapse", "stop_recording", "weather", "location", "media_control")
         val allSpecs = specs(c, seed).filter { (name, _, _) -> name in allowedLiveTools }
-        val system = "You are Visor on smart glasses. Reply in Korean in 1-2 short spoken sentences unless asked for detail. " +
+        val replyLang = if (locale.language == "ko") "Korean" else locale.getDisplayLanguage(Locale.ENGLISH).ifBlank { "Korean" }
+        val system = "You are Visor on smart glasses. Reply in $replyLang in 1-2 short spoken sentences unless asked for detail. " +
             "Now: ${ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ENGLISH))}. " +
-            (if (capturePhoto != null) "Call look_at_view when asked to see or analyze what is in front of the wearer. " else "") +
+            "Call location when asked where the wearer is, current address, or distance from here. " +
+            (if (capturePhoto != null) "Call look_at_view to inspect what is in front of the wearer without saving to gallery. Call take_photo, record_video, or record_hyperlapse ONLY when explicitly asked to capture or record. " else "") +
             (if (note.isNotBlank()) note.take(180) else "")
         val openAi = JSONArray()
         val gemini = JSONArray()
