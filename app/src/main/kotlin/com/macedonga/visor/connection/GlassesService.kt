@@ -466,8 +466,8 @@ class GlassesService : Service() {
 
     private fun liveNow() = combine(live.status, live.since, live.outputs.recording, live.outputs.broadcast.state) { status, since, recording, broadcast ->
         when {
-            status.phase == LivePhase.IDLE || status.phase == LivePhase.FAILED || status.phase == LivePhase.STOPPING -> null
-            recording != null && status.phase == LivePhase.STREAMING -> LiveNow(R.string.live_notification_recording, recording.since, getString(R.string.live_rec))
+            status.phase == LivePhase.IDLE || status.phase == LivePhase.FAILED -> null
+            recording != null && status.phase == LivePhase.RUNNING -> LiveNow(R.string.live_notification_recording, recording.since, getString(R.string.live_rec))
             broadcast.phase == BroadcastPhase.LIVE -> LiveNow(R.string.live_notification_on_air, broadcast.since, getString(R.string.live_on_air))
             else -> LiveNow(R.string.live_notification_watching, since, getString(R.string.live_badge))
         }
