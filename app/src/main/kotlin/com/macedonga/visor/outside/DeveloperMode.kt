@@ -338,13 +338,14 @@ class DeveloperMode @Inject constructor(
             if (on) "Developer mode: letting the glasses take photos for the phone (cached=$cachedOn, reported=${state.reported[ROBUSTA]})"
             else "Developer mode: the glasses no longer take photos for the phone"
         )
-        val why = withTimeoutOrNull(WRITE_MS) { config.send(mapOf(ROBUSTA to on)) } ?: "timed out"
-        if (why != null) {
-            log.add("Developer mode: the glasses did not take the change: $why")
-            return false
+        val sendResult = withTimeoutOrNull(WRITE_MS) { config.send(mapOf(ROBUSTA to on)) }
+        if (sendResult == null) {
+            log.add("Developer mode: ROBUSTA=$on sent to the glasses")
+            return true
         }
-        log.add("Developer mode: ROBUSTA=$on sent to the glasses")
-        return true
+        log.add("Developer mode: the glasses did not take the change: $sendResult")
+        return false
+
     }
 
     private companion object {
