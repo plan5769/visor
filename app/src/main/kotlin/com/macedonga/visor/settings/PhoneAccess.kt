@@ -113,7 +113,7 @@ enum class Need(val title: Int, val why: Int) {
     }
 }
 
-private val MANIFEST_DISABLED_NEEDS = setOf(Need.LISTENER, Need.LOCATION_ALWAYS, Need.SMS, Need.CALLS, Need.CALL_CONTROL)
+private val MANIFEST_DISABLED_NEEDS = setOf(Need.LISTENER, Need.SMS, Need.CALLS, Need.CALL_CONTROL)
 
 fun missingNeeds(context: Context): List<Need> = Need.entries.filter { it !in MANIFEST_DISABLED_NEEDS && !it.granted(context) }
 
