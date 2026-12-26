@@ -277,7 +277,7 @@ class Assistant(
         switchToMetaRegex.containsMatchIn(text.trim())
 
     @Volatile
-    @Volatile private var liveCameraOn = false
+    private var liveCameraOn = false
     @Volatile private var lastActionToggleMs = 0L
     @Volatile private var liveModeSwitching = false
     @Volatile private var lastExitCueAtMs = 0L
