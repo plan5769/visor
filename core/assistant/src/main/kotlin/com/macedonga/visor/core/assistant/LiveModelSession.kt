@@ -2024,7 +2024,7 @@ internal class LiveModelSession(
         )
     }
 
-    private companion object {
+    internal companion object {
         private val textModalityUnsupported = java.util.Collections.synchronizedSet(HashSet<String>())
         @Volatile internal var onAudioOnlyModelDetected: ((String) -> Unit)? = null
 
