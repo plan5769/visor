@@ -4461,6 +4461,7 @@ class Assistant(
         val complete = voiceComplete(interaction, text, listen, card)
         // Without simplified forwarding the VARM is acted on as it lands, so the text must be there before it.
         val events = when {
+            partner && text.isEmpty() && !listen -> listOf(answer, complete)
             partner -> listOf(answer)
             l.simplified -> listOf(answer, complete)
             else -> listOf(complete, answer)
@@ -4480,7 +4481,7 @@ class Assistant(
                     val finishedAt = System.currentTimeMillis()
                     l.ttsFinishedAtMs = finishedAt
                     val silenceWaitMs = when {
-                        text.isEmpty() && !listen -> 250L
+                        text.isEmpty() && !listen -> 0L
                         l.lastAnswerAsked -> 7_000L
                         else -> 5_000L
                     }
