@@ -147,7 +147,7 @@ internal class LiveModelSession(
     @Volatile private var key = config.effectiveLiveKey
     @Volatile private var api = config.effectiveLiveApi
     private val vision = config.vision && provider != Provider.GROK
-    private val webSearch = config.webSearch && (provider == Provider.GEMINI || provider == Provider.OPENAI || provider == Provider.GROK)
+    private val webSearch = config.liveWebSearch && (provider == Provider.GEMINI || provider == Provider.OPENAI || provider == Provider.GROK)
     @Volatile private var isFreeGeminiKey: Boolean =
         provider == Provider.GEMINI && (
             config.isManualFree ||

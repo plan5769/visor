@@ -688,6 +688,7 @@
     <string name="ai_always_photo">모든 질문에 사진 포함</string>
     <string name="ai_voice_photos">음성 사진</string>
     <string name="ai_web">웹 검색</string>
+    <string name="ai_live_web">Live AI 웹 검색</string>
     <string name="ai_quiet_actions">작업 성공 시 무음</string>
     <string name="ai_memory_window">대화 유지 시간</string>
     <string name="ai_minutes">%1$d분</string>

@@ -212,6 +212,10 @@ class VisorToggles @Inject constructor(
             assistant.config.on { it.webSearch }, { on -> assistant.update { it.copy(webSearch = on) } },
         ),
         VisorToggle(
+            "live_web", R.string.ai_live_web, null, Topic.META_AI,
+            assistant.config.on { it.liveWebSearch }, { on -> assistant.update { it.copy(liveWebSearch = on) } },
+        ),
+        VisorToggle(
             "live_auto", R.string.live_auto_quality, null, Topic.LIVE,
             live.settings.on { !it.manual }, { auto -> live.update { it.copy(manual = !auto) } },
         ),

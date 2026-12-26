@@ -704,6 +704,7 @@
     <string name="ai_always_photo">Photo with every question</string>
     <string name="ai_voice_photos">Voice photos</string>
     <string name="ai_web">Search the web</string>
+    <string name="ai_live_web">Live AI web search</string>
     <string name="ai_quiet_actions">Silent when actions succeed</string>
     <string name="ai_memory_window">A conversation stays open</string>
     <string name="ai_minutes">%1$d min</string>

@@ -2818,6 +2818,7 @@ class Assistant(
                 liveVoice = paidTrVoice,
                 vision = false,
                 webSearch = false,
+                liveWebSearch = false,
             )
 
             val freeTrProvider = c.freeTranslateProvider ?: if (c.autoKeySwitch) paidTrProvider else Provider.GEMINI
@@ -2857,6 +2858,7 @@ class Assistant(
                 liveVoice = freeTrVoice,
                 vision = false,
                 webSearch = false,
+                liveWebSearch = false,
             )
 
             val trAutoFailover = c.autoKeySwitch &&
@@ -3014,15 +3016,23 @@ class Assistant(
                 val fKey = freeLiveCfg.effectiveLiveKey.trim()
                 val pKey = paidLiveCfg.effectiveLiveKey.trim()
                 val slot = "LIVE:${freeLiveCfg.liveProvider!!.name}"
-                val attempt = ApiKeyFailover.liveController.chooseAttempt(slot, fKey, pKey, true)
-                if (attempt.kind == KeyAttemptKind.BACKUP) {
-                    say("Live AI: 무료 한도 소진 중 → 유료 자동 전환 (${paidLiveCfg.effectiveLiveModel})")
+                val freeModelClean = freeLiveCfg.effectiveLiveModel.removePrefix("models/")
+                if (c.freeLiveModel.isBlank() && freeLiveCfg.liveProvider == Provider.GEMINI &&
+                    freeModelClean.equals("gemini-4-live", ignoreCase = true)
+                ) {
+                    say("Live AI: 무료 Live 모델 미지정(유료 전용 $freeModelClean) → 유료 키 즉시 사용 (${paidLiveCfg.effectiveLiveModel})")
                     paidLiveCfg
                 } else {
-                    liveFallbackCfg = paidLiveCfg
-                    liveFailoverSlot = slot
-                    liveFailoverPrimary = fKey
-                    freeLiveCfg
+                    val attempt = ApiKeyFailover.liveController.chooseAttempt(slot, fKey, pKey, true)
+                    if (attempt.kind == KeyAttemptKind.BACKUP) {
+                        say("Live AI: 무료 한도 소진 중 → 유료 자동 전환 (${paidLiveCfg.effectiveLiveModel})")
+                        paidLiveCfg
+                    } else {
+                        liveFallbackCfg = paidLiveCfg
+                        liveFailoverSlot = slot
+                        liveFailoverPrimary = fKey
+                        freeLiveCfg
+                    }
                 }
             }
             c.autoKeySwitch -> if (freeLiveCfg.hasLiveModel) freeLiveCfg else paidLiveCfg

@@ -1334,6 +1334,9 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                         val refused = config.webSearch && "${config.provider.name} ${config.answerModel}" in noSearch
                         VisorToggleRow(model.toggles.byId("web")!!, problem = if (refused) stringResource(R.string.ai_web_unavailable) else null)
                     } else null,
+                    if (config.liveProvider?.name in setOf("GEMINI", "OPENAI", "GROK")) row {
+                        VisorToggleRow(model.toggles.byId("live_web")!!)
+                    } else null,
                     { VisorToggleRow(model.toggles.byId("quiet_actions")!!) },
                     { VisorToggleRow(model.toggles.byId("confirm_on_display")!!) },
                     { VisorToggleRow(model.toggles.byId("cards_on_display")!!) },

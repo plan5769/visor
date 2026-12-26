@@ -165,7 +165,7 @@ class Backups @Inject constructor(
         val l = live.settings.value
         val assistantJson = JSONObject()
             .put("enabled", a.enabled).put("provider", a.provider.name).put("model", a.model).put("linesModel", a.linesModel)
-            .put("baseUrl", a.baseUrl).put("webSearch", a.webSearch).put("audioInput", a.audioInput).put("vision", a.vision)
+            .put("baseUrl", a.baseUrl).put("webSearch", a.webSearch).put("liveWebSearch", a.liveWebSearch).put("audioInput", a.audioInput).put("vision", a.vision)
             .put("alwaysPhoto", a.alwaysPhoto).put("voicePhotos", a.voicePhotos).put("glassesVoice", a.tts == TtsPath.GLASSES)
             .put("quietAfterActions", a.quietAfterActions).put("speechLanguage", a.speechLanguage)
             .put("instructions", a.instructions).put("memoryMinutes", a.memoryMinutes)
@@ -399,6 +399,7 @@ class Backups @Inject constructor(
                     linesModel = o.optString("linesModel", it.linesModel),
                     baseUrl = o.optString("baseUrl", it.baseUrl),
                     webSearch = o.optBoolean("webSearch", it.webSearch),
+                    liveWebSearch = o.optBoolean("liveWebSearch", it.liveWebSearch),
                     audioInput = o.optBoolean("audioInput", it.audioInput),
                     vision = o.optBoolean("vision", it.vision),
                     alwaysPhoto = o.optBoolean("alwaysPhoto", it.alwaysPhoto),
