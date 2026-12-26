@@ -243,6 +243,8 @@ class Assistant(
             activeTranslateLang = null
             _translateMode.value = false
             liveCameraOn = false
+            liveCameraJob?.cancel()
+            liveCameraJob = null
             activeLiveSession = null
             activeLivePlayout = null
             val l = link
@@ -278,6 +280,7 @@ class Assistant(
 
     @Volatile
     private var liveCameraOn = false
+    @Volatile private var liveCameraJob: Job? = null
     @Volatile private var lastActionToggleMs = 0L
     private val svc28EmptyLogs = java.util.concurrent.atomic.AtomicInteger(0)
     private val svc28Type2022Logs = java.util.concurrent.atomic.AtomicInteger(0)
@@ -333,23 +336,49 @@ class Assistant(
             say("Live AI camera on skipped ($reason): no active LiveModelSession")
             return
         }
+        if (liveCameraOn && liveCameraJob?.isActive == true) {
+            say("Live AI camera on ($reason): Wi-Fi Direct stream already starting")
+            return
+        }
         val wasOn = liveCameraOn
         liveCameraOn = true
-        scope.launch {
-            val sent = session.sendFrameNow()
-            if (sent) {
+        liveCameraJob?.cancel()
+        liveCameraJob = scope.launch {
+            if (session.sendFrameNow()) {
                 if (!wasOn) playCameraToggleTone(on = true)
                 say("Live AI camera ON ($reason): streaming active Wi-Fi Live view frames")
                 if (explicit) {
                     session.sendContextNote("[System] Camera is now ON. Live frames are arriving from the active Wi-Fi Live view.")
                 }
-            } else {
+                return@launch
+            }
+            say("Live AI camera ON ($reason): starting Wi-Fi Direct Live AI stream (MMAI_LIVE)")
+            if (explicit) {
+                session.sendContextNote("[System] Starting the glasses' Wi-Fi Direct live camera stream now; wait briefly for video frames.")
+            }
+            camera.on()
+            val deadline = System.currentTimeMillis() + 30_000L
+            var sent = false
+            while (liveCameraOn && liveAi.active && !_translateMode.value && activeLiveSession === session && System.currentTimeMillis() < deadline) {
+                if (session.sendFrameNow()) {
+                    sent = true
+                    break
+                }
+                delay(350L)
+            }
+            if (sent && liveCameraOn && liveAi.active && activeLiveSession === session) {
+                if (!wasOn) playCameraToggleTone(on = true)
+                say("Live AI camera ON ($reason): Wi-Fi Direct Live AI frames streaming")
+                if (explicit) {
+                    session.sendContextNote("[System] Camera is now ON. Live video frames are arriving from the glasses.")
+                }
+            } else if (liveCameraOn && liveAi.active && activeLiveSession === session) {
                 liveCameraOn = false
-                // BLE svc51350 returns 0xc001 on this firmware; avoid triggering a 33s stream stall.
-                say("Live AI camera ON ($reason): no active Wi-Fi Live view stream (BLE svc51350 skipped)")
+                camera.off()
+                say("Live AI camera ON ($reason): Wi-Fi Direct stream did not deliver frames in 30s")
                 if (explicit) {
                     activeLivePlayout?.let { playToneCue(it, intArrayOf(440, 311), isError = true) }
-                    session.sendContextNote("[System] No live video stream is active right now. Do NOT call take_photo or record_video; tell the user live video is not active, and use look_at_view only when asked what is in front of them.")
+                    session.sendContextNote("[System] Could not start the live video stream over Wi-Fi Direct. Do NOT call take_photo or record_video; tell the user live video could not start, and use look_at_view only when asked what is in front of them.")
                 }
             }
         }
@@ -358,6 +387,8 @@ class Assistant(
     private fun turnOffLiveCamera(reason: String) {
         if (!liveCameraOn) return
         liveCameraOn = false
+        liveCameraJob?.cancel()
+        liveCameraJob = null
         playCameraToggleTone(on = false)
         camera.off()
         activeLiveSession?.let {
@@ -368,6 +399,10 @@ class Assistant(
     }
 
     private suspend fun captureLivePhoto(): ByteArray? {
+        runCatching { liveFrame() }.getOrNull()?.let { frame ->
+            say("Live AI photo: grabbed live Wi-Fi frame (${frame.size / 1000} KB)")
+            return toModelJpeg(frame, maxSide = 640, quality = 65) ?: frame
+        }
         val inFlight = pending
         if (inFlight != null && !inFlight.image.isCompleted) {
             say("Live AI photo: reusing in-flight ev73 req=${inFlight.interaction}")
@@ -376,7 +411,11 @@ class Assistant(
         }
         val l = link ?: return null
         val m0 = l.m0 ?: return null
-        val interaction = UUID.randomUUID().toString()
+        val airId = liveAi.activeAirId
+        val interaction = airId.ifBlank { UUID.randomUUID().toString() }
+        val killswitch = l.onFrameKillswitch[interaction]?.toString()
+            ?: l.onFrameKillswitch[liveAi.interaction]?.toString()
+            ?: "absent"
         val waiting = PendingImage(interaction)
         pending = waiting
         try {
@@ -388,13 +427,13 @@ class Assistant(
                 say("Live AI photo: ev73 send failed: ${failed.message}")
                 return null
             }
-            say("Live AI photo: asked glasses with ev73 req=$interaction hex=${request.toHexString()} liveId=${liveAi.interaction} manual=${liveAi.manual} latestStream=${l.latestStream.ifEmpty { "empty" }} s0=${l.s0 != null}")
+            say("Live AI photo: asked glasses with ev73 req=$interaction airId=${airId.ifEmpty { "empty" }} killswitch=$killswitch hex=${request.toHexString()} liveId=${liveAi.interaction} manual=${liveAi.manual} latestStream=${l.latestStream.ifEmpty { "empty" }} s0=${l.s0 != null}")
             val image = withTimeoutOrNull(PHOTO_WAIT_MS) { waiting.image.await() }
             if (image == null) {
                 say(
                     "Live AI photo: no photo arrived in ${PHOTO_WAIT_MS / 1000}s; " +
                         "svc53=${waiting.count("svc53")}, airship=${waiting.count("airship")}, " +
-                        "ev74=${waiting.count("ev74")}, ev65=${waiting.count("ev65")}"
+                        "ev74=${waiting.count("ev74")}, ev65=${waiting.count("ev65")}, killswitch=$killswitch"
                 )
             }
             return image?.let { toModelJpeg(it, maxSide = 640, quality = 65) ?: it }

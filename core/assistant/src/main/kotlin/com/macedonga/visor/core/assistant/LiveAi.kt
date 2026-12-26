@@ -115,7 +115,7 @@ internal class LiveAi(
     private val earlyPcm = ArrayDeque<ShortArray>()
 
     private var keepalive: Job? = null
-    @Volatile private var activeAirId = ""
+    @Volatile internal var activeAirId = ""
     private var heardAudio = false
     private val nonce = AtomicInteger(1)
     private var micChunks = 0

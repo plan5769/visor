@@ -515,6 +515,14 @@ class LiveStream(
                 }
             }
         }
+        scope.launch {
+            wifiErrors.collect { e ->
+                // Fail fast if Wi-Fi Direct also refuses svc51350 instead of stalling 33s.
+                if (params?.overWifi == true && e.serviceId == SVC_MEDIA_STREAMING_CONTROL && (e.errorId == 0xC001 || e.errorId == 0xC002)) {
+                    abortPendingControl(e.errorId)
+                }
+            }
+        }
     }
 
     /** The Live view's start: over Wi-Fi, automatic quality unless the settings fix one. */
@@ -541,7 +549,7 @@ class LiveStream(
         if (job?.isActive == true || _running.value || lent.get()) return
         start(
             GlassesApp.MMAI_LIVE, SessionApp.MMAI_LIVE, StreamQuality.LIVE_AI, 250_000, 2,
-            overWifi = false, liveAi = true,
+            overWifi = true, liveAi = true, wifi = LiveWifi.DIRECT,
         )
     }
 
