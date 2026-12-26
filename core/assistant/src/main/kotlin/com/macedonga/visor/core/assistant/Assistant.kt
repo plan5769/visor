@@ -3059,7 +3059,7 @@ class Assistant(
                 null
             }
         }
-        livePrefs.getStringSet("audio_only_models", null)?.let(LiveModelSession::seedAudioOnlyModels)
+        livePrefs.getStringSet("audio_only_models", null)?.let { LiveModelSession.seedAudioOnlyModels(it) }
         LiveModelSession.onAudioOnlyModelDetected = { modelId ->
             val cur = livePrefs.getStringSet("audio_only_models", null).orEmpty().toSet()
             if (modelId !in cur) {

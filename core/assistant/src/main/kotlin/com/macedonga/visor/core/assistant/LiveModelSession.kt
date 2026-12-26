@@ -119,7 +119,7 @@ internal class LiveModelSession(
     private val useLocalTts = (useOfflineSttTranslate || isLocalLiveVoice(config.liveVoice)) && localSynthesizer != null
     // Force-AUDIO models (e.g. gemini-4-live) play native 24kHz PCM directly instead of discarding it and re-synthesizing.
     private val activeLocalTts: Boolean
-        get() = useOfflineSttTranslate || (useLocalTts && sentTextModality)
+        get() = useOfflineSttTranslate || (useLocalTts && (protocol != LiveProtocol.GEMINI || sentTextModality))
     internal val isUsingLocalTts: Boolean get() = activeLocalTts
     private var vadWasSpeech = false
     private val pendingGatePcm = ArrayDeque<Pair<ByteArray, Int>>()
