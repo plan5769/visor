@@ -1,5 +1,6 @@
 package com.macedonga.visor.home
 
+import com.macedonga.visor.BuildConfig
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.compose.animation.AnimatedVisibility
@@ -152,6 +153,24 @@ fun Greeting(firstName: String?, modifier: Modifier = Modifier) {
         if (firstName != null) stringResource(words, firstName) else stringResource(words),
         style = Visor.type.title,
         color = Visor.colors.textPrimary,
+        modifier = modifier,
+    )
+}
+
+/** The build version and short commit hash shown in the top-right corner of Home. */
+@Composable
+fun BuildBadge(modifier: Modifier = Modifier) {
+    Text(
+        "v${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})",
+        style = Visor.type.title.copy(
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.Normal,
+            letterSpacing = 0.sp,
+        ),
+        color = Visor.colors.textPrimary.copy(alpha = 0.55f),
+        maxLines = 1,
+        softWrap = false,
         modifier = modifier,
     )
 }

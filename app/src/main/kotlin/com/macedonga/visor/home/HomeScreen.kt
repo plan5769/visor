@@ -741,12 +741,19 @@ fun HomeScreen(
                 ) { haptics.tick(0.35f) },
         ) {
             val fade = Modifier.graphicsLayer { alpha = (1f - (fold * 2.5f).coerceIn(0f, 1f)) * stage.shown(spot) }
-            Column(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(horizontal = 24.dp, vertical = 12.dp).then(fade).appear(entrance, 0)) {
-                Greeting(firstName)
-                // Which pair this is; a tap names it.
-                if (shown != null) {
-                    PairName(pairName(shownSeen, looks[shown.serial]), { renaming = shown.serial }, Modifier.padding(top = 2.dp))
+            androidx.compose.foundation.layout.Row(
+                Modifier.align(Alignment.TopStart).fillMaxWidth().statusBarsPadding().padding(horizontal = 24.dp, vertical = 12.dp).then(fade).appear(entrance, 0),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                    Greeting(firstName)
+                    // Which pair this is; a tap names it.
+                    if (shown != null) {
+                        PairName(pairName(shownSeen, looks[shown.serial]), { renaming = shown.serial }, Modifier.padding(top = 2.dp))
+                    }
                 }
+                BuildBadge(Modifier.padding(top = 10.dp))
             }
             Column(
                 Modifier.align(Alignment.BottomCenter).padding(bottom = if (pairs.isNotEmpty()) 0.dp else 26.dp).then(fade).appear(entrance, 0),

@@ -15,6 +15,16 @@ android {
         versionCode = providers.environmentVariable("VISOR_VERSION_CODE").orNull?.toInt() ?: 1
         versionName = providers.environmentVariable("VISOR_VERSION_NAME").orNull ?: "0.1"
         buildConfigField("boolean", "TAGGED", providers.environmentVariable("VISOR_VERSION_NAME").isPresent.toString())
+        val gitSha = runCatching {
+            providers.exec {
+                workingDir(rootDir)
+                commandLine("git", "rev-parse", "--short=7", "HEAD")
+                isIgnoreExitValue = true
+            }.standardOutput.asText.get().trim()
+        }.getOrNull()?.takeIf { it.matches(Regex("^[0-9a-fA-F]+$")) }
+            ?: providers.environmentVariable("GITHUB_SHA").orNull?.take(7)?.takeIf { it.matches(Regex("^[0-9a-fA-F]+$")) }
+            ?: "unknown"
+        buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
     }
 
 
