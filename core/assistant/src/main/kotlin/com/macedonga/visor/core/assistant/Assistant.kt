@@ -4461,7 +4461,6 @@ class Assistant(
         val complete = voiceComplete(interaction, text, listen, card)
         // Without simplified forwarding the VARM is acted on as it lands, so the text must be there before it.
         val events = when {
-            partner && text.isEmpty() && !listen -> listOf(answer, complete)
             partner -> listOf(answer)
             l.simplified -> listOf(answer, complete)
             else -> listOf(complete, answer)
@@ -4472,7 +4471,19 @@ class Assistant(
                 sendNetEvent(l, m0, event)
                 delay(20)
             }
-            l.mux.send(m0, answerAlive(System.nanoTime() / 1_000_000), messageType = MT_NET_EVENT)
+            if (partner && text.isEmpty() && !listen) {
+                delay(80)
+                val sid = l.sessionOf[interaction].orEmpty()
+                if (sid.isNotEmpty() && sid != interaction) {
+                    sendNetEvent(l, m0, voiceComplete(sid, "", listen = false, card = null))
+                    val drop = ThriftWriter().str(1, "TurnEnded").i32(2, 0).i32(3, 1)
+                    if (display()) drop.str(4, sid)
+                    l.mux.send(m0, netEvent(EV_KEEP_AIR_SESSION_ALIVE, drop.done()), messageType = MT_NET_EVENT)
+                    say("3p: closed session $sid after silent turn $interaction")
+                }
+            } else {
+                l.mux.send(m0, answerAlive(System.nanoTime() / 1_000_000), messageType = MT_NET_EVENT)
+            }
             say(if (text.isEmpty()) "Ended the turn without a word: every tool did what was asked" else "Answered in the glasses' voice${voiceId?.let { " ($it)" }.orEmpty()}: \"$text\"")
         } finally {
             withContext(NonCancellable) {
