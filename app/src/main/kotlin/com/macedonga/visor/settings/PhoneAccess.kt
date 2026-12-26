@@ -76,7 +76,7 @@ enum class Need(val title: Int, val why: Int) {
         CONTACTS -> context.allows(Manifest.permission.READ_CONTACTS)
         SMS -> context.allows(Manifest.permission.READ_SMS) && context.allows(Manifest.permission.SEND_SMS)
         CALLS -> context.allows(Manifest.permission.READ_CALL_LOG)
-        CALL_CONTROL -> context.allows(Manifest.permission.CALL_PHONE) && context.allows(Manifest.permission.ANSWER_PHONE_CALLS) &&
+        CALL_CONTROL -> context.allows(Manifest.permission.ANSWER_PHONE_CALLS) &&
             context.allows(Manifest.permission.READ_PHONE_STATE)
         LOCATION -> context.allows(Manifest.permission.ACCESS_FINE_LOCATION)
         CALENDAR -> context.allows(Manifest.permission.READ_CALENDAR)
@@ -101,7 +101,7 @@ enum class Need(val title: Int, val why: Int) {
         CONTACTS -> arrayOf(Manifest.permission.READ_CONTACTS)
         SMS -> arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS)
         CALLS -> arrayOf(Manifest.permission.READ_CALL_LOG)
-        CALL_CONTROL -> arrayOf(Manifest.permission.CALL_PHONE, Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.READ_PHONE_STATE)
+        CALL_CONTROL -> arrayOf(Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.READ_PHONE_STATE)
         LOCATION -> arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
         CALENDAR -> arrayOf(Manifest.permission.READ_CALENDAR)
         // Android grants it only after the foreground one, so that one comes first when it is missing.
@@ -113,7 +113,7 @@ enum class Need(val title: Int, val why: Int) {
     }
 }
 
-private val MANIFEST_DISABLED_NEEDS = setOf(Need.LISTENER, Need.SMS, Need.CALLS, Need.CALL_CONTROL)
+private val MANIFEST_DISABLED_NEEDS = setOf(Need.LISTENER, Need.SMS, Need.CALLS)
 
 fun missingNeeds(context: Context): List<Need> = Need.entries.filter { it !in MANIFEST_DISABLED_NEEDS && !it.granted(context) }
 
