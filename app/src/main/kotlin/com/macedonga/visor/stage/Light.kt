@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import com.macedonga.visor.core.connection.CAMERA_VIDEO_STARTED
 import com.macedonga.visor.core.connection.GlassesState
+import com.macedonga.visor.core.connection.HINGE_CLOSED
 import com.macedonga.visor.core.design.VisorColors
 import com.macedonga.visor.core.session.LinkState
 import com.macedonga.visor.ui.animationsOff
@@ -83,8 +84,10 @@ fun moodOf(state: GlassesState, live: Boolean): Mood {
     return when {
         state.link == LinkState.DISCONNECTED || state.link == LinkState.LOST -> Mood.FAR
         state.link != LinkState.READY -> Mood.SEARCHING
-        live || device?.streamingActive == true || device?.camera == CAMERA_VIDEO_STARTED -> Mood.RECORDING
+        live -> Mood.RECORDING
         device?.battery?.charging == true -> Mood.CHARGING
+        device?.hinge == HINGE_CLOSED -> Mood.ASLEEP
+        device?.streamingActive == true || device?.camera == CAMERA_VIDEO_STARTED -> Mood.RECORDING
         (device?.battery?.percent ?: 100L) <= CRITICAL_PERCENT -> Mood.LOW_BATTERY
         else -> Mood.CONNECTED
     }
