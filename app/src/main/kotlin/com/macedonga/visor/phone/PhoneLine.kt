@@ -162,7 +162,7 @@ class PhoneLine @Inject constructor(
     }
 
     override suspend fun location(): HandsetDone {
-        val fix = here().getOrElse { return HandsetDone(it.message.orEmpty(), failed = true) }
+        val fix = here(recentMs = 5 * 60_000L).getOrElse { return HandsetDone(it.message.orEmpty(), failed = true) }
         val place = geocoded(fix)?.let(::addressOf)
         val minutes = (System.currentTimeMillis() - fix.time) / 60_000
         val where = "%.5f, %.5f, within %d m".format(Locale.ROOT, fix.latitude, fix.longitude, fix.accuracy.toInt()) +

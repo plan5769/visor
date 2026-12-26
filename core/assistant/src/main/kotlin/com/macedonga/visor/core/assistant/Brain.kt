@@ -523,9 +523,9 @@ class Brain(
             }
             val target = oci.copy(model = targetModel)
             return try {
-                val out = kotlinx.coroutines.withTimeoutOrNull(18_000L) {
-                    openAi(target, target.answerModel, EXTERNAL_SYNTHESIS_SYSTEM, emptyList(), prompt, null, null, GLASSES_TOKENS, null, readTimeoutMs = 15_000)
-                } ?: throw java.net.SocketTimeoutException("OCI 외부 AI 응답 시간 초과 (18s)")
+                val out = kotlinx.coroutines.withTimeoutOrNull(9_500L) {
+                    openAi(target, target.answerModel, EXTERNAL_SYNTHESIS_SYSTEM, emptyList(), prompt, null, null, GLASSES_TOKENS, null, readTimeoutMs = 8_500)
+                } ?: throw java.net.SocketTimeoutException("OCI 외부 AI 응답 시간 초과 (9.5s)")
                 turn.actions += ToolAction("OCI", targetModel.ifBlank { "외부 AI" }, true)
                 ToolResult(out.trim().ifEmpty { "외부 AI가 빈 응답을 반환했습니다." }, false)
             } catch (cancel: CancellationException) {
@@ -569,7 +569,7 @@ class Brain(
         if (turn.canEnd) add(Triple(END_TOOL, END_HELP, NO_INPUT))
         if (turn.capturePhoto != null) add(Triple(PHOTO_TOOL, PHOTO_HELP, NO_INPUT))
         if (turn.cameraAction != null) cameraTools(c).forEach { add(Triple(it.tool, it.help, NO_INPUT)) }
-        val disabledTools = setOf("now_playing", "recent_calls", "find_phone", "phone_status", "location")
+        val disabledTools = setOf("now_playing", "recent_calls", "find_phone", "phone_status")
         addAll(phoneTools.tools.filterNot { it.first in disabledTools })
         addAll(handsetTools.tools.filterNot { it.first in disabledTools })
         turn.box.tools.forEach { add(Triple(it.name, it.help(), it.tool.schema)) }
@@ -597,7 +597,7 @@ class Brain(
         turn?.let { specs(c, it) }.orEmpty().forEach { (name, help, input) ->
             tools.put(JSONObject().put("name", name).put("description", help).put("input_schema", input))
         }
-        val budgetMs = if (readTimeoutMs <= 15_000) (if (image != null) 20_000L else 14_500L) else readTimeoutMs.toLong()
+        val budgetMs = if (readTimeoutMs <= 15_000) (if (image != null) 13_500L else 11_000L) else readTimeoutMs.toLong()
         val turnDeadlineMs = System.currentTimeMillis() + budgetMs
         fun roundTimeoutMs(): Int {
             val rem = turnDeadlineMs - System.currentTimeMillis()
@@ -674,7 +674,7 @@ class Brain(
                 put(function(name, help, JSONObject(input.toString()).apply { remove("\$schema") }))
             }
         }.takeIf { it.length() > 0 }
-        val budgetMs = if (readTimeoutMs <= 15_000) (if (image != null) 20_000L else 14_500L) else readTimeoutMs.toLong()
+        val budgetMs = if (readTimeoutMs <= 15_000) (if (image != null) 13_500L else 11_000L) else readTimeoutMs.toLong()
         val turnDeadlineMs = System.currentTimeMillis() + budgetMs
         fun roundTimeoutMs(): Int {
             val rem = turnDeadlineMs - System.currentTimeMillis()
@@ -772,7 +772,7 @@ class Brain(
         }
         fun body() = JSONObject().put("model", model).put("instructions", system).put("input", input).put("store", false)
             .apply { tools().takeIf { it.length() > 0 }?.let { put("tools", it) } }
-        val budgetMs = if (readTimeoutMs <= 15_000) (if (image != null) 20_000L else 14_500L) else readTimeoutMs.toLong()
+        val budgetMs = if (readTimeoutMs <= 15_000) (if (image != null) 13_500L else 11_000L) else readTimeoutMs.toLong()
         val turnDeadlineMs = System.currentTimeMillis() + budgetMs
         fun roundTimeoutMs(): Int {
             val rem = turnDeadlineMs - System.currentTimeMillis()
@@ -873,9 +873,9 @@ class Brain(
     ): String {
         val id = model.removePrefix("models/")
         val hasInitialImg = image != null
-        val turnDeadlineMs = System.currentTimeMillis() + (if (hasInitialImg) 20_000L else 14_500L)
+        val turnDeadlineMs = System.currentTimeMillis() + (if (hasInitialImg) 13_500L else 11_000L)
         fun currentImgPresent(): Boolean = image != null || turn?.photo != null
-        fun currentReadTimeoutMs(): Int = if (currentImgPresent()) 13_000 else 6_500
+        fun currentReadTimeoutMs(): Int = if (currentImgPresent()) 10_000 else 6_000
         var lastEffectiveModel = id
         fun fastThinkingConfigFor(targetId: String, preferLowOnly: Boolean = false): JSONObject? {
             val low = targetId.lowercase(Locale.US)
