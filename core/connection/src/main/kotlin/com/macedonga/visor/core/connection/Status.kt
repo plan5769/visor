@@ -155,8 +155,12 @@ fun decodeInputs(messageType: Int, payload: ByteArray, display: Boolean): List<G
     )
 }
 
-private fun input(top: Wire.Fields, field: Int, source: String, table: Map<Long, String>): GlassesInput? =
-    if (top.has(field)) table[top.varint(field)]?.let { GlassesInput(source, it) } else null
+private fun input(top: Wire.Fields, field: Int, source: String, table: Map<Long, String>): GlassesInput? {
+    if (!top.has(field)) return null
+    val v = top.varint(field)
+    if (v == 0L) return null
+    return GlassesInput(source, table[v] ?: "UNKNOWN_$v")
+}
 
 /**
  * [base] with what a svc28 DeviceState message, full or partial, carries. The Display sends it wrapped,

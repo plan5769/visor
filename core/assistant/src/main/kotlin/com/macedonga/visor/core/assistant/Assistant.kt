@@ -292,11 +292,11 @@ class Assistant(
     @Volatile private var activeLivePlayout: LiveAudioPlayout? = null
 
     private val cameraOnPhrase = Regex(
-        """^(?:(?:안경\s*)?(?:카메라|비전)\s*(?:을|를)?\s*(?:좀\s*)?(?:켜\s*주세요|켜\s*줘|켜\s*봐\s*줘|켜\s*봐\s*라|켜\s*봐|켜\s*라고|켜\s*라|켜|온|on|시작|보여\s*줘)|화면\s*(?:을|를)?\s*(?:좀\s*)?(?:보여\s*줘|봐\s*줘)|(?:turn\s+on\s+(?:the\s+)?camera|camera\s+on|enable\s+camera))[.!?,~\s]*$""",
+        """(?:(?:안경\s*)?(?:카메라|비전|캠)\s*(?:을|를)?\s*(?:좀\s*)?(?:켜\s*(?:주세요|줘요|줘|줄래|봐\s*줘|봐\s*라|봐\s*요|봐|라고|라|요|자)|켜(?=$|[\s.!?,~])|키\s*(?:줘|자)|온(?=$|[\s.!?,~])|on\b|시작|보여\s*줘)|화면\s*(?:을|를)?\s*(?:좀\s*)?(?:보여\s*줘|봐\s*줘)|(?:turn\s+on\s+(?:the\s+)?camera|camera\s+on|enable\s+camera))""",
         RegexOption.IGNORE_CASE,
     )
     private val cameraOffPhrase = Regex(
-        """^(?:(?:안경\s*)?(?:카메라|비전)\s*(?:을|를)?\s*(?:좀\s*)?(?:꺼\s*주세요|꺼\s*줘|꺼\s*라고|꺼\s*라|꺼|오프|off|종료|중지|닫아\s*줘|닫아)|(?:turn\s+off\s+(?:the\s+)?camera|camera\s+off|disable\s+camera))[.!?,~\s]*$""",
+        """(?:(?:안경\s*)?(?:카메라|비전|캠)\s*(?:을|를)?\s*(?:좀\s*)?(?:꺼\s*(?:주세요|줘요|줘|줄래|라고|라|요|자)|꺼(?=$|[\s.!?,~])|끄\s*(?:자|고)|오프|off\b|종료|중지|닫아\s*줘|닫아)|(?:turn\s+off\s+(?:the\s+)?camera|camera\s+off|disable\s+camera))""",
         RegexOption.IGNORE_CASE,
     )
     private val visualQueryPhrase = Regex(
@@ -307,7 +307,10 @@ class Assistant(
     private fun handleActionButtonForVision(source: String, gesture: String) {
         if (source != "action_button") return
         // Handle a single release event so DOWN+UP never double-toggles.
-        if (gesture != "SHORT_PRESS_UP") return
+        if (gesture != "SHORT_PRESS_UP" && gesture != "LONG_PRESS_UP") {
+            say("Action button gesture ignored: $gesture (live=${liveAi.active})")
+            return
+        }
         val session = activeLiveSession
         if (!liveAi.active || _translateMode.value || session == null) {
             say("Action button ignored outside Live AI (active=${liveAi.active}, translate=${_translateMode.value}, session=${session != null})")
@@ -371,6 +374,10 @@ class Assistant(
                 say("Live AI camera ON ($reason): Wi-Fi Direct Live AI frames streaming")
                 if (explicit) {
                     session.sendContextNote("[System] Camera is now ON. Live video frames are arriving from the glasses.")
+                }
+                delay(45_000L)
+                if (liveCameraOn && liveAi.active && activeLiveSession === session) {
+                    turnOffLiveCamera("thermal auto-off 45s")
                 }
             } else if (liveCameraOn && liveAi.active && activeLiveSession === session) {
                 liveCameraOn = false
@@ -486,16 +493,16 @@ class Assistant(
             return true
         }
         if (liveAi.active && !_translateMode.value) {
-            if (cameraOnPhrase.matches(cleaned)) {
+            if (cameraOffPhrase.containsMatchIn(cleaned)) {
+                turnOffLiveCamera("voice: $cleaned")
+                return true
+            }
+            if (cameraOnPhrase.containsMatchIn(cleaned)) {
                 turnOnLiveCamera("voice: $cleaned")
                 return true
             }
             if (!liveCameraOn && visualQueryPhrase.containsMatchIn(cleaned)) {
                 turnOnLiveCamera("visual query: $cleaned", explicit = false)
-            }
-            if (cameraOffPhrase.matches(cleaned)) {
-                turnOffLiveCamera("voice: $cleaned")
-                return true
             }
         }
         return false
@@ -1640,8 +1647,8 @@ class Assistant(
                         }
                         .getOrDefault(emptyList())
                     if (inputs.isEmpty()) {
-                        val is2022 = push.messageType == 2022
-                        val show = if (is2022) svc28Type2022Logs.incrementAndGet() <= 3 else svc28EmptyLogs.incrementAndGet() <= 10
+                        val routine = push.messageType in setOf(2007, 2008, 2012, 2014, 2015, 2021, 2025, 2033, 2037, 2039)
+                        val show = (!routine && svc28Type2022Logs.incrementAndGet() <= 40) || (routine && svc28EmptyLogs.incrementAndGet() <= 5)
                         if (show) {
                             say("svc28 empty type=${push.messageType} len=${push.payload.size} display=${display()} hex=$sampleHex")
                         }
@@ -3103,7 +3110,7 @@ class Assistant(
         val livePlayout = LiveAudioPlayout()
         val gatedFrame: suspend () -> ByteArray? = {
             if (liveAi.active && !_translateMode.value && liveCameraOn) {
-                runCatching { liveFrame() }.getOrNull()?.let { toModelJpeg(it, maxSide = 640, quality = 65) ?: it }
+                runCatching { liveFrame() }.getOrNull()?.let { toModelJpeg(it, maxSide = 320, quality = 55) ?: it }
             } else {
                 null
             }

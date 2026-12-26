@@ -90,7 +90,7 @@ enum class StreamQuality(val width: Int, val height: Int, val label: String) {
     HIGH(720, 1280, "720p"),
     FULL_HD(1080, 1920, "1080p"),
     /** What Live AI streams at, from the glasses' own MobileConfig (mmai_live_video_res_*). */
-    LIVE_AI(432, 576, "432x576"),
+    LIVE_AI(240, 320, "240x320"),
 }
 
 /**
@@ -548,7 +548,7 @@ class LiveStream(
     fun startLiveAi() {
         if (job?.isActive == true || _running.value || lent.get()) return
         start(
-            GlassesApp.MMAI_LIVE, SessionApp.MMAI_LIVE, StreamQuality.LIVE_AI, 250_000, 2,
+            GlassesApp.MMAI_LIVE, SessionApp.MMAI_LIVE, StreamQuality.LIVE_AI, 80_000, 1,
             overWifi = true, liveAi = true, wifi = LiveWifi.DIRECT,
         )
     }
