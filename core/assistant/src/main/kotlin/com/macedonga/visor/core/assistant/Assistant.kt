@@ -1228,8 +1228,20 @@ class Assistant(
         }
     }
 
+    private val misheardWakePrefix = Regex(
+        "^(?:(?:\\d+\\s*(?:m|미터|미타))|에미터|해임했다|혜미타|에이\\s*메타|이\\s*메타|아니면\\s*타|헤이\\s*메타|하이\\s*메타|메타야|메타|hey\\s*meta)(?:[,\\s.!?]+)",
+        RegexOption.IGNORE_CASE,
+    )
+
     /** [text] without a wake phrase at its start, such as "Hey Meta," or "Хей, мета". */
-    private fun withoutWakeWord(text: String): String = withoutCustomWake(text.trim().replace(WAKE_WORD_START, "").trim())
+    private fun withoutWakeWord(text: String): String {
+        var cur = withoutCustomWake(text.trim().replace(WAKE_WORD_START, "").trim())
+        repeat(2) {
+            val next = cur.replace(misheardWakePrefix, "").trim()
+            if (next != cur) cur = next
+        }
+        return withoutCustomWake(cur)
+    }
 
     /** svc15 state for one Bluetooth session. */
     private inner class Link(val mux: DataXConnection) {
@@ -2425,32 +2437,47 @@ class Assistant(
         if (live != null) say("Answering with the Live view's picture")
         val partner = interaction in l.partnerTurns
         val rawCommandText = transcript.ifBlank { fallbackTranscript }
-        val normalizedCmd = rawCommandText.replace(Regex("^\\s*(?:메타|헤이\\s*메타|hey\\s*meta)\\s+", RegexOption.IGNORE_CASE), "")
+        val normalizedCmd = withoutWakeWord(rawCommandText)
         val directCamera = matchCameraKeyword(rawCommandText, spoken(l))
             ?: matchCameraKeyword(withoutCustomWake(rawCommandText), spoken(l))
             ?: matchCameraKeyword(normalizedCmd, spoken(l))
-        if (directCamera != null && !partner && live == null && !visual.glassesCaptured && !visual.glassesWantImage) {
+        if (directCamera != null && live == null && !visual.glassesCaptured && !visual.glassesWantImage) {
             cancelHoldOn(turnToken)
+            val isKo = spoken(l).language == "ko" || normalizedCmd.any { it in '가'..'힣' }
+            if (partner) {
+                // Release active 3p interaction first so the glasses accept SnApp capture intents.
+                runCatching { speakOnGlasses(l, interaction, normalizedCmd.ifEmpty { rawCommandText }, "", listen = false, turnToken = turnToken) }
+                l.partnerSession(interaction)?.let(l::end)
+                delay(300)
+            }
             val ok = runCatching {
                 check(store.config.value.vision || directCamera == CameraAction.STOP_RECORDING)
                 cameraAction(directCamera)
             }.getOrDefault(false)
             val modelMs = System.currentTimeMillis() - started
-            val ack = if (ok) {
-                if (spoken(l).language == "ko") "사진을 찍었습니다." else "Photo taken."
-            } else {
-                if (spoken(l).language == "ko") "카메라 동작을 실행하지 못했습니다." else "Could not trigger camera."
+            val ack = when {
+                ok && isKo -> when (directCamera) {
+                    CameraAction.TAKE_PHOTO -> "사진을 찍었습니다."
+                    CameraAction.RECORD_VIDEO -> "동영상 녹화를 시작했습니다."
+                    CameraAction.RECORD_HYPERLAPSE -> "하이퍼랩스 녹화를 시작했습니다."
+                    CameraAction.STOP_RECORDING -> "녹화를 중지했습니다."
+                }
+                ok -> "Done."
+                isKo -> "카메라 동작을 실행하지 못했습니다."
+                else -> "Could not trigger camera."
             }
-            say("0-token camera shortcut ($directCamera, ok=$ok) for \"$rawCommandText\"")
+            say("0-token camera shortcut ($directCamera, partner=$partner, ok=$ok) for \"$rawCommandText\"")
             update(turn) {
                 it.copy(
-                    question = rawCommandText.ifEmpty { it.question },
+                    question = normalizedCmd.ifEmpty { rawCommandText.ifEmpty { it.question } },
                     answer = ack,
                     problem = if (ok) "" else "camera action failed",
                     modelMs = modelMs,
                 )
             }
-            runCatching { speakOnGlasses(l, interaction, rawCommandText, ack, listen = false, turnToken = turnToken) }
+            if (!partner) {
+                runCatching { speakOnGlasses(l, interaction, normalizedCmd.ifEmpty { rawCommandText }, ack, listen = false, turnToken = turnToken) }
+            }
             if (turnSeq.get() == turnToken) setPhase(l, AssistantPhase.LISTENING)
             return
         }
@@ -2512,9 +2539,9 @@ class Assistant(
         ).joinToString(" ")
         // The phrase server takes the question when woken by its phrase, the enrolled custom phrase (#100),
         // or the optional Korean OCI prefix when phraseConfig is configured.
-        val (ociMatched, routedQuestion) = routeOciPrefix(withoutCustomWake(transcript))
+        val (ociMatched, routedQuestion) = routeOciPrefix(withoutWakeWord(transcript))
         val fallbackOciMatched = !ociMatched && transcript.isBlank() && fallbackTranscript.isNotBlank() &&
-            routeOciPrefix(withoutCustomWake(fallbackTranscript)).first
+            routeOciPrefix(withoutWakeWord(fallbackTranscript)).first
         val byPhrase = store.config.value.phraseConfig != null &&
             (l.byPhrase.containsKey(interaction) || customStart?.containsMatchIn(transcript.trim()) == true || ociMatched || fallbackOciMatched)
         if (ociMatched || fallbackOciMatched) say("Korean OCI prefix matched: routing to ${store.config.value.phraseBaseUrl}")
@@ -4946,8 +4973,8 @@ class Assistant(
             "id" to ("Visor sudah terhubung, tetapi belum ada model AI yang disiapkan. Tambahkan kunci API di aplikasi." to "Maaf, saya tidak bisa mendapatkan jawaban."),
             "th" to ("Visor เชื่อมต่อแล้ว แต่ยังไม่ได้ตั้งค่าโมเดล AI โปรดเพิ่มคีย์ API ในแอป" to "ขออภัย ไม่สามารถรับคำตอบได้"),
         )
-        const val FACTORY_PROCESSING_S = 20L
-        const val DELIVERY_MS = 4_000L
+        const val FACTORY_PROCESSING_S = 15L
+        const val DELIVERY_MS = 3_000L
         const val HOLD_ON_MS = 3_000L
         // 5005 counts the PCM played at 96 bytes per millisecond.
         const val PCM_BYTES_PER_MS = 96L
