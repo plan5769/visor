@@ -349,6 +349,8 @@ internal class LiveModelSession(
     private var lastAudioDeltaMs = 0L
     private val activeToolCalls = AtomicInteger(0)
     private val commandEpoch = AtomicInteger(0)
+    private var suppressTurnCompletesLeft = 0
+    private var suppressCommandSetAtMs = 0L
 
     @Volatile
     private var resumptionHandle: String? = null
@@ -1268,12 +1270,13 @@ internal class LiveModelSession(
                     }
                 }
                 outTrLog?.let(playout::note)
-                if (!sentTextModality) {
+                if (!sentTextModality && !isCommandTurnSuppressed()) {
                     appendAssistantTranscript(delta, replace = false)
                     if (useLocalTts) enqueueLocalTtsDelta(delta)
                 }
             }
             sc.optJSONObject("modelTurn")?.optJSONArray("parts")?.objects()?.forEach { part ->
+                if (isCommandTurnSuppressed()) return@forEach
                 val textPart = part.optString("text")
                 if (textPart.isNotEmpty()) {
                     synchronized(stateLock) {
@@ -1319,7 +1322,7 @@ internal class LiveModelSession(
                     }
                 }
             }
-            if (sc.optBoolean("generationComplete")) {
+            if (sc.optBoolean("generationComplete") && !isCommandTurnSuppressed()) {
                 val nowMs = System.currentTimeMillis()
                 val sinceIn = if (diagLastInTrAtMs > 0L) nowMs - diagLastInTrAtMs else -1L
                 val genMs = if (diagFirstPcmAtMs > 0L) nowMs - diagFirstPcmAtMs else -1L
@@ -1337,8 +1340,13 @@ internal class LiveModelSession(
                     diagTurnText.setLength(0)
                     snap
                 }
-                playout.note("Live AI diag: turnComplete pcm=$pcm outTr=\"$outTr\" txt=\"$txt\"")
-                finishModelTurn()
+                val hasToolCallInFrame = (json.optJSONObject("toolCall")?.optJSONArray("functionCalls")?.length() ?: 0) > 0
+                if (consumeSuppressedTurnComplete(hasToolCallInFrame)) {
+                    playout.note("Live AI diag: suppressed turnComplete for local command pcm=$pcm outTr=\"$outTr\" txt=\"$txt\"")
+                } else {
+                    playout.note("Live AI diag: turnComplete pcm=$pcm outTr=\"$outTr\" txt=\"$txt\"")
+                    finishModelTurn()
+                }
             }
         }
         json.optJSONObject("toolCallCancellation")?.optJSONArray("ids")?.let { arr ->
@@ -1353,52 +1361,78 @@ internal class LiveModelSession(
         }
         json.optJSONObject("toolCall")?.optJSONArray("functionCalls")?.objects()?.takeIf { it.isNotEmpty() }?.let { calls ->
             val targetSocket = socket
-            val batchEpoch = commandEpoch.get()
-            val batchIds = calls.mapNotNull { it.optString("id").takeIf(String::isNotEmpty) }
-            batchIds.forEach(activeToolIds::add)
-            activeToolCalls.incrementAndGet()
-            scope.launch {
-                try {
-                    val responses = JSONArray()
-                    var attachedPhoto: ByteArray? = null
-                    for (call in calls) {
-                        val name = call.optString("name")
-                        val id = call.optString("id")
-                        if (id.isNotEmpty() && id in cancelledToolIds) continue
-                        val args = call.optJSONObject("args") ?: JSONObject()
-                        val outcome = runToolAndRecord(name, args)
-                        if (id.isNotEmpty() && id in cancelledToolIds) continue
-                        if (outcome.photo != null) attachedPhoto = outcome.photo
-                        val res = JSONObject()
-                            .put("name", name)
-                            .put("response", JSONObject().put(if (outcome.result.isError) "error" else "result", outcome.result.text.take(MAX_TOOL_OUTPUT)))
-                        if (id.isNotEmpty()) res.put("id", id)
-                        responses.put(res)
+            if (isCommandTurnSuppressed()) {
+                val turnCompleteInFrame = json.optJSONObject("serverContent")?.optBoolean("turnComplete") == true
+                synchronized(stateLock) {
+                    if (!turnCompleteInFrame) {
+                        suppressTurnCompletesLeft = (suppressTurnCompletesLeft + 1).coerceAtMost(2)
                     }
-                    if (!closed.get() && ws === targetSocket && commandEpoch.get() == batchEpoch) {
-                        attachedPhoto?.let { jpeg ->
-                            val b64 = Base64.getEncoder().encodeToString(jpeg)
-                            val mediaMsg = JSONObject().put(
-                                "realtimeInput",
-                                JSONObject().put("video", JSONObject().put("mimeType", "image/jpeg").put("data", b64)),
-                            )
-                            targetSocket.send(mediaMsg.toString())
-                            lastVideoSentAtMs = System.currentTimeMillis()
+                    suppressCommandSetAtMs = System.currentTimeMillis()
+                }
+                val cancelResponses = JSONArray()
+                for (call in calls) {
+                    val name = call.optString("name")
+                    val id = call.optString("id")
+                    val res = JSONObject()
+                        .put("name", name)
+                        .put("response", JSONObject().put("error", "cancelled: handled locally by the app; do not execute or reply"))
+                    if (id.isNotEmpty()) res.put("id", id)
+                    cancelResponses.put(res)
+                }
+                if (!closed.get() && ws === targetSocket && cancelResponses.length() > 0) {
+                    targetSocket.send(JSONObject().put("toolResponse", JSONObject().put("functionResponses", cancelResponses)).toString())
+                }
+                playout.note("Live AI: cancelled toolCall after local command: ${calls.joinToString(",") { it.optString("name") }}")
+            } else {
+                val batchEpoch = commandEpoch.get()
+                val batchIds = calls.mapNotNull { it.optString("id").takeIf(String::isNotEmpty) }
+                batchIds.forEach(activeToolIds::add)
+                activeToolCalls.incrementAndGet()
+                scope.launch {
+                    try {
+                        val responses = JSONArray()
+                        var attachedPhoto: ByteArray? = null
+                        for (call in calls) {
+                            if (commandEpoch.get() != batchEpoch) break
+                            val name = call.optString("name")
+                            val id = call.optString("id")
+                            if (id.isNotEmpty() && id in cancelledToolIds) continue
+                            val args = call.optJSONObject("args") ?: JSONObject()
+                            val outcome = runToolAndRecord(name, args)
+                            if (commandEpoch.get() != batchEpoch) break
+                            if (id.isNotEmpty() && id in cancelledToolIds) continue
+                            if (outcome.photo != null) attachedPhoto = outcome.photo
+                            val res = JSONObject()
+                                .put("name", name)
+                                .put("response", JSONObject().put(if (outcome.result.isError) "error" else "result", outcome.result.text.take(MAX_TOOL_OUTPUT)))
+                            if (id.isNotEmpty()) res.put("id", id)
+                            responses.put(res)
                         }
-                        if (responses.length() > 0) {
-                            targetSocket.send(JSONObject().put("toolResponse", JSONObject().put("functionResponses", responses)).toString())
+                        if (!closed.get() && ws === targetSocket && commandEpoch.get() == batchEpoch) {
+                            attachedPhoto?.let { jpeg ->
+                                val b64 = Base64.getEncoder().encodeToString(jpeg)
+                                val mediaMsg = JSONObject().put(
+                                    "realtimeInput",
+                                    JSONObject().put("video", JSONObject().put("mimeType", "image/jpeg").put("data", b64)),
+                                )
+                                targetSocket.send(mediaMsg.toString())
+                                lastVideoSentAtMs = System.currentTimeMillis()
+                            }
+                            if (responses.length() > 0) {
+                                targetSocket.send(JSONObject().put("toolResponse", JSONObject().put("functionResponses", responses)).toString())
+                            }
                         }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        playout.note("Live AI: tool execution failed: ${e.message}")
+                    } finally {
+                        batchIds.forEach { id ->
+                            activeToolIds.remove(id)
+                            cancelledToolIds.remove(id)
+                        }
+                        activeToolCalls.decrementAndGet()
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    playout.note("Live AI: tool execution failed: ${e.message}")
-                } finally {
-                    batchIds.forEach { id ->
-                        activeToolIds.remove(id)
-                        cancelledToolIds.remove(id)
-                    }
-                    activeToolCalls.decrementAndGet()
                 }
             }
         }
@@ -1643,9 +1677,43 @@ internal class LiveModelSession(
         }
     }
 
+    private fun isCommandTurnSuppressed(): Boolean = synchronized(stateLock) {
+        if (suppressTurnCompletesLeft <= 0) {
+            false
+        } else if (System.currentTimeMillis() - suppressCommandSetAtMs > 12_000L) {
+            suppressTurnCompletesLeft = 0
+            suppressCommandSetAtMs = 0L
+            false
+        } else {
+            true
+        }
+    }
+
+    private fun consumeSuppressedTurnComplete(hasToolCallInFrame: Boolean): Boolean = synchronized(stateLock) {
+        if (suppressTurnCompletesLeft <= 0) {
+            false
+        } else if (System.currentTimeMillis() - suppressCommandSetAtMs > 12_000L) {
+            suppressTurnCompletesLeft = 0
+            suppressCommandSetAtMs = 0L
+            false
+        } else {
+            if (!hasToolCallInFrame) {
+                suppressTurnCompletesLeft--
+                if (suppressTurnCompletesLeft <= 0) suppressCommandSetAtMs = 0L
+            }
+            currentTurn?.done = true
+            true
+        }
+    }
+
     private fun appendUserTranscript(text: String, replace: Boolean, itemId: String = "") {
         val snapshot: Pair<Any, String> = synchronized(stateLock) {
             val cur = currentTurn
+            val isFreshTurn = cur == null || (cur.done && !(replace && cur.question.isEmpty()))
+            if (isFreshTurn && text.any { it.isLetterOrDigit() }) {
+                suppressTurnCompletesLeft = 0
+                suppressCommandSetAtMs = 0L
+            }
             val turn = when {
                 cur == null -> TurnState(photo = if (vision) latestFrame else null).also { currentTurn = it }
                 // An async completed transcript arriving right after a fast answer fills that turn's question.
@@ -1670,7 +1738,10 @@ internal class LiveModelSession(
         if (lastCommandTurn !== snapshot.first && onUserTranscript(snapshot.second)) {
             lastCommandTurn = snapshot.first
             commandEpoch.incrementAndGet()
-            activeToolIds.clear()
+            synchronized(stateLock) {
+                suppressTurnCompletesLeft = 1
+                suppressCommandSetAtMs = System.currentTimeMillis()
+            }
             interruptTurn()
         }
     }

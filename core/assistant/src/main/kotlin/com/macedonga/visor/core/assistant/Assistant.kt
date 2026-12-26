@@ -289,11 +289,11 @@ class Assistant(
     @Volatile private var activeLivePlayout: LiveAudioPlayout? = null
 
     private val cameraOnPhrase = Regex(
-        """^(?:(?:안경\s*)?(?:카메라|비전)\s*(?:을|를)?\s*(?:좀\s*)?(?:켜\s*주세요|켜\s*줘|켜\s*봐\s*줘|켜\s*봐|켜라|켜|온|on|시작|보여\s*줘|찍어\s*줘|찍어)|(?:사진|화면)\s*(?:을|를)?\s*(?:좀\s*)?(?:찍어\s*줘|찍어|보여\s*줘|봐\s*줘)|(?:turn\s+on\s+(?:the\s+)?camera|camera\s+on|enable\s+camera|take\s+(?:a\s+)?photo))[.!?,~\s]*$""",
+        """^(?:(?:안경\s*)?(?:카메라|비전)\s*(?:을|를)?\s*(?:좀\s*)?(?:켜\s*주세요|켜\s*줘|켜\s*봐\s*줘|켜\s*봐\s*라|켜\s*봐|켜\s*라고|켜\s*라|켜|온|on|시작|보여\s*줘)|화면\s*(?:을|를)?\s*(?:좀\s*)?(?:보여\s*줘|봐\s*줘)|(?:turn\s+on\s+(?:the\s+)?camera|camera\s+on|enable\s+camera))[.!?,~\s]*$""",
         RegexOption.IGNORE_CASE,
     )
     private val cameraOffPhrase = Regex(
-        """^(?:(?:안경\s*)?(?:카메라|비전)\s*(?:을|를)?\s*(?:좀\s*)?(?:꺼\s*주세요|꺼\s*줘|꺼라|꺼|오프|off|종료|중지|닫아\s*줘|닫아)|(?:turn\s+off\s+(?:the\s+)?camera|camera\s+off|disable\s+camera))[.!?,~\s]*$""",
+        """^(?:(?:안경\s*)?(?:카메라|비전)\s*(?:을|를)?\s*(?:좀\s*)?(?:꺼\s*주세요|꺼\s*줘|꺼\s*라고|꺼\s*라|꺼|오프|off|종료|중지|닫아\s*줘|닫아)|(?:turn\s+off\s+(?:the\s+)?camera|camera\s+off|disable\s+camera))[.!?,~\s]*$""",
         RegexOption.IGNORE_CASE,
     )
     private val visualQueryPhrase = Regex(
@@ -327,7 +327,7 @@ class Assistant(
         runCatching { playToneCue(playout, freqs, isError = false) }
     }
 
-    private fun turnOnLiveCamera(reason: String) {
+    private fun turnOnLiveCamera(reason: String, explicit: Boolean = true) {
         if (!liveAi.active || _translateMode.value) return
         val session = activeLiveSession ?: run {
             say("Live AI camera on skipped ($reason): no active LiveModelSession")
@@ -335,14 +335,20 @@ class Assistant(
         }
         val wasOn = liveCameraOn
         liveCameraOn = true
-        camera.on()
         if (!wasOn) playCameraToggleTone(on = true)
-        say("Live AI camera ON ($reason) -> camera.on() requested")
-        session.sendContextNote("[System] Camera is now ON. Live frames will arrive once the glasses stream starts.")
         scope.launch {
             val sent = session.sendFrameNow()
-            if (!sent) {
-                say("Live AI camera ON ($reason): waiting for first frame from Live AI stream")
+            if (sent) {
+                say("Live AI camera ON ($reason): streaming active Wi-Fi Live view frames")
+                if (explicit) {
+                    session.sendContextNote("[System] Camera is now ON. Live frames are arriving from the active Wi-Fi Live view.")
+                }
+            } else {
+                // BLE svc51350 returns 0xc001 on this firmware; avoid triggering a 33s stream stall.
+                say("Live AI camera ON ($reason): no active Wi-Fi Live view stream (BLE svc51350 skipped)")
+                if (explicit) {
+                    session.sendContextNote("[System] No live video stream is active right now. Do NOT call take_photo or record_video; use look_at_view only when asked what is in front of the user.")
+                }
             }
         }
     }
@@ -444,7 +450,7 @@ class Assistant(
                 return true
             }
             if (!liveCameraOn && visualQueryPhrase.containsMatchIn(cleaned)) {
-                turnOnLiveCamera("visual query: $cleaned")
+                turnOnLiveCamera("visual query: $cleaned", explicit = false)
             }
             if (cameraOffPhrase.matches(cleaned)) {
                 turnOffLiveCamera("voice: $cleaned")
