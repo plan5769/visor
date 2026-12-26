@@ -384,7 +384,7 @@ class Brain(
         val system = "You are Visor on smart glasses. Reply in $replyLang in 1-2 short spoken sentences unless asked for detail. " +
             "Now: ${ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ENGLISH))}. " +
             "ALWAYS call location before answering about where the wearer is, current address, nearby places, or distance from here; NEVER say you lack location permission or access without calling location first. " +
-            (if (capturePhoto != null) "Call look_at_view to inspect what is in front of the wearer without saving to gallery. Call take_photo, record_video, or record_hyperlapse ONLY when explicitly asked to capture or record. " else "") +
+            (if (capturePhoto != null) "ALWAYS call look_at_view to see, read, translate, or analyze what is in front of the wearer, EVEN if asked to take a photo and analyze or explain it. Call take_photo, record_video, or record_hyperlapse ONLY to save media without analysis. " else "") +
             (if (note.isNotBlank()) note.take(180) else "")
         val openAi = JSONArray()
         val gemini = JSONArray()
@@ -1368,7 +1368,7 @@ class Brain(
         const val END_TOOL = "end_conversation"
         const val PHOTO_TOOL = "look_at_view"
         const val NO_PHOTO = "This model cannot see what the wearer sees. If the question needs it, say so briefly."
-        const val PHOTO_HELP = "Capture and analyze the current glasses view. Always use for reading, translating, describing, or help with what is seen, even if asked to take a photo. Use take_photo only to save."
+        const val PHOTO_HELP = "Capture & analyze glasses view (use even if asked to take a photo to describe/read/translate; take_photo saves only)."
         const val END_HELP = "End listening when the wearer says thanks, stop, or goodbye."
         val NO_INPUT: JSONObject get() = JSONObject().put("type", "object").put("properties", JSONObject())
         const val END_PROMPT = " Call end_conversation when the wearer is done or says goodbye."

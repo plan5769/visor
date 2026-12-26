@@ -408,44 +408,79 @@ class Assistant(
     private suspend fun captureLivePhoto(): ByteArray? {
         runCatching { liveFrame() }.getOrNull()?.let { frame ->
             say("Live AI photo: grabbed live Wi-Fi frame (${frame.size / 1000} KB)")
-            return toModelJpeg(frame, maxSide = 640, quality = 65) ?: frame
+            return toModelJpeg(frame, maxSide = 512, quality = 70) ?: frame
         }
+        if (liveCameraOn) {
+            val waitUntil = System.currentTimeMillis() + 15_000L
+            while (liveCameraOn && liveAi.active && System.currentTimeMillis() < waitUntil) {
+                runCatching { liveFrame() }.getOrNull()?.let { frame ->
+                    say("Live AI photo: waited for live Wi-Fi frame (${frame.size / 1000} KB)")
+                    return toModelJpeg(frame, maxSide = 512, quality = 70) ?: frame
+                }
+                delay(250L)
+            }
+        }
+        val ev73WaitMs = 3_500L
         val inFlight = pending
         if (inFlight != null && !inFlight.image.isCompleted) {
             say("Live AI photo: reusing in-flight ev73 req=${inFlight.interaction}")
-            val reused = withTimeoutOrNull(PHOTO_WAIT_MS) { inFlight.image.await() }
-            return reused?.let { toModelJpeg(it, maxSide = 640, quality = 65) ?: it }
+            val reused = withTimeoutOrNull(ev73WaitMs) { inFlight.image.await() }
+            if (reused != null) return toModelJpeg(reused, maxSide = 512, quality = 70) ?: reused
         }
-        val l = link ?: return null
-        val m0 = l.m0 ?: return null
-        val airId = liveAi.activeAirId
-        val interaction = airId.ifBlank { UUID.randomUUID().toString() }
-        val killswitch = l.onFrameKillswitch[interaction]?.toString()
-            ?: l.onFrameKillswitch[liveAi.interaction]?.toString()
-            ?: "absent"
-        val waiting = PendingImage(interaction)
-        pending = waiting
+        val l = link
+        val m0 = l?.m0
+        if (l != null && m0 != null) {
+            val airId = liveAi.activeAirId
+            val interaction = airId.ifBlank { UUID.randomUUID().toString() }
+            val killswitch = l.onFrameKillswitch[interaction]?.toString()
+                ?: l.onFrameKillswitch[liveAi.interaction]?.toString()
+                ?: "absent"
+            val waiting = PendingImage(interaction)
+            pending = waiting
+            try {
+                val req = ThriftWriter()
+                    .bool(1, false).bool(2, true).bool(3, false).str(4, interaction).done()
+                val failed = runCatching {
+                    l.mux.send(m0, netEvent(EV_REMOTE_IMAGE_CAPTURE_REQUEST, req), messageType = MT_NET_EVENT)
+                }.exceptionOrNull()
+                if (failed != null) {
+                    say("Live AI photo: ev73 send failed: ${failed.message}")
+                } else {
+                    say("Live AI photo: ev73 req=$interaction airId=${airId.ifEmpty { "empty" }} ks=$killswitch")
+                    val image = withTimeoutOrNull(ev73WaitMs) { waiting.image.await() }
+                    if (image != null) {
+                        return toModelJpeg(image, maxSide = 512, quality = 70) ?: image
+                    }
+                    say(
+                        "Live AI photo: ev73 missed in ${ev73WaitMs}ms " +
+                            "(svc53=${waiting.count("svc53")}, airship=${waiting.count("airship")}, " +
+                            "ev74=${waiting.count("ev74")}, ev65=${waiting.count("ev65")})"
+                    )
+                }
+            } finally {
+                if (pending === waiting) pending = null
+            }
+        }
+        if (!liveAi.active) return null
+        val startedHere = !liveCameraOn
+        say("Live AI photo: falling back to one-shot Wi-Fi Direct frame (oneshot=$startedHere)")
+        if (startedHere) camera.on()
         try {
-            val request = ThriftWriter().bool(1, false).bool(2, true).bool(3, false).str(4, interaction).done()
-            val failed = runCatching {
-                l.mux.send(m0, netEvent(EV_REMOTE_IMAGE_CAPTURE_REQUEST, request), messageType = MT_NET_EVENT)
-            }.exceptionOrNull()
-            if (failed != null) {
-                say("Live AI photo: ev73 send failed: ${failed.message}")
-                return null
+            val deadline = System.currentTimeMillis() + 15_000L
+            while (liveAi.active && System.currentTimeMillis() < deadline) {
+                runCatching { liveFrame() }.getOrNull()?.let { frame ->
+                    say("Live AI photo: captured one-shot Wi-Fi frame (${frame.size / 1000} KB)")
+                    return toModelJpeg(frame, maxSide = 512, quality = 70) ?: frame
+                }
+                delay(250L)
             }
-            say("Live AI photo: asked glasses with ev73 req=$interaction airId=${airId.ifEmpty { "empty" }} killswitch=$killswitch hex=${request.toHexString()} liveId=${liveAi.interaction} manual=${liveAi.manual} latestStream=${l.latestStream.ifEmpty { "empty" }} s0=${l.s0 != null}")
-            val image = withTimeoutOrNull(PHOTO_WAIT_MS) { waiting.image.await() }
-            if (image == null) {
-                say(
-                    "Live AI photo: no photo arrived in ${PHOTO_WAIT_MS / 1000}s; " +
-                        "svc53=${waiting.count("svc53")}, airship=${waiting.count("airship")}, " +
-                        "ev74=${waiting.count("ev74")}, ev65=${waiting.count("ev65")}, killswitch=$killswitch"
-                )
-            }
-            return image?.let { toModelJpeg(it, maxSide = 640, quality = 65) ?: it }
+            say("Live AI photo: one-shot Wi-Fi Direct capture timed out after 15s")
+            return null
         } finally {
-            if (pending === waiting) pending = null
+            if (startedHere && !liveCameraOn) {
+                camera.off()
+                say("Live AI photo: one-shot camera.off() requested")
+            }
         }
     }
 
