@@ -117,7 +117,10 @@ internal class LiveModelSession(
     private val useOfflineSttTranslate =
         config.translateOfflineStt && offlineSttContext != null && offlineSttLocale != null && offlineTranslator != null && localSynthesizer != null
     private val useLocalTts = (useOfflineSttTranslate || isLocalLiveVoice(config.liveVoice)) && localSynthesizer != null
-    internal val isUsingLocalTts: Boolean get() = useLocalTts
+    // Force-AUDIO models (e.g. gemini-4-live) play native 24kHz PCM directly instead of discarding it and re-synthesizing.
+    private val activeLocalTts: Boolean
+        get() = useOfflineSttTranslate || (useLocalTts && sentTextModality)
+    internal val isUsingLocalTts: Boolean get() = activeLocalTts
     private var vadWasSpeech = false
     private val pendingGatePcm = ArrayDeque<Pair<ByteArray, Int>>()
     private var pendingGateBytes = 0
@@ -228,6 +231,7 @@ internal class LiveModelSession(
         if (expectWs != null && ws !== expectWs) return false
         val modelId = "models/" + model.removePrefix("models/")
         textModalityUnsupported += modelId
+        onAudioOnlyModelDetected?.invoke(modelId)
         sentTextModality = false
         resumptionHandle = null
         val oldWs = ws
@@ -920,7 +924,10 @@ internal class LiveModelSession(
     private fun sendGeminiSetup(socket: WebSocket) {
         val modelId = "models/" + model.removePrefix("models/")
         val isLiveTranslate = "translate" in modelId.lowercase()
-        val useTextOnly = useLocalTts && !isLiveTranslate && modelId !in textModalityUnsupported
+        val isKnownAudioOnly = modelId in textModalityUnsupported ||
+            modelId.contains("native-audio", ignoreCase = true) ||
+            modelId.equals("models/gemini-4-live", ignoreCase = true)
+        val useTextOnly = useLocalTts && !isLiveTranslate && !isKnownAudioOnly
         sentTextModality = useTextOnly
         val genConfig = JSONObject().put("responseModalities", JSONArray().put(if (useTextOnly) "TEXT" else "AUDIO"))
         if (isLiveTranslate) {
@@ -940,7 +947,7 @@ internal class LiveModelSession(
         } else {
             voice
         }
-        playout.note("Live AI setup: model=$modelId mod=${if (useTextOnly) "TEXT" else "AUDIO"} local=$useLocalTts")
+        playout.note("Live AI setup: model=$modelId mod=${if (useTextOnly) "TEXT" else "AUDIO"} local=$activeLocalTts (cfgLocal=$useLocalTts)")
         if (sendVoice.isNotBlank()) {
             genConfig.put(
                 "speechConfig",
@@ -1008,7 +1015,7 @@ internal class LiveModelSession(
         }
         val thinkCfg = genConfig.optJSONObject("thinkingConfig")?.toString() ?: "none"
         val vadMs = setup.optJSONObject("realtimeInputConfig")?.optJSONObject("automaticActivityDetection")?.optInt("silenceDurationMs", -1) ?: -1
-        playout.note("Live AI setup: voice='${config.liveVoice}' eff='$sendVoice' local=$useLocalTts hasSynth=${localSynthesizer != null} sysChars=$sysChars fns=$fnCount toolsChars=${tools.toString().length} fnNames=[${fnNames.joinToString(",")}] think=$thinkCfg vadMs=$vadMs")
+        playout.note("Live AI setup: voice='${config.liveVoice}' eff='$sendVoice' local=$activeLocalTts hasSynth=${localSynthesizer != null} sysChars=$sysChars fns=$fnCount toolsChars=${tools.toString().length} fnNames=[${fnNames.joinToString(",")}] think=$thinkCfg vadMs=$vadMs")
         socket.send(JSONObject().put("setup", setup).toString())
     }
 
@@ -1272,7 +1279,7 @@ internal class LiveModelSession(
                 outTrLog?.let(playout::note)
                 if (!sentTextModality && !isCommandTurnSuppressed()) {
                     appendAssistantTranscript(delta, replace = false)
-                    if (useLocalTts) enqueueLocalTtsDelta(delta)
+                    if (activeLocalTts) enqueueLocalTtsDelta(delta)
                 }
             }
             sc.optJSONObject("modelTurn")?.optJSONArray("parts")?.objects()?.forEach { part ->
@@ -1287,7 +1294,7 @@ internal class LiveModelSession(
                     }
                     if (sentTextModality && !part.optBoolean("thought")) {
                         appendAssistantTranscript(textPart, replace = false)
-                        if (useLocalTts) enqueueLocalTtsDelta(textPart)
+                        if (activeLocalTts) enqueueLocalTtsDelta(textPart)
                     }
                 }
                 val inline = part.optJSONObject("inlineData") ?: return@forEach
@@ -1787,7 +1794,7 @@ internal class LiveModelSession(
     }
 
     private fun emitPcmBytes(raw: ByteArray, rate: Int, bypassGate: Boolean = false) {
-        if (useLocalTts || raw.isEmpty() || closed.get()) return
+        if (activeLocalTts || raw.isEmpty() || closed.get()) return
         if (isTranslateSession && !bypassGate) {
             val held = synchronized(stateLock) {
                 val t = currentTurn
@@ -1905,7 +1912,7 @@ internal class LiveModelSession(
             Triple(turn.id, turn.question.toString().trim(), turn.answer.toString().trim())
         }
         if (q.isNotEmpty()) playout.note("Live AI heard: \"$q\"")
-        if (useLocalTts) {
+        if (activeLocalTts) {
             if (isTtsTurnCancelled(turnId)) return
             val (tail, hadStreamed) = synchronized(stateLock) {
                 val rem = pendingTtsText.toString().trim()
@@ -2019,6 +2026,11 @@ internal class LiveModelSession(
 
     private companion object {
         private val textModalityUnsupported = java.util.Collections.synchronizedSet(HashSet<String>())
+        @Volatile internal var onAudioOnlyModelDetected: ((String) -> Unit)? = null
+
+        internal fun seedAudioOnlyModels(models: Set<String>) {
+            if (models.isNotEmpty()) textModalityUnsupported.addAll(models)
+        }
         const val GEMINI_WS_URL =
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
         const val DEFAULT_GPT_LIVE_BACKEND = "gpt-6-luna"

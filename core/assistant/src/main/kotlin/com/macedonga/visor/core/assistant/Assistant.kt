@@ -469,6 +469,7 @@ class Assistant(
 
     // The glasses' last language, kept so the speech model can be fetched at launch, before they connect.
     private val speechPrefs = context.getSharedPreferences("speech", Context.MODE_PRIVATE)
+    private val livePrefs = context.getSharedPreferences("live_ai", Context.MODE_PRIVATE)
     private var lastSpeech = ""
     private var lastKoPrepared = false
 
@@ -3056,6 +3057,13 @@ class Assistant(
                 runCatching { liveFrame() }.getOrNull()?.let { toModelJpeg(it, maxSide = 640, quality = 65) ?: it }
             } else {
                 null
+            }
+        }
+        livePrefs.getStringSet("audio_only_models", null)?.let(LiveModelSession::seedAudioOnlyModels)
+        LiveModelSession.onAudioOnlyModelDetected = { modelId ->
+            val cur = livePrefs.getStringSet("audio_only_models", null).orEmpty().toSet()
+            if (modelId !in cur) {
+                livePrefs.edit().putStringSet("audio_only_models", cur + modelId).apply()
             }
         }
         val session = LiveModelSession(
