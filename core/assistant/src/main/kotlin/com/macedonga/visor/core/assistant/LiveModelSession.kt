@@ -1840,7 +1840,9 @@ internal class LiveModelSession(
             if (validTail && !closed.get()) {
                 ttsQueue.trySend(Triple(turnId, q, toSpeak))
             } else if (!hadStreamed && a.isEmpty()) {
-                if (!isTr && !closed.get() && consecutiveEmptyTurns.incrementAndGet() <= 1) {
+                if (activeToolCalls.get() > 0) {
+                    playout.note("Live AI: empty outputTranscription while toolCall active (reprompt skipped)")
+                } else if (!isTr && !closed.get() && consecutiveEmptyTurns.incrementAndGet() <= 1) {
                     val prompt = if ((config.speechLanguage.startsWith("ko", ignoreCase = true) || (config.speechLanguage.isBlank() && java.util.Locale.getDefault().language == "ko"))) "잘 못 들었어요. 다시 말씀해 주세요." else "Could you say that again?"
                     playout.note("Live AI: empty outputTranscription -> reprompt")
                     ttsQueue.trySend(Triple(turnId, q, prompt))

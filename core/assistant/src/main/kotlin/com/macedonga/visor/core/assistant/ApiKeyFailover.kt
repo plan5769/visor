@@ -209,12 +209,48 @@ class ApiKeyFailoverController(
         }
     }
 
-    fun onPrimaryNonFailoverFinish(slotId: String, primaryKey: String) {
+    private fun isTransientPrimaryError(error: Throwable): Boolean {
+        if (error is kotlin.coroutines.cancellation.CancellationException) return false
+        if (error is java.io.IOException) return true
+        if (error is ModelRefused) {
+            val detail = error.detail.ifBlank { error.message.orEmpty() }
+            return error.code in setOf(500, 502, 503, 504, 529) ||
+                detail.contains("high demand", ignoreCase = true) ||
+                detail.contains("UNAVAILABLE", ignoreCase = true) ||
+                detail.contains("overloaded", ignoreCase = true)
+        }
+        return false
+    }
+
+    fun onPrimaryTransientBackoff(slotId: String, primaryKey: String, detail: String) {
+        synchronized(lock) {
+            val now = clock()
+            val fp = keyFingerprint(primaryKey)
+            val cur = _status.value
+            val sameKey = cur.activeSlot == slotId && cur.primaryKeyFingerprint == fp
+            val nextLimit = if (sameKey) (cur.limitRetryCount + 1).coerceAtLeast(1) else 1
+            val waitMs = limitCooldownMs(nextLimit)
+            _status.value = KeyFailoverStatus(
+                activeSlot = slotId,
+                primaryKeyFingerprint = fp,
+                usingBackup = true,
+                reason = (if (sameKey) cur.reason else null) ?: FailoverReason.LIMIT,
+                nextRetryAtMs = maxOf(if (sameKey) cur.nextRetryAtMs else 0L, now + waitMs),
+                limitRetryCount = nextLimit,
+                lastPrimaryError = detail.take(120),
+                probing = false,
+                dailyExhausted = sameKey && cur.dailyExhausted,
+            )
+        }
+    }
+
+    fun onPrimaryNonFailoverFinish(slotId: String, primaryKey: String, retryDelayMs: Long = 0L) {
         synchronized(lock) {
             val fp = keyFingerprint(primaryKey)
             val cur = _status.value
             if (cur.activeSlot == slotId && cur.primaryKeyFingerprint == fp && cur.probing) {
-                _status.value = cur.copy(probing = false)
+                val nextAt = if (retryDelayMs > 0L) maxOf(cur.nextRetryAtMs, clock() + retryDelayMs) else cur.nextRetryAtMs
+                _status.value = cur.copy(probing = false, nextRetryAtMs = nextAt)
             }
         }
     }
@@ -299,27 +335,41 @@ class ApiKeyFailoverController(
         return when (attempt.kind) {
             KeyAttemptKind.BACKUP -> call(attempt.key)
             KeyAttemptKind.PRIMARY, KeyAttemptKind.PRIMARY_PROBE -> {
+                val canTransientFailover = attempt.kind == KeyAttemptKind.PRIMARY_PROBE || freeFirst
+                val probeCooldownMs = if (attempt.kind == KeyAttemptKind.PRIMARY_PROBE) 30_000L else 0L
                 try {
                     val result = call(attempt.key)
                     onPrimarySuccess(slotId, primary)
                     result
                 } catch (e: ModelRefused) {
                     val reason = failoverReasonFor(e)
-                    if (reason == null) {
+                    if (reason != null) {
+                        onPrimaryFailoverRefusal(
+                            slotId = slotId,
+                            primaryKey = primary,
+                            reason = reason,
+                            baseCreditMinutes = baseCreditMinutes,
+                            detail = e.detail.ifBlank { e.message.orEmpty() },
+                            freeFirst = freeFirst,
+                        )
+                        return call(backup)
+                    }
+                    if (canTransientFailover && isTransientPrimaryError(e)) {
+                        onPrimaryTransientBackoff(slotId, primary, e.detail.ifBlank { e.message.orEmpty() })
+                        return call(backup)
+                    }
+                    onPrimaryNonFailoverFinish(slotId, primary, probeCooldownMs)
+                    throw e
+                } catch (e: Throwable) {
+                    if (e is kotlin.coroutines.cancellation.CancellationException) {
                         onPrimaryNonFailoverFinish(slotId, primary)
                         throw e
                     }
-                    onPrimaryFailoverRefusal(
-                        slotId = slotId,
-                        primaryKey = primary,
-                        reason = reason,
-                        baseCreditMinutes = baseCreditMinutes,
-                        detail = e.detail.ifBlank { e.message.orEmpty() },
-                        freeFirst = freeFirst,
-                    )
-                    call(backup)
-                } catch (e: Throwable) {
-                    onPrimaryNonFailoverFinish(slotId, primary)
+                    if (canTransientFailover && isTransientPrimaryError(e)) {
+                        onPrimaryTransientBackoff(slotId, primary, e.message.orEmpty().ifBlank { e.javaClass.simpleName })
+                        return call(backup)
+                    }
+                    onPrimaryNonFailoverFinish(slotId, primary, probeCooldownMs)
                     throw e
                 }
             }

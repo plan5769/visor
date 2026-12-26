@@ -151,6 +151,9 @@ class Brain(
     @Volatile
     var onUsage: ((String) -> Unit)? = null
 
+    @Volatile
+    private var lastAttemptedModel: String = ""
+
     private fun config() = store.config.value
 
     /** The wearer's own wake phrase, when one is enrolled on the glasses. */
@@ -179,6 +182,7 @@ class Brain(
         audio: ByteArray? = null,
         fallbackQuestion: String = "",
         byPhrase: Boolean = false,
+        budgetMs: Long = 0L,
     ): Reply = withContext(Dispatchers.IO) {
         // With the camera off only a stop goes without the model; the model answers the rest, its camera tools withheld.
         val localQuestion = question.ifBlank { fallbackQuestion }
@@ -240,22 +244,30 @@ class Brain(
         var usedAudio = sentAudio != null
         val prompt = if (usedAudio) question.ifBlank { AUDIO_TURN_TEXT } else question.ifBlank { fallbackQuestion }
         check(usedAudio || prompt.isNotBlank()) { "no question was heard" }
-        onUsage?.invoke("Brain start: ${c.provider.name}/${c.answerModel} img=${image != null} cap=${capturePhoto != null} srch=$search tools=${turn.box.tools.size} free=${c.isManualFree}")
+        val defaultBudgetMs = if (image != null) 20_000L else 15_500L
+        val effectiveBudgetMs = if (budgetMs > 0L) minOf(budgetMs, defaultBudgetMs) else defaultBudgetMs
+        val turnDeadlineMs = System.currentTimeMillis() + effectiveBudgetMs
+        fun attemptedConfigForCapability(): AssistantConfig {
+            val attempted = lastAttemptedModel.trim()
+            return if (attempted.isNotEmpty()) c.copy(keySwitchMode = KeySwitchMode.MANUAL_PAID, model = attempted) else c
+        }
+        onUsage?.invoke("Brain start: ${c.provider.name}/${c.answerModel} img=${image != null} cap=${capturePhoto != null} srch=$search tools=${turn.box.tools.size} free=${c.isManualFree} budget=${effectiveBudgetMs}ms")
         suspend fun tryAsk(sys: String, q: String, wav: ByteArray?, withSearch: Boolean): String = try {
-            ask(c, sys, recent, q, image, wav, tokens, withSearch, turn)
+            ask(c, sys, recent, q, image, wav, tokens, withSearch, turn, turnDeadlineMs)
         } catch (error: IllegalStateException) {
             // A model that refuses the search still answers without it, and the settings say so. Not after a tool ran:
             // asking again would run it twice.
             val refused = error as? ModelRefused
             if (!withSearch || turn.toolsRan || refused?.why != null || !SEARCH_REFUSED.containsMatchIn(error.message.orEmpty())) throw error
-            ask(c, sys, recent, q, image, wav, tokens, false, turn).also { store.markCannotSearch(c) }
+            val failedCfg = attemptedConfigForCapability()
+            ask(c, sys, recent, q, image, wav, tokens, false, turn, turnDeadlineMs).also { store.markCannotSearch(failedCfg) }
         }
         val said = try {
             tryAsk(systemFor(usedAudio), prompt, sentAudio, search)
         } catch (error: IllegalStateException) {
             val refused = error as? ModelRefused
             if (!usedAudio || turn.toolsRan || refused?.why != null || !SEARCH_REFUSED.containsMatchIn(error.message.orEmpty())) throw error
-            store.markCannotHear(c)
+            store.markCannotHear(attemptedConfigForCapability())
             usedAudio = false
             val fallback = question.ifBlank { fallbackQuestion }.trim()
             if (fallback.isEmpty()) throw error
@@ -263,11 +275,11 @@ class Brain(
         }
         val searched = search && !store.cannotSearch(c)
         var text = (if (searched) spoken(said) else said).replace(VISOR_NOTE, "").trim()
-        if (text.isEmpty() && turn.toolsRan) {
+        if (text.isEmpty() && turn.toolsRan && turnDeadlineMs - System.currentTimeMillis() >= 2_000L) {
             val retryQ = question.ifBlank { fallbackQuestion }.trim()
             if (retryQ.isNotEmpty()) {
                 val emptyTurn = Turn(Toolbox(emptyList(), ""), photo = null, glasses = null, capturePhoto = null, cameraAction = null, apps = emptyList())
-                val retrySaid = runCatching { ask(c, systemFor(false), recent, retryQ, (turn.photo ?: image), null, tokens, false, emptyTurn) }.getOrDefault("")
+                val retrySaid = runCatching { ask(c, systemFor(false), recent, retryQ, (turn.photo ?: image), null, tokens, false, emptyTurn, turnDeadlineMs) }.getOrDefault("")
                 text = retrySaid.replace(VISOR_NOTE, "").trim()
             }
         }
@@ -404,16 +416,17 @@ class Brain(
     /** One answer from the provider, through the API that can [search] and take [audio] when asked to. */
     private suspend fun ask(
         c: AssistantConfig, system: String, past: List<Exchange>, question: String, image: ByteArray?, audio: ByteArray?,
-        tokens: Int, search: Boolean, turn: Turn,
+        tokens: Int, search: Boolean, turn: Turn, deadlineMs: Long = 0L,
     ): String {
         val model = c.answerModel
+        lastAttemptedModel = model
         val recent = past.takeLast(5)
         return when {
-            c.provider == Provider.CLAUDE -> claude(c, model, system, recent, question, image, tokens, search, turn, readTimeoutMs = if (image != null) 13_000 else 7_000)
-            c.provider == Provider.CHATGPT -> responses(c, model, system, recent, question, image, audio, tokens, search, turn, readTimeoutMs = if (image != null) 13_000 else 7_000)
-            c.provider.search == WebSearch.GEMINI -> gemini(c, model, system, recent, question, image, audio, tokens, search, turn)
-            search && c.provider.search == WebSearch.RESPONSES -> responses(c, model, system, recent, question, image, audio, tokens, true, turn, readTimeoutMs = if (image != null) 13_000 else 7_000)
-            else -> openAi(c, model, system, recent, question, image, audio, tokens, turn, if (search) chatSearch(c.provider) else null, readTimeoutMs = if (image != null) 13_000 else 7_000)
+            c.provider == Provider.CLAUDE -> claude(c, model, system, recent, question, image, tokens, search, turn, readTimeoutMs = if (image != null) 13_000 else 7_000, deadlineOverrideMs = deadlineMs)
+            c.provider == Provider.CHATGPT -> responses(c, model, system, recent, question, image, audio, tokens, search, turn, readTimeoutMs = if (image != null) 13_000 else 7_000, deadlineOverrideMs = deadlineMs)
+            c.provider.search == WebSearch.GEMINI -> gemini(c, model, system, recent, question, image, audio, tokens, search, turn, deadlineOverrideMs = deadlineMs)
+            search && c.provider.search == WebSearch.RESPONSES -> responses(c, model, system, recent, question, image, audio, tokens, true, turn, readTimeoutMs = if (image != null) 13_000 else 7_000, deadlineOverrideMs = deadlineMs)
+            else -> openAi(c, model, system, recent, question, image, audio, tokens, turn, if (search) chatSearch(c.provider) else null, readTimeoutMs = if (image != null) 13_000 else 7_000, deadlineOverrideMs = deadlineMs)
         }
     }
 
@@ -598,7 +611,7 @@ class Brain(
 
     private suspend fun claude(
         c: AssistantConfig, model: String, system: String, past: List<Exchange>, question: String, image: ByteArray?,
-        tokens: Int, webSearch: Boolean, turn: Turn?, readTimeoutMs: Int = 45_000,
+        tokens: Int, webSearch: Boolean, turn: Turn?, readTimeoutMs: Int = 45_000, deadlineOverrideMs: Long = 0L,
     ): String {
         val messages = JSONArray().putPast(past)
         val content = JSONArray()
@@ -611,7 +624,7 @@ class Brain(
             tools.put(JSONObject().put("name", name).put("description", help).put("input_schema", input))
         }
         val budgetMs = if (readTimeoutMs <= 15_000) (if (image != null) 20_000L else 15_500L) else readTimeoutMs.toLong()
-        val turnDeadlineMs = System.currentTimeMillis() + budgetMs
+        val turnDeadlineMs = if (deadlineOverrideMs > 0L) deadlineOverrideMs else (System.currentTimeMillis() + budgetMs)
         fun roundTimeoutMs(): Int {
             val rem = turnDeadlineMs - System.currentTimeMillis()
             if (rem < 1_000L) throw java.net.SocketTimeoutException("turn budget exhausted")
@@ -624,9 +637,8 @@ class Brain(
             val body = JSONObject().put("model", model).put("max_tokens", tokens + THINKING_TOKENS).put("system", system).put("messages", messages)
             if (tools.length() > 0) body.put("tools", tools)
             val callT0 = System.currentTimeMillis()
-            val curTimeout = roundTimeoutMs()
             val answer = try {
-                ApiKeyFailover.execute(c) { k -> post("$ANTHROPIC_API/messages", anthropicHeaders(k), body, readTimeoutMs = curTimeout) }
+                ApiKeyFailover.execute(c) { k -> post("$ANTHROPIC_API/messages", anthropicHeaders(k), body, readTimeoutMs = roundTimeoutMs()) }
             } catch (io: java.io.IOException) {
                 onUsage?.invoke("Brain err: CLAUDE/$model r=$roundIdx ${io.javaClass.simpleName}: ${io.message?.take(100)}")
                 throw io
@@ -668,7 +680,7 @@ class Brain(
 
     private suspend fun openAi(
         c: AssistantConfig, model: String, system: String, past: List<Exchange>, question: String, image: ByteArray?,
-        audio: ByteArray?, tokens: Int, turn: Turn?, searchTool: JSONObject? = null, readTimeoutMs: Int = 45_000,
+        audio: ByteArray?, tokens: Int, turn: Turn?, searchTool: JSONObject? = null, readTimeoutMs: Int = 45_000, deadlineOverrideMs: Long = 0L,
     ): String {
         val messages = JSONArray().put(JSONObject().put("role", "system").put("content", system)).putPast(past)
         val user: Any = if (image == null && audio == null) question else JSONArray()
@@ -688,7 +700,7 @@ class Brain(
             }
         }.takeIf { it.length() > 0 }
         val budgetMs = if (readTimeoutMs <= 15_000) (if (image != null) 20_000L else 15_500L) else readTimeoutMs.toLong()
-        val turnDeadlineMs = System.currentTimeMillis() + budgetMs
+        val turnDeadlineMs = if (deadlineOverrideMs > 0L) deadlineOverrideMs else (System.currentTimeMillis() + budgetMs)
         fun roundTimeoutMs(): Int {
             val rem = turnDeadlineMs - System.currentTimeMillis()
             if (rem < 1_000L) throw java.net.SocketTimeoutException("turn budget exhausted")
@@ -700,9 +712,8 @@ class Brain(
             val body = JSONObject().put("model", model).put("messages", messages).put("max_tokens", tokens)
             tools?.let { body.put("tools", it) }
             val callT0 = System.currentTimeMillis()
-            val curTimeout = roundTimeoutMs()
             val answer = try {
-                ApiKeyFailover.execute(c) { k -> send(url, authHeaders(k), body, curTimeout) }
+                ApiKeyFailover.execute(c) { k -> send(url, authHeaders(k), body, roundTimeoutMs()) }
             } catch (io: java.io.IOException) {
                 onUsage?.invoke("Brain err: ${c.provider.name}/$model r=$roundIdx ${io.javaClass.simpleName}: ${io.message?.take(100)}")
                 throw io
@@ -761,7 +772,7 @@ class Brain(
      */
     private suspend fun responses(
         c: AssistantConfig, model: String, system: String, past: List<Exchange>, question: String, image: ByteArray?,
-        audio: ByteArray?, tokens: Int, search: Boolean, turn: Turn?, readTimeoutMs: Int = 45_000,
+        audio: ByteArray?, tokens: Int, search: Boolean, turn: Turn?, readTimeoutMs: Int = 45_000, deadlineOverrideMs: Long = 0L,
     ): String {
         val input = JSONArray()
         for (e in past) {
@@ -786,7 +797,7 @@ class Brain(
         fun body() = JSONObject().put("model", model).put("instructions", system).put("input", input).put("store", false)
             .apply { tools().takeIf { it.length() > 0 }?.let { put("tools", it) } }
         val budgetMs = if (readTimeoutMs <= 15_000) (if (image != null) 20_000L else 15_500L) else readTimeoutMs.toLong()
-        val turnDeadlineMs = System.currentTimeMillis() + budgetMs
+        val turnDeadlineMs = if (deadlineOverrideMs > 0L) deadlineOverrideMs else (System.currentTimeMillis() + budgetMs)
         fun roundTimeoutMs(): Int {
             val rem = turnDeadlineMs - System.currentTimeMillis()
             if (rem < 1_000L) throw java.net.SocketTimeoutException("turn budget exhausted")
@@ -796,9 +807,8 @@ class Brain(
         var said = ""
         repeat(MAX_TOOL_ROUNDS) { roundIdx ->
             val callT0 = System.currentTimeMillis()
-            val curTimeout = roundTimeoutMs()
             val answer = try {
-                respond(c, body(), tokens, readTimeoutMs = curTimeout)
+                respond(c, body(), tokens, timeoutMs = ::roundTimeoutMs)
             } catch (io: java.io.IOException) {
                 onUsage?.invoke("Brain err: ${c.provider.name}/$model r=$roundIdx ${io.javaClass.simpleName}: ${io.message?.take(100)}")
                 throw io
@@ -809,7 +819,7 @@ class Brain(
                     throw error
                 }
                 refused += PLAN_FLAT
-                respond(c, body(), tokens, readTimeoutMs = roundTimeoutMs())
+                respond(c, body(), tokens, timeoutMs = ::roundTimeoutMs)
             }
             val callMs = System.currentTimeMillis() - callT0
             val u = answer.optJSONObject("usage")
@@ -846,13 +856,13 @@ class Brain(
      * its encrypted reasoning comes back for the next round; a model that does not reason refuses both, and is then
      * asked without them.
      */
-    private suspend fun respond(c: AssistantConfig, body: JSONObject, tokens: Int, readTimeoutMs: Int = 45_000): JSONObject {
+    private suspend fun respond(c: AssistantConfig, body: JSONObject, tokens: Int, readTimeoutMs: Int = 45_000, timeoutMs: () -> Int = { readTimeoutMs }): JSONObject {
         val plan = c.provider == Provider.CHATGPT
         val url = c.api.trimEnd('/') + "/responses"
         val key = (if (plan) "plan " else "$url ") + body.optString("model")
         // The plan takes no length limit; it sets its own.
         if (!plan) body.put("max_output_tokens", tokens + THINKING_TOKENS)
-        val call: suspend (JSONObject) -> JSONObject = if (plan) chatGpt::respond else { b -> ApiKeyFailover.execute(c) { k -> post(url, bearerHeaders(k), b, readTimeoutMs = readTimeoutMs) } }
+        val call: suspend (JSONObject) -> JSONObject = if (plan) chatGpt::respond else { b -> ApiKeyFailover.execute(c) { k -> post(url, bearerHeaders(k), b, readTimeoutMs = timeoutMs()) } }
         if (key in refused) return call(body)
         return try {
             call(reasoned(JSONObject(body.toString())))
@@ -882,14 +892,15 @@ class Brain(
      */
     private suspend fun gemini(
         c: AssistantConfig, model: String, system: String, past: List<Exchange>, question: String, image: ByteArray?,
-        audio: ByteArray?, tokens: Int, search: Boolean, turn: Turn?,
+        audio: ByteArray?, tokens: Int, search: Boolean, turn: Turn?, deadlineOverrideMs: Long = 0L,
     ): String {
         val id = model.removePrefix("models/")
         val hasInitialImg = image != null
-        val turnDeadlineMs = System.currentTimeMillis() + (if (hasInitialImg) 20_000L else 15_500L)
+        val turnDeadlineMs = if (deadlineOverrideMs > 0L) deadlineOverrideMs else (System.currentTimeMillis() + (if (hasInitialImg) 20_000L else 15_500L))
         fun currentImgPresent(): Boolean = image != null || turn?.photo != null
-        fun currentReadTimeoutMs(): Int = if (currentImgPresent()) 13_000 else 9_000
+        val hasModelFallbacks = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite").any { !it.equals(id, ignoreCase = true) }
         var lastEffectiveModel = id
+        var lastUsedThinkingLevel = ""
         fun fastThinkingConfigFor(targetId: String, preferLowOnly: Boolean = false): JSONObject? {
             val low = targetId.lowercase(Locale.US)
             if ("gemini $targetId" in refused) return null
@@ -920,7 +931,13 @@ class Brain(
             shallowCopyWithThinking(base, targetId, preferLowOnly)
         fun withoutThinking(base: JSONObject): JSONObject = shallowCopyWithThinking(base, null)
         var reqMeta = ""
-        suspend fun postGeminiOnce(targetId: String, b: JSONObject, readTimeoutMs: Int = currentReadTimeoutMs(), rewriteThinking: Boolean = true): JSONObject {
+        suspend fun postGeminiOnce(
+            targetId: String,
+            baseBody: JSONObject,
+            deadlineMs: Long,
+            isFallbackModel: Boolean,
+            thinkingMode: String = "DEFAULT",
+        ): JSONObject {
             val cleanTarget = targetId.removePrefix("models/")
             val paidOnlyFreeSet = setOf(
                 "gemini-4-carbon",
@@ -931,6 +948,8 @@ class Brain(
                 "gemini-pro-latest",
             )
             return ApiKeyFailover.execute(c) { k ->
+                val rem = deadlineMs - System.currentTimeMillis()
+                if (rem < 1_000L) throw java.net.SocketTimeoutException("turn budget exhausted")
                 val kt = k.trim()
                 val freeFirst = isFreeFirstConfig(c)
                 val isFreeKey = (!freeFirst && c.isManualFree) ||
@@ -950,19 +969,31 @@ class Brain(
                 } else {
                     cleanTarget
                 }
-                val targetUrl = "$GEMINI_API/models/$effectiveModel:generateContent"
-                val baseReqBody = if (rewriteThinking && effectiveModel != cleanTarget && b.optJSONObject("generationConfig")?.has("thinkingConfig") == true) {
-                    withThinkingFor(b, effectiveModel)
-                } else {
-                    b
+                val reqBody = when (thinkingMode) {
+                    "NONE" -> withoutThinking(baseBody)
+                    "LOW" -> withThinkingFor(baseBody, effectiveModel, preferLowOnly = true)
+                    else -> withThinkingFor(baseBody, effectiveModel, preferLowOnly = false)
                 }
+                lastUsedThinkingLevel = reqBody.optJSONObject("generationConfig")
+                    ?.optJSONObject("thinkingConfig")
+                    ?.optString("thinkingLevel")
+                    .orEmpty()
+                val reserveMs = if (!isFallbackModel && hasModelFallbacks && rem > 4_200L) 2_800L else 0L
+                val tierCapMs = when {
+                    currentImgPresent() -> 12_500L
+                    isFallbackModel -> 6_500L
+                    isFreeKey && freeFirst -> 6_500L
+                    else -> 7_200L
+                }
+                val attemptTimeoutMs = (rem - reserveMs).coerceIn(1_000L, minOf(rem, tierCapMs)).toInt()
+                val targetUrl = "$GEMINI_API/models/$effectiveModel:generateContent"
                 val panelBase = FreeUsageReporter.resolvePanelBase(c.baseUrl, c.phraseBaseUrl)
-                val reqBody = baseReqBody
                 lastEffectiveModel = effectiveModel
+                lastAttemptedModel = effectiveModel
                 val callT0 = System.currentTimeMillis()
                 val tier = if (isFreeKey) "free" else "paid"
                 try {
-                    val res = post(targetUrl, mapOf("x-goog-api-key" to kt), reqBody, readTimeoutMs = readTimeoutMs)
+                    val res = post(targetUrl, mapOf("x-goog-api-key" to kt), reqBody, readTimeoutMs = attemptTimeoutMs)
                     val callMs = System.currentTimeMillis() - callT0
                     val u = res.optJSONObject("usageMetadata")
                     val pTok = u?.optInt("promptTokenCount", 0) ?: 0
@@ -977,6 +1008,8 @@ class Brain(
                     }
                     res
                 } catch (e: ModelRefused) {
+                    val failMs = System.currentTimeMillis() - callT0
+                    onUsage?.invoke("Brain attempt err ($tier/$effectiveModel ${failMs}ms/${attemptTimeoutMs}ms): HTTP ${e.code} ${e.message?.take(90)}")
                     if (isFreeKey && panelBase.isNotEmpty() && (e.code == 429 || e.why == Refusal.LIMIT)) {
                         val qScope = FreeUsageReporter.inferExhaustedScope(e.message)
                         FreeUsageReporter.report(
@@ -990,42 +1023,48 @@ class Brain(
                         )
                     }
                     throw e
+                } catch (e: Exception) {
+                    if (e !is kotlin.coroutines.cancellation.CancellationException) {
+                        val failMs = System.currentTimeMillis() - callT0
+                        onUsage?.invoke("Brain attempt err ($tier/$effectiveModel ${failMs}ms/${attemptTimeoutMs}ms): ${e.javaClass.simpleName}: ${e.message?.take(90)}")
+                    }
+                    throw e
                 }
             }
         }
-        suspend fun postGeminiWithThinkingFallback(targetId: String, baseBody: JSONObject, deadlineMs: Long): JSONObject {
-            val shapedBody = withThinkingFor(baseBody, targetId)
-            val hadThinking = shapedBody.optJSONObject("generationConfig")?.has("thinkingConfig") == true
-            val readCapMs = currentReadTimeoutMs()
-            val remFirst = deadlineMs - System.currentTimeMillis()
-            if (remFirst < 1_000L) throw java.net.SocketTimeoutException("turn budget exhausted")
-            val firstLeft = remFirst.coerceIn(1_000L, readCapMs.toLong()).toInt()
+        suspend fun postGeminiWithThinkingFallback(
+            targetId: String,
+            baseBody: JSONObject,
+            deadlineMs: Long,
+            isFallbackModel: Boolean,
+        ): JSONObject {
+            if (deadlineMs - System.currentTimeMillis() < 1_000L) {
+                throw java.net.SocketTimeoutException("turn budget exhausted")
+            }
             lastEffectiveModel = targetId.removePrefix("models/")
             return try {
-                postGeminiOnce(targetId, shapedBody, readTimeoutMs = firstLeft)
+                postGeminiOnce(targetId, baseBody, deadlineMs = deadlineMs, isFallbackModel = isFallbackModel, thinkingMode = "DEFAULT")
             } catch (error: Exception) {
                 if (error is kotlin.coroutines.cancellation.CancellationException) throw error
                 val msg = error.message.orEmpty()
+                val hadThinking = "gemini $lastEffectiveModel" !in refused && fastThinkingConfigFor(lastEffectiveModel) != null
                 val badThinking = hadThinking && (
                     (error is ModelRefused && error.code == 400) ||
                         REASONING_REFUSED.containsMatchIn(msg) ||
                         msg.contains("budget", ignoreCase = true) ||
                         msg.contains("thinking", ignoreCase = true)
                     )
-                val retryLeft = (deadlineMs - System.currentTimeMillis()).toInt()
-                if (!badThinking || retryLeft < 2_000) throw error
-                val usedLevel = shapedBody.optJSONObject("generationConfig")?.optJSONObject("thinkingConfig")?.optString("thinkingLevel")
-                if (usedLevel == "MINIMAL") {
-                    val lowBody = withThinkingFor(baseBody, lastEffectiveModel, preferLowOnly = true)
+                if (!badThinking || deadlineMs - System.currentTimeMillis() < 1_800L) throw error
+                if (lastUsedThinkingLevel == "MINIMAL") {
                     try {
-                        return postGeminiOnce(targetId, lowBody, readTimeoutMs = minOf(readCapMs, retryLeft), rewriteThinking = false)
+                        return postGeminiOnce(targetId, baseBody, deadlineMs = deadlineMs, isFallbackModel = isFallbackModel, thinkingMode = "LOW")
                     } catch (e2: Exception) {
                         if (e2 is kotlin.coroutines.cancellation.CancellationException) throw e2
                     }
                 }
                 refused += "gemini $lastEffectiveModel"
-                val finalLeft = (deadlineMs - System.currentTimeMillis()).toInt().coerceAtLeast(1_500)
-                postGeminiOnce(targetId, withoutThinking(baseBody), readTimeoutMs = minOf(readCapMs, finalLeft), rewriteThinking = false)
+                if (deadlineMs - System.currentTimeMillis() < 1_200L) throw error
+                postGeminiOnce(targetId, baseBody, deadlineMs = deadlineMs, isFallbackModel = isFallbackModel, thinkingMode = "NONE")
             }
         }
         suspend fun postGemini(b: JSONObject): JSONObject {
@@ -1033,24 +1072,26 @@ class Brain(
             fun isTransient(e: Exception): Boolean = when (e) {
                 is ModelRefused -> e.code in setOf(500, 502, 503, 504, 529) ||
                     e.message.orEmpty().contains("high demand", ignoreCase = true) ||
-                    e.message.orEmpty().contains("UNAVAILABLE", ignoreCase = true)
-                is java.net.SocketTimeoutException -> true
+                    e.message.orEmpty().contains("UNAVAILABLE", ignoreCase = true) ||
+                    e.message.orEmpty().contains("overloaded", ignoreCase = true)
+                is java.io.IOException -> true
                 else -> false
             }
             return try {
-                postGeminiWithThinkingFallback(id, b, deadlineMs)
+                postGeminiWithThinkingFallback(id, b, deadlineMs, isFallbackModel = false)
             } catch (firstErr: Exception) {
                 if (firstErr is kotlin.coroutines.cancellation.CancellationException) throw firstErr
-                onUsage?.invoke("Brain err: $id ${firstErr.javaClass.simpleName}: ${firstErr.message?.take(100)}")
+                onUsage?.invoke("Brain err: $id($lastEffectiveModel) ${firstErr.javaClass.simpleName}: ${firstErr.message?.take(100)}")
                 if (!isTransient(firstErr)) throw firstErr
-                val fallbacks = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite").filter { !it.equals(id, ignoreCase = true) }
+                val fallbacks = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+                    .filter { !it.equals(id, ignoreCase = true) && !it.equals(lastEffectiveModel, ignoreCase = true) }
                 var lastErr: Exception = firstErr
                 for (fbId in fallbacks) {
-                    if (deadlineMs - System.currentTimeMillis() < 3_000L) break
-                    onUsage?.invoke("Brain fallback: $id -> $fbId")
+                    if (deadlineMs - System.currentTimeMillis() < 2_200L) break
+                    onUsage?.invoke("Brain fallback: $id -> $fbId (rem=${deadlineMs - System.currentTimeMillis()}ms)")
                     try {
-                        kotlinx.coroutines.delay(150)
-                        return postGeminiWithThinkingFallback(fbId, b, deadlineMs)
+                        kotlinx.coroutines.delay(100)
+                        return postGeminiWithThinkingFallback(fbId, b, deadlineMs, isFallbackModel = true)
                     } catch (fbErr: Exception) {
                         if (fbErr is kotlin.coroutines.cancellation.CancellationException) throw fbErr
                         lastErr = fbErr
@@ -1191,7 +1232,7 @@ class Brain(
         call.invokeOnCancellation { thread { http.disconnect() } }
         try {
             http.requestMethod = "POST"
-            http.connectTimeout = 5_000
+            http.connectTimeout = minOf(3_500, readTimeoutMs)
             // A local model reading a picture can take a while; each turn still has its own budget above.
             http.readTimeout = readTimeoutMs
             http.doOutput = true

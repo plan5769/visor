@@ -839,6 +839,7 @@ class Assistant(
         translateTargetLang = null
         activeTranslateLang = null
         liveCameraOn = false
+        camera.off()
         activeLiveSession = null
         activeLivePlayout = null
         if (!liveAi.active && !wasSwitching) {
@@ -1462,7 +1463,6 @@ class Assistant(
         set(value) {
             field = value
             brain.messaging = value
-            brain.onUsage = { say(it) }
         }
 
     // A reply asked for and not yet dictated: the next request's words are its text.
@@ -2646,6 +2646,7 @@ class Assistant(
                     routedQuestion, spoken(l), pastOf(turn), image, note, glasses = glasses,
                     canEnd = interaction !in l.partnerTurns, capturePhoto = capturePhoto, cameraAction = cameraForTurn,
                     audio = audio, fallbackQuestion = withoutWakeWord(fallbackTranscript), byPhrase = byPhrase,
+                    budgetMs = (left - 400L).coerceAtLeast(4_500L),
                 )
             }
         } catch (timeout: TimeoutCancellationException) {
@@ -2665,8 +2666,7 @@ class Assistant(
         val text = reply.text
         val diaryText = text.ifEmpty { reply.actions.asAnswer() }
         val shownQuestion = transcript.ifBlank { fallbackTranscript }
-        if (audio != null && !reply.heardAudio && problem.isEmpty()) {
-            store.markCannotHear(store.config.value)
+        if (audio != null && shownQuestion.isBlank() && !reply.heardAudio && problem.isEmpty()) {
             say("This model refused audio; answered from the transcript")
         }
         // Without simplified forwarding the VARM follows the audio, and the glasses keep waiting for it until then.
