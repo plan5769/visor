@@ -195,15 +195,26 @@ class GlassesService : Service() {
         // the background (a phone language such as Russian). That type can only be taken while Visor is in front, so
         // from the background the service starts without it, and Visor's screen adds it on its next resume.
         val withMic = allows(Manifest.permission.RECORD_AUDIO)
-        try {
-            startForeground(
-                NOTIFICATION_ID, shown,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or (if (withMic) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0),
-            )
-        } catch (e: Exception) {
-            if (!withMic) throw e
-            startForeground(NOTIFICATION_ID, shown, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+        val withLoc = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
+            (allows(Manifest.permission.ACCESS_FINE_LOCATION) || allows(Manifest.permission.ACCESS_COARSE_LOCATION))
+        val fgTypes = listOfNotNull(
+            if (withMic && withLoc) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else null,
+            if (withMic) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else null,
+            if (withLoc) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else null,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
+        ).distinct()
+        var fgStarted = false
+        var fgError: Exception? = null
+        for (t in fgTypes) {
+            try {
+                startForeground(NOTIFICATION_ID, shown, t)
+                fgStarted = true
+                break
+            } catch (e: Exception) {
+                fgError = e
+            }
         }
+        if (!fgStarted && fgError != null) throw fgError
         if (intent?.action == ACTION_HEAR) return START_STICKY
 
         // One session only: later intents switch pair or retry.

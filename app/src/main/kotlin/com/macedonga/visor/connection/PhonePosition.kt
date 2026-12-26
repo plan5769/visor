@@ -73,7 +73,16 @@ class PhonePosition @Inject constructor(@ApplicationContext private val context:
     fun fix(): Location? {
         if (manager == null || !granted()) return null
         val latest = if (requesting) last else null
-        return latest ?: manager.getLastKnownLocation(provider(manager))
+        return latest ?: listOf(
+            provider(manager),
+            LocationManager.FUSED_PROVIDER,
+            LocationManager.GPS_PROVIDER,
+            LocationManager.NETWORK_PROVIDER,
+            LocationManager.PASSIVE_PROVIDER,
+        ).distinct()
+            .filter { it in manager.allProviders }
+            .mapNotNull { runCatching { manager.getLastKnownLocation(it) }.getOrNull() }
+            .maxByOrNull { it.time }
     }
 
     /** [fix], as a point. */
@@ -90,7 +99,13 @@ class PhonePosition @Inject constructor(@ApplicationContext private val context:
             suspendCancellableCoroutine { cont ->
                 val cancel = CancellationSignal()
                 cont.invokeOnCancellation { cancel.cancel() }
-                manager.getCurrentLocation(provider(manager), cancel, context.mainExecutor) { fix -> cont.resume(fix) }
+                runCatching {
+                    manager.getCurrentLocation(provider(manager), cancel, context.mainExecutor) { fix ->
+                        if (cont.isActive) cont.resume(fix)
+                    }
+                }.onFailure {
+                    if (cont.isActive) cont.resume(null)
+                }
             }
         }
     }

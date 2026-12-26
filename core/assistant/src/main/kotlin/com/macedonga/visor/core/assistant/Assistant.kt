@@ -817,6 +817,11 @@ class Assistant(
             say("Dropped noise during tool execution: \"$text\"")
             return true
         }
+        val bare = cleaned.trimEnd('.', '!', '?', '~', ',', '…', '。', '！', '？').trim()
+        if (bare in setOf("음", "어", "아", "흠", "에", "으", "음음", "어어", "음어", "어음")) {
+            say("Dropped hesitation filler: \"$text\"")
+            return true
+        }
         if (awaitingReply?.takeIf { now < it.until } != null) return false
         if (l.lastAnswerAsked && l.ttsFinishedAtMs > 0L && now - l.ttsFinishedAtMs < FOLLOW_UP_STOP_WINDOW_MS) return false
         if (KO_BACKCHANNEL_ONLY.matches(cleaned)) {
@@ -2445,14 +2450,23 @@ class Assistant(
             cancelHoldOn(turnToken)
             val isKo = spoken(l).language == "ko" || normalizedCmd.any { it in '가'..'힣' }
             if (partner) {
-                // Release active 3p interaction first so the glasses accept SnApp capture intents.
-                runCatching { speakOnGlasses(l, interaction, normalizedCmd.ifEmpty { rawCommandText }, "", listen = false, turnToken = turnToken) }
+                // Release active 3p interaction (ev60 complete, like handleLocalStop) so the glasses accept SnApp capture intents.
+                l.claimed.add(interaction)
+                l.closed.add(interaction)
                 l.partnerSession(interaction)?.let(l::end)
-                delay(300)
+                l.m0?.let { m0 ->
+                    runCatching { sendNetEvent(l, m0, voiceComplete(interaction, "", listen = false, card = null)) }
+                }
+                delay(500)
             }
             val ok = runCatching {
                 check(store.config.value.vision || directCamera == CameraAction.STOP_RECORDING)
-                cameraAction(directCamera)
+                var done = cameraAction(directCamera)
+                if (!done && partner) {
+                    delay(450)
+                    done = cameraAction(directCamera)
+                }
+                done
             }.getOrDefault(false)
             val modelMs = System.currentTimeMillis() - started
             val ack = when {
@@ -2510,8 +2524,23 @@ class Assistant(
         val cameraForTurn: (suspend (CameraAction) -> Boolean)? = if (directCamera != null || (partner && !visualQuestion)) {
             { action ->
                 checkCameraTurn(action != CameraAction.STOP_RECORDING)
+                if (partner) {
+                    cancelHoldOn(turnToken)
+                    l.claimed.add(interaction)
+                    l.closed.add(interaction)
+                    l.partnerSession(interaction)?.let(l::end)
+                    l.m0?.let { m0 ->
+                        runCatching { sendNetEvent(l, m0, voiceComplete(interaction, "", listen = false, card = null)) }
+                    }
+                    delay(500)
+                }
                 // Once sent, what the glasses did is the result, even if they closed the turn meanwhile.
-                cameraAction(action)
+                var done = cameraAction(action)
+                if (!done && partner) {
+                    delay(450)
+                    done = cameraAction(action)
+                }
+                done
             }
         } else null
         // The glasses' OCR of the photo they took comes just after the question; a model without vision has only this.
@@ -3067,7 +3096,7 @@ class Assistant(
     ): SpeechPcm? {
         val c = store.config.value
         val edgePcm = runCatching {
-            withTimeoutOrNull(CLOUD_SPEECH_WAIT_MS) {
+            withTimeoutOrNull(8_000L) {
                 EdgeTtsClient.synthesize(
                     text = text,
                     voice = voice.ifBlank { DEFAULT_EDGE_KOREAN_VOICE },
@@ -3076,7 +3105,10 @@ class Assistant(
                 )
             }
         }.getOrNull()
-        if (edgePcm != null && edgePcm.samples.isNotEmpty()) return edgePcm
+        if (edgePcm != null && edgePcm.samples.isNotEmpty()) {
+            say("Live Edge TTS: ${text.length} chars (${EdgeTtsClient.lastStats})")
+            return edgePcm
+        }
         if (LocalTtsManager.firstInstalledPack(context) == null) return null
         return runCatching {
             LocalTtsManager.synthesize(
@@ -4375,15 +4407,15 @@ class Assistant(
         val c = store.config.value
         if (c.tts == TtsPath.EDGE) {
             try {
-                val audio = withTimeoutOrNull(CLOUD_SPEECH_WAIT_MS) {
+                val audio = withTimeoutOrNull(12_000L) {
                     EdgeTtsClient.synthesize(
                         text = text,
                         voice = c.edgeTtsVoice,
                         speed = c.edgeTtsSpeed,
                         pitch = c.edgeTtsPitch,
                     )
-                } ?: throw SpeechError("no answer in ${CLOUD_SPEECH_WAIT_MS / 1000} s")
-                say("Speech: ${text.length} characters from edge ${c.edgeTtsVoice.ifBlank { DEFAULT_EDGE_KOREAN_VOICE }}")
+                } ?: throw SpeechError("no answer in 12 s")
+                say("Speech: ${text.length} characters from edge ${c.edgeTtsVoice.ifBlank { DEFAULT_EDGE_KOREAN_VOICE }} (${EdgeTtsClient.lastStats})")
                 return voice.encode(audio)
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -4973,8 +5005,8 @@ class Assistant(
             "id" to ("Visor sudah terhubung, tetapi belum ada model AI yang disiapkan. Tambahkan kunci API di aplikasi." to "Maaf, saya tidak bisa mendapatkan jawaban."),
             "th" to ("Visor เชื่อมต่อแล้ว แต่ยังไม่ได้ตั้งค่าโมเดล AI โปรดเพิ่มคีย์ API ในแอป" to "ขออภัย ไม่สามารถรับคำตอบได้"),
         )
-        const val FACTORY_PROCESSING_S = 15L
-        const val DELIVERY_MS = 3_000L
+        const val FACTORY_PROCESSING_S = 20L
+        const val DELIVERY_MS = 3_500L
         const val HOLD_ON_MS = 3_000L
         // 5005 counts the PCM played at 96 bytes per millisecond.
         const val PCM_BYTES_PER_MS = 96L

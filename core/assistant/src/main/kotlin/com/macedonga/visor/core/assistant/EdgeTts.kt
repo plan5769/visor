@@ -20,9 +20,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -333,13 +337,71 @@ private class EdgeHttp403Exception(val dateHeader: String?) : Exception("Edge TT
 
 object EdgeTtsClient {
     private const val OUTPUT_FORMAT = "audio-24khz-48kbitrate-mono-mp3"
+    private const val WS_IDLE_MAX_MS = 30_000L
+    private const val SILENCE_THRESHOLD = 240
+
+    @Volatile
+    var lastStats: String = ""
+        private set
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(8, TimeUnit.SECONDS)
+            .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(10, TimeUnit.SECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
             .build()
+    }
+
+    private class PendingRequest(
+        val reqId: String,
+        val cont: CancellableContinuation<ByteArray>,
+        val reused: Boolean,
+        val audioOut: ByteArrayOutputStream = ByteArrayOutputStream(),
+        val settled: AtomicBoolean = AtomicBoolean(false),
+        val startedAtMs: Long = System.currentTimeMillis(),
+        @Volatile var firstAudioAtMs: Long = 0L,
+    ) {
+        fun completeOk(bytes: ByteArray) {
+            if (!settled.compareAndSet(false, true)) return
+            if (bytes.isEmpty()) {
+                cont.resumeWithException(SpeechError("Edge TTS returned empty audio"))
+            } else {
+                cont.resume(bytes)
+            }
+        }
+
+        fun completeErr(err: Throwable) {
+            if (!settled.compareAndSet(false, true)) return
+            cont.resumeWithException(err)
+        }
+    }
+
+    private val synthMutex = Mutex()
+    private val wsLock = Any()
+    private var sharedWs: WebSocket? = null
+    private var sharedWsReady = false
+    private var sharedWsLastUsedAt = 0L
+    private var activeReq: PendingRequest? = null
+
+    private fun clearSocketAndFail(ws: WebSocket, req: PendingRequest?, err: Throwable) {
+        val target = synchronized(wsLock) {
+            val cur = if (req != null && activeReq === req) {
+                activeReq = null
+                req
+            } else if (sharedWs === ws) {
+                activeReq.also { activeReq = null }
+            } else {
+                null
+            }
+            if (sharedWs === ws) {
+                sharedWs = null
+                sharedWsReady = false
+            }
+            cur
+        }
+        runCatching { ws.cancel() }
+        target?.completeErr(err)
     }
 
     internal fun escapeXml(input: String): String = buildString(input.length) {
@@ -386,26 +448,38 @@ object EdgeTtsClient {
         val targetVoice = voice.trim().ifBlank { DEFAULT_EDGE_KOREAN_VOICE }
         val rateStr = formatRate(speed)
         val pitchStr = formatPitch(pitch)
-        suspend fun runForVoice(v: String): ByteArray = try {
-            requestMp3Once(cleaned, v, rateStr, pitchStr)
-        } catch (e: EdgeHttp403Exception) {
-            if (EdgeTtsDrm.adjustClockSkewFromDateHeader(e.dateHeader)) {
-                requestMp3Once(cleaned, v, rateStr, pitchStr)
-            } else {
-                throw SpeechError("Edge TTS rejected request (403)")
+        synthMutex.withLock {
+            suspend fun runForVoice(v: String): ByteArray = try {
+                requestMp3WithReuse(cleaned, v, rateStr, pitchStr)
+            } catch (e: EdgeHttp403Exception) {
+                if (EdgeTtsDrm.adjustClockSkewFromDateHeader(e.dateHeader)) {
+                    requestMp3Once(cleaned, v, rateStr, pitchStr, forceFresh = true)
+                } else {
+                    throw SpeechError("Edge TTS rejected request (403)")
+                }
+            }
+            try {
+                runForVoice(targetVoice)
+            } catch (e: SpeechError) {
+                val isUnsupportedVoice = e.message?.contains("1007", ignoreCase = true) == true &&
+                    !targetVoice.equals(DEFAULT_EDGE_KOREAN_VOICE, ignoreCase = true)
+                if (isUnsupportedVoice) {
+                    runForVoice(DEFAULT_EDGE_KOREAN_VOICE)
+                } else {
+                    throw e
+                }
             }
         }
-        return@withContext try {
-            runForVoice(targetVoice)
-        } catch (e: SpeechError) {
-            val isUnsupportedVoice = e.message?.contains("1007", ignoreCase = true) == true &&
-                !targetVoice.equals(DEFAULT_EDGE_KOREAN_VOICE, ignoreCase = true)
-            if (isUnsupportedVoice) {
-                runForVoice(DEFAULT_EDGE_KOREAN_VOICE)
-            } else {
-                throw e
-            }
-        }
+    }
+
+    private suspend fun requestMp3WithReuse(
+        escapedText: String,
+        voice: String,
+        rateStr: String,
+        pitchStr: String,
+    ): ByteArray {
+        val (ws, _) = requestMp3OncePair(escapedText, voice, rateStr, pitchStr, forceFresh = false)
+        return ws
     }
 
     private suspend fun requestMp3Once(
@@ -413,7 +487,96 @@ object EdgeTtsClient {
         voice: String,
         rateStr: String,
         pitchStr: String,
+        forceFresh: Boolean,
+    ): ByteArray = requestMp3OncePair(escapedText, voice, rateStr, pitchStr, forceFresh).first
+
+    private suspend fun requestMp3OncePair(
+        escapedText: String,
+        voice: String,
+        rateStr: String,
+        pitchStr: String,
+        forceFresh: Boolean,
+    ): Pair<ByteArray, Boolean> {
+        val canTryReuse = !forceFresh && synchronized(wsLock) {
+            sharedWs != null && sharedWsReady && (System.currentTimeMillis() - sharedWsLastUsedAt) < WS_IDLE_MAX_MS
+        }
+        if (canTryReuse) {
+            try {
+                val out = withTimeoutOrNull(8_000L) {
+                    sendRequest(escapedText, voice, rateStr, pitchStr, forceFresh = false)
+                }
+                if (out != null) return out to true
+            } catch (e: SpeechError) {
+                // Reused socket died mid-turn; retry once on a fresh connection.
+            }
+        }
+        val out = sendRequest(escapedText, voice, rateStr, pitchStr, forceFresh = true)
+        return out to false
+    }
+
+    private suspend fun sendRequest(
+        escapedText: String,
+        voice: String,
+        rateStr: String,
+        pitchStr: String,
+        forceFresh: Boolean,
     ): ByteArray = suspendCancellableCoroutine { cont ->
+        val reqId = randomHexId()
+        val pending = PendingRequest(reqId, cont, reused = !forceFresh)
+        val dateStr = jsDateString()
+        val ssml = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='ko-KR'>" +
+            "<voice name='$voice'>" +
+            "<prosody pitch='$pitchStr' rate='$rateStr' volume='+0%'>$escapedText</prosody>" +
+            "</voice></speak>"
+        val ssmlMsg = "X-RequestId:$reqId\r\n" +
+            "Content-Type:application/ssml+xml\r\n" +
+            "X-Timestamp:${dateStr}Z\r\n" +
+            "Path:ssml\r\n\r\n" +
+            ssml
+
+        var reusedWs: WebSocket? = null
+        var staleToClose: WebSocket? = null
+        val now = System.currentTimeMillis()
+        synchronized(wsLock) {
+            val cur = sharedWs
+            if (!forceFresh && cur != null && sharedWsReady && (now - sharedWsLastUsedAt) < WS_IDLE_MAX_MS) {
+                activeReq = pending
+                val sent = cur.send(ssmlMsg)
+                if (sent) {
+                    reusedWs = cur
+                } else {
+                    activeReq = null
+                    sharedWs = null
+                    sharedWsReady = false
+                    staleToClose = cur
+                }
+            } else if (cur != null) {
+                sharedWs = null
+                sharedWsReady = false
+                staleToClose = cur
+            }
+        }
+        staleToClose?.let { runCatching { it.close(1000, "refresh") } }
+
+        val existing = reusedWs
+        if (existing != null) {
+            cont.invokeOnCancellation {
+                synchronized(wsLock) {
+                    if (activeReq === pending) activeReq = null
+                    if (sharedWs === existing) {
+                        sharedWs = null
+                        sharedWsReady = false
+                    }
+                }
+                existing.cancel()
+            }
+            return@suspendCancellableCoroutine
+        }
+        if (!forceFresh) {
+            pending.completeErr(SpeechError("Edge TTS reused socket unavailable"))
+            return@suspendCancellableCoroutine
+        }
+
         val connId = randomHexId()
         val gec = EdgeTtsDrm.generateSecMsGecV2()
         val url = "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1" +
@@ -438,100 +601,152 @@ object EdgeTtsClient {
             .header("Cookie", "muid=${EdgeTtsDrm.generateMuid()};")
             .build()
 
-        val audioOut = ByteArrayOutputStream()
-        val settled = AtomicBoolean(false)
-
-        fun completeOk(bytes: ByteArray) {
-            if (!settled.compareAndSet(false, true)) return
-            if (bytes.isEmpty()) {
-                cont.resumeWithException(SpeechError("Edge TTS returned empty audio"))
-            } else {
-                cont.resume(bytes)
-            }
-        }
-
-        fun completeErr(err: Throwable) {
-            if (!settled.compareAndSet(false, true)) return
-            cont.resumeWithException(err)
-        }
-
-        val ws = client.newWebSocket(
-            req,
-            object : WebSocketListener() {
-                override fun onOpen(webSocket: WebSocket, response: Response) {
-                    val dateStr = jsDateString()
-                    val cfgMsg = "X-Timestamp:$dateStr\r\n" +
-                        "Content-Type:application/json; charset=utf-8\r\n" +
-                        "Path:speech.config\r\n\r\n" +
-                        "{\"context\":{\"synthesis\":{\"audio\":{\"metadataoptions\":{" +
-                        "\"sentenceBoundaryEnabled\":\"false\",\"wordBoundaryEnabled\":\"false\"}," +
-                        "\"outputFormat\":\"$OUTPUT_FORMAT\"}}}}\r\n"
-                    val reqId = randomHexId()
-                    val ssml = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='ko-KR'>" +
-                        "<voice name='$voice'>" +
-                        "<prosody pitch='$pitchStr' rate='$rateStr' volume='+0%'>$escapedText</prosody>" +
-                        "</voice></speak>"
-                    val ssmlMsg = "X-RequestId:$reqId\r\n" +
-                        "Content-Type:application/ssml+xml\r\n" +
-                        "X-Timestamp:${dateStr}Z\r\n" +
-                        "Path:ssml\r\n\r\n" +
-                        ssml
-                    if (!webSocket.send(cfgMsg) || !webSocket.send(ssmlMsg)) {
-                        completeErr(SpeechError("Edge TTS failed to send SSML"))
-                    }
-                }
-
-                override fun onMessage(webSocket: WebSocket, text: String) {
-                    if (text.contains("Path:turn.end", ignoreCase = true)) {
-                        val out = synchronized(audioOut) { audioOut.toByteArray() }
-                        webSocket.close(1000, "done")
-                        completeOk(out)
-                    }
-                }
-
-                override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                    val arr = bytes.toByteArray()
-                    if (arr.size < 2) return
-                    val headerLen = ((arr[0].toInt() and 0xFF) shl 8) or (arr[1].toInt() and 0xFF)
-                    val bodyStart = 2 + headerLen
-                    if (bodyStart > arr.size) return
-                    val header = String(arr, 2, headerLen, Charsets.UTF_8)
-                    if (header.contains("Path:audio", ignoreCase = true) && bodyStart < arr.size) {
-                        synchronized(audioOut) {
-                            audioOut.write(arr, bodyStart, arr.size - bodyStart)
+        val ws = synchronized(wsLock) {
+            activeReq = pending
+            val created = client.newWebSocket(
+                req,
+                object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        val openDate = jsDateString()
+                        val cfgMsg = "X-Timestamp:$openDate\r\n" +
+                            "Content-Type:application/json; charset=utf-8\r\n" +
+                            "Path:speech.config\r\n\r\n" +
+                            "{\"context\":{\"synthesis\":{\"audio\":{\"metadataoptions\":{" +
+                            "\"sentenceBoundaryEnabled\":\"false\",\"wordBoundaryEnabled\":\"false\"}," +
+                            "\"outputFormat\":\"$OUTPUT_FORMAT\"}}}}\r\n"
+                        val toSend = synchronized(wsLock) {
+                            if (sharedWs === webSocket) {
+                                sharedWsReady = true
+                                sharedWsLastUsedAt = System.currentTimeMillis()
+                            }
+                            activeReq?.takeIf { !it.settled.get() && it.reqId == pending.reqId }
+                        }
+                        if (!webSocket.send(cfgMsg)) {
+                            clearSocketAndFail(webSocket, pending, SpeechError("Edge TTS failed to send config"))
+                            return
+                        }
+                        if (toSend != null && !webSocket.send(ssmlMsg)) {
+                            clearSocketAndFail(webSocket, toSend, SpeechError("Edge TTS failed to send SSML"))
                         }
                     }
-                }
 
-                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                    val out = synchronized(audioOut) { audioOut.toByteArray() }
-                    webSocket.close(1000, null)
-                    if (out.isNotEmpty()) completeOk(out)
-                    else completeErr(SpeechError("Edge TTS closed ($code $reason)"))
-                }
-
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    val out = synchronized(audioOut) { audioOut.toByteArray() }
-                    if (out.isNotEmpty()) completeOk(out)
-                    else completeErr(SpeechError("Edge TTS closed ($code $reason)"))
-                }
-
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    val out = synchronized(audioOut) { audioOut.toByteArray() }
-                    if (out.isNotEmpty() && response == null) {
-                        completeOk(out)
-                        return
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        if (text.contains("Path:turn.end", ignoreCase = true)) {
+                            val finished = synchronized(wsLock) {
+                                val cur = activeReq ?: return@synchronized null
+                                if (text.contains("X-RequestId:", ignoreCase = true) &&
+                                    !text.contains(cur.reqId, ignoreCase = true)
+                                ) {
+                                    return@synchronized null
+                                }
+                                activeReq = null
+                                if (sharedWs === webSocket) sharedWsLastUsedAt = System.currentTimeMillis()
+                                cur
+                            } ?: return
+                            val out = synchronized(finished.audioOut) { finished.audioOut.toByteArray() }
+                            val doneMs = System.currentTimeMillis() - finished.startedAtMs
+                            val firstMs = if (finished.firstAudioAtMs > 0L) {
+                                finished.firstAudioAtMs - finished.startedAtMs
+                            } else -1L
+                            lastStats = "reused=${if (finished.reused) 1 else 0} first=${firstMs}ms net=${doneMs}ms"
+                            finished.completeOk(out)
+                        }
                     }
-                    if (response?.code == 403) {
-                        completeErr(EdgeHttp403Exception(response.header("Date")))
-                    } else {
-                        val detail = response?.let { "HTTP ${it.code}" } ?: (t.message ?: t.javaClass.simpleName)
-                        completeErr(SpeechError("Edge TTS failed: $detail"))
+
+                    override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                        val arr = bytes.toByteArray()
+                        if (arr.size < 2) return
+                        val headerLen = ((arr[0].toInt() and 0xFF) shl 8) or (arr[1].toInt() and 0xFF)
+                        val bodyStart = 2 + headerLen
+                        if (bodyStart > arr.size) return
+                        val header = String(arr, 2, headerLen, Charsets.UTF_8)
+                        if (!header.contains("Path:audio", ignoreCase = true) || bodyStart >= arr.size) return
+                        val target = synchronized(wsLock) {
+                            val cur = activeReq ?: return@synchronized null
+                            if (header.contains("X-RequestId:", ignoreCase = true) &&
+                                !header.contains(cur.reqId, ignoreCase = true)
+                            ) {
+                                return@synchronized null
+                            }
+                            cur
+                        } ?: return
+                        if (target.firstAudioAtMs == 0L) target.firstAudioAtMs = System.currentTimeMillis()
+                        synchronized(target.audioOut) {
+                            target.audioOut.write(arr, bodyStart, arr.size - bodyStart)
+                        }
                     }
+
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                        val cur = synchronized(wsLock) {
+                            val pendingNow = if (sharedWs === webSocket) activeReq.also { activeReq = null } else null
+                            if (sharedWs === webSocket) {
+                                sharedWs = null
+                                sharedWsReady = false
+                            }
+                            pendingNow
+                        }
+                        webSocket.close(1000, null)
+                        if (cur != null) {
+                            val out = synchronized(cur.audioOut) { cur.audioOut.toByteArray() }
+                            if (out.isNotEmpty()) cur.completeOk(out)
+                            else cur.completeErr(SpeechError("Edge TTS closed ($code $reason)"))
+                        }
+                    }
+
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        val cur = synchronized(wsLock) {
+                            val pendingNow = if (sharedWs === webSocket) activeReq.also { activeReq = null } else null
+                            if (sharedWs === webSocket) {
+                                sharedWs = null
+                                sharedWsReady = false
+                            }
+                            pendingNow
+                        }
+                        if (cur != null) {
+                            val out = synchronized(cur.audioOut) { cur.audioOut.toByteArray() }
+                            if (out.isNotEmpty()) cur.completeOk(out)
+                            else cur.completeErr(SpeechError("Edge TTS closed ($code $reason)"))
+                        }
+                    }
+
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        val cur = synchronized(wsLock) {
+                            val pendingNow = if (sharedWs === webSocket) activeReq.also { activeReq = null } else null
+                            if (sharedWs === webSocket) {
+                                sharedWs = null
+                                sharedWsReady = false
+                            }
+                            pendingNow
+                        }
+                        if (cur == null) return
+                        val out = synchronized(cur.audioOut) { cur.audioOut.toByteArray() }
+                        if (out.isNotEmpty() && response == null) {
+                            cur.completeOk(out)
+                            return
+                        }
+                        if (response?.code == 403) {
+                            cur.completeErr(EdgeHttp403Exception(response.header("Date")))
+                        } else {
+                            val detail = response?.let { "HTTP ${it.code}" } ?: (t.message ?: t.javaClass.simpleName)
+                            cur.completeErr(SpeechError("Edge TTS failed: $detail"))
+                        }
+                    }
+                },
+            )
+            sharedWs = created
+            sharedWsReady = false
+            created
+        }
+        cont.invokeOnCancellation {
+            synchronized(wsLock) {
+                if (activeReq === pending) activeReq = null
+                if (sharedWs === ws) {
+                    sharedWs = null
+                    sharedWsReady = false
                 }
-            },
-        )
-        cont.invokeOnCancellation { ws.cancel() }
+            }
+            ws.cancel()
+        }
     }
 
     suspend fun synthesize(
@@ -541,7 +756,12 @@ object EdgeTtsClient {
         pitch: Float = 1.0f,
     ): SpeechPcm {
         val mp3 = synthesizeMp3(text, voice, speed, pitch)
-        return withContext(Dispatchers.Default) { decodeMp3ToPcm(mp3) }
+        val netPart = lastStats
+        val decT0 = System.currentTimeMillis()
+        val (pcm, rawMs, trimMs) = withContext(Dispatchers.Default) { decodeMp3ToPcmWithStats(mp3) }
+        val decMs = System.currentTimeMillis() - decT0
+        lastStats = "$netPart dec=${decMs}ms raw=${rawMs}ms trim=${trimMs}ms"
+        return pcm
     }
 
     suspend fun preview(
@@ -553,7 +773,25 @@ object EdgeTtsClient {
         playAloud(synthesize(text, voice, speed, pitch))
     }
 
-    private fun decodeMp3ToPcm(mp3Bytes: ByteArray): SpeechPcm {
+    private fun trimSilence(samples: ShortArray, rate: Int): ShortArray {
+        if (samples.size < rate / 10) return samples
+        var first = -1
+        var last = -1
+        for (i in samples.indices) {
+            if (kotlin.math.abs(samples[i].toInt()) >= SILENCE_THRESHOLD) {
+                if (first < 0) first = i
+                last = i
+            }
+        }
+        if (first < 0 || last < first) return samples
+        val padHead = (rate * 30) / 1000
+        val padTail = (rate * 80) / 1000
+        val start = (first - padHead).coerceAtLeast(0)
+        val end = (last + padTail + 1).coerceAtMost(samples.size)
+        return if (start == 0 && end == samples.size) samples else samples.copyOfRange(start, end)
+    }
+
+    private fun decodeMp3ToPcmWithStats(mp3Bytes: ByteArray): Triple<SpeechPcm, Long, Long> {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -667,7 +905,10 @@ object EdgeTtsClient {
                 c.copyInto(merged, pos)
                 pos += c.size
             }
-            return SpeechPcm(merged, sampleRate)
+            val rawMs = merged.size * 1000L / sampleRate.coerceAtLeast(1)
+            val trimmed = trimSilence(merged, sampleRate)
+            val trimMs = trimmed.size * 1000L / sampleRate.coerceAtLeast(1)
+            return Triple(SpeechPcm(trimmed, sampleRate), rawMs, trimMs)
         } finally {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }

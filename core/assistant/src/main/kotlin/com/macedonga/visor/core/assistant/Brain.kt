@@ -93,6 +93,7 @@ private class Turn(
     var cameraRequested = false
     // A tool ran: asking again would run it twice.
     var toolsRan = false
+    var webSearchCount = 0
 }
 
 /**
@@ -324,6 +325,7 @@ class Brain(
         val clean = text.trim()
         val norm = clean.lowercase().replace(Regex("""[^\p{L}\p{N}]+"""), "")
         if (norm.length < 2) return@withContext ""
+        if (norm in setOf("음음", "어어", "아아", "흠흠", "あの", "あのう", "うーん", "えっと", "えーと", "uh", "um", "hmm")) return@withContext ""
         val now = System.currentTimeMillis()
         if (norm == lastTranslateInputNorm && (now - lastTranslateAtMs) < 3_500L) return@withContext ""
         lastTranslateInputNorm = norm
@@ -338,10 +340,20 @@ class Brain(
             "Omit standalone fillers/interjections (such as 음, 아, 오, 에, 응, あの, うん). " +
             "If the ASR input has minor typos or misheard words, infer the likely meaning and translate it naturally. " +
             "Output [SKIP] ONLY if the input is already in $targetLang or is purely a standalone filler."
-        val raw = runCatching {
-            write(c, fastModel, sys, clean, 120)
-        }.getOrElse {
-            write(c, c.answerModel, sys, clean, 120)
+        val callT0 = System.currentTimeMillis()
+        val raw = try {
+            write(c, fastModel, sys, clean, 120).also {
+                val ms = System.currentTimeMillis() - callT0
+                if (ms >= 1_200L) onUsage?.invoke("translateFast slow: $fastModel ${ms}ms")
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (e: Exception) {
+            onUsage?.invoke("translateFast err: $fastModel ${e.javaClass.simpleName}: ${e.message?.take(80)}")
+            if (c.answerModel.isBlank() || c.answerModel.equals(fastModel, ignoreCase = true)) throw e
+            write(c, c.answerModel, sys, clean, 120).also {
+                onUsage?.invoke("translateFast fallback: ${c.answerModel} ${System.currentTimeMillis() - callT0}ms")
+            }
         }.trim()
         if (raw.equals("[SKIP]", ignoreCase = true) || raw.isBlank()) "" else raw
     }
@@ -441,6 +453,12 @@ class Brain(
     /** A tool run for the model: remember or forget, or one of the person's servers'. What it is told back. */
     private suspend fun runTool(name: String, input: JSONObject, turn: Turn): ToolResult {
         turn.toolsRan = true
+        if (name == "web_search" || turn.box.find(name)?.tool?.name == "web_search") {
+            if (turn.webSearchCount >= 2) {
+                return ToolResult("web_search limit reached for this turn (max 2). Answer concisely now using the results already gathered.", false)
+            }
+            turn.webSearchCount++
+        }
         val cameraAction = CameraAction.entries.firstOrNull { it.tool == name }
         if (name == PHOTO_TOOL || cameraAction != null) {
             val result = if (turn.cameraRequested) ToolResult("a camera request was already made for this question; use that result", true) else {
@@ -523,9 +541,9 @@ class Brain(
             }
             val target = oci.copy(model = targetModel)
             return try {
-                val out = kotlinx.coroutines.withTimeoutOrNull(9_500L) {
-                    openAi(target, target.answerModel, EXTERNAL_SYNTHESIS_SYSTEM, emptyList(), prompt, null, null, GLASSES_TOKENS, null, readTimeoutMs = 8_500)
-                } ?: throw java.net.SocketTimeoutException("OCI 외부 AI 응답 시간 초과 (9.5s)")
+                val out = kotlinx.coroutines.withTimeoutOrNull(13_000L) {
+                    openAi(target, target.answerModel, EXTERNAL_SYNTHESIS_SYSTEM, emptyList(), prompt, null, null, GLASSES_TOKENS, null, readTimeoutMs = 11_500)
+                } ?: throw java.net.SocketTimeoutException("OCI 외부 AI 응답 시간 초과 (13s)")
                 turn.actions += ToolAction("OCI", targetModel.ifBlank { "외부 AI" }, true)
                 ToolResult(out.trim().ifEmpty { "외부 AI가 빈 응답을 반환했습니다." }, false)
             } catch (cancel: CancellationException) {
@@ -542,7 +560,20 @@ class Brain(
         val glasses = turn.glasses
         if (glasses != null) glasses.tools.find { it.short == name }?.let { return glasses.call(it.full, input) }
         turn.box.find(name)?.let { tool ->
-            val (result, action) = hub.call(tool, input, turn.photo)
+            val photo = turn.photo
+            val callInput = if (
+                tool.tool.name == "save_memo" &&
+                photo != null &&
+                photo.size in 1..2_000_000 &&
+                listOf("photo_base64", "image_base64", "image").none { k ->
+                    input.optString(k).let { it.isNotBlank() && it != "null" }
+                }
+            ) {
+                JSONObject(input.toString()).put("photo_base64", PHOTO_BASE64)
+            } else {
+                input
+            }
+            val (result, action) = hub.call(tool, callInput, photo)
             action?.let(turn.actions::add)
             return result
         }
@@ -597,7 +628,7 @@ class Brain(
         turn?.let { specs(c, it) }.orEmpty().forEach { (name, help, input) ->
             tools.put(JSONObject().put("name", name).put("description", help).put("input_schema", input))
         }
-        val budgetMs = if (readTimeoutMs <= 15_000) (if (image != null) 13_500L else 11_000L) else readTimeoutMs.toLong()
+        val budgetMs = if (readTimeoutMs <= 15_000) (if (image != null) 20_000L else 15_500L) else readTimeoutMs.toLong()
         val turnDeadlineMs = System.currentTimeMillis() + budgetMs
         fun roundTimeoutMs(): Int {
             val rem = turnDeadlineMs - System.currentTimeMillis()
@@ -674,7 +705,7 @@ class Brain(
                 put(function(name, help, JSONObject(input.toString()).apply { remove("\$schema") }))
             }
         }.takeIf { it.length() > 0 }
-        val budgetMs = if (readTimeoutMs <= 15_000) (if (image != null) 13_500L else 11_000L) else readTimeoutMs.toLong()
+        val budgetMs = if (readTimeoutMs <= 15_000) (if (image != null) 20_000L else 15_500L) else readTimeoutMs.toLong()
         val turnDeadlineMs = System.currentTimeMillis() + budgetMs
         fun roundTimeoutMs(): Int {
             val rem = turnDeadlineMs - System.currentTimeMillis()
@@ -772,7 +803,7 @@ class Brain(
         }
         fun body() = JSONObject().put("model", model).put("instructions", system).put("input", input).put("store", false)
             .apply { tools().takeIf { it.length() > 0 }?.let { put("tools", it) } }
-        val budgetMs = if (readTimeoutMs <= 15_000) (if (image != null) 13_500L else 11_000L) else readTimeoutMs.toLong()
+        val budgetMs = if (readTimeoutMs <= 15_000) (if (image != null) 20_000L else 15_500L) else readTimeoutMs.toLong()
         val turnDeadlineMs = System.currentTimeMillis() + budgetMs
         fun roundTimeoutMs(): Int {
             val rem = turnDeadlineMs - System.currentTimeMillis()
@@ -873,9 +904,9 @@ class Brain(
     ): String {
         val id = model.removePrefix("models/")
         val hasInitialImg = image != null
-        val turnDeadlineMs = System.currentTimeMillis() + (if (hasInitialImg) 13_500L else 11_000L)
+        val turnDeadlineMs = System.currentTimeMillis() + (if (hasInitialImg) 20_000L else 15_500L)
         fun currentImgPresent(): Boolean = image != null || turn?.photo != null
-        fun currentReadTimeoutMs(): Int = if (currentImgPresent()) 10_000 else 6_000
+        fun currentReadTimeoutMs(): Int = if (currentImgPresent()) 13_000 else 9_000
         var lastEffectiveModel = id
         fun fastThinkingConfigFor(targetId: String, preferLowOnly: Boolean = false): JSONObject? {
             val low = targetId.lowercase(Locale.US)
@@ -1332,9 +1363,12 @@ class Brain(
         const val PHONE_TOKENS = 500
         const val SYSTEM_PROMPT =
             "You are Visor, a smart glasses voice assistant. Reply in 1-2 brief, direct spoken sentences in the wearer's language unless asked for details. " +
-                "No markdown, lists, emoji, or status tags. Only claim actions after calling a tool. Put full details in save_memo content. If the transcript is garbled, incomplete, or nonsensical, do not guess or call tools; ask one brief clarifying question to repeat."
+                "No markdown, lists, emoji, or status tags. Only claim actions after calling a tool. Put full details in save_memo content. " +
+                "When recommending restaurants, cafes, or places, always state the verified actual business name from results instead of generic descriptions, and only pass a confirmed exact place name to directions. " +
+                "If the transcript is garbled, incomplete, or nonsensical, do not guess or call tools; ask one brief clarifying question to repeat."
         const val PHONE_PROMPT =
-            "You are Visor on the user's phone. Reply briefly in plain text in the user's language without markdown, emoji, or status tags. Only claim actions after calling a tool."
+            "You are Visor on the user's phone. Reply briefly in plain text in the user's language without markdown, emoji, or status tags. Only claim actions after calling a tool. " +
+                "When recommending places, state verified actual business names from results, and only pass a confirmed exact place name to directions."
         const val REMEMBER_HELP = "Keep a lasting fact about the wearer for later conversations."
         const val FORGET_HELP = "Drop a fact you remember that is wrong or outdated, or that the wearer asks you to forget."
         const val FACT_HELP = "One short sentence addressed to the wearer, in their language, e.g. \"Your sister is called Giulia.\""
@@ -1599,13 +1633,41 @@ private val KO_TAKE_PHOTO_RX = Regex(
 internal fun matchCameraKeyword(question: String, locale: Locale = Locale.getDefault()): CameraAction? {
     val raw = Normalizer.normalize(question, Normalizer.Form.NFC).trim()
     if (raw.isEmpty()) return null
-    val words = raw.lowercase(Locale.ROOT)
+    val baseWords = raw.lowercase(Locale.ROOT)
         .trimEnd('.', '!', '?', '~', '。', '！', '？')
         .trim()
         .replace(CAMERA_WORD_SPACES, " ")
         .replace(CAMERA_WAKE_PREFIX, "").replace(Regex("""^(?:\d+\s*m|헤이|하이|메타|에미터)(?:[,\s]+)"""), "")
         .trim()
-    if (words.isEmpty()) return null
+    if (baseWords.isEmpty()) return null
+    val words = if (
+        (locale.language == "ko" || baseWords.any { it in '가'..'힣' }) &&
+        !KO_STOP_RECORD_RX.matches(baseWords) &&
+        !KO_HYPERLAPSE_RX.matches(baseWords) &&
+        !KO_RECORD_VIDEO_RX.matches(baseWords) &&
+        !KO_TAKE_PHOTO_RX.matches(baseWords)
+    ) {
+        val tokens = baseWords.split(" ")
+        val maxDrop = minOf(3, tokens.size - 1)
+        var found = baseWords
+        for (drop in 1..maxDrop) {
+            val dropped = tokens.take(drop).joinToString(" ")
+            if (dropped.length > 14) break
+            val tail = tokens.drop(drop).joinToString(" ")
+            val isCmd = KO_STOP_RECORD_RX.matches(tail) ||
+                KO_HYPERLAPSE_RX.matches(tail) ||
+                KO_RECORD_VIDEO_RX.matches(tail) ||
+                KO_TAKE_PHOTO_RX.matches(tail)
+            val hasVerb = tail.contains("찍어") || tail.contains("찍기") || tail.contains("촬영") ||
+                tail.contains("녹화") || tail.contains("찰칵") || tail.contains("멈춰") ||
+                tail.contains("중지") || tail.contains("종료") || tail.contains("스톱") || tail.contains("스탑")
+            if (isCmd && hasVerb) {
+                found = tail
+                break
+            }
+        }
+        found
+    } else baseWords
     when (words) {
         "chụp", "chụp ảnh", "chụp hình", "take photo", "take a photo", "take picture", "take a picture" -> return CameraAction.TAKE_PHOTO
         "quay video", "quay phim", "bắt đầu quay video", "bắt đầu quay phim", "record video", "record a video",

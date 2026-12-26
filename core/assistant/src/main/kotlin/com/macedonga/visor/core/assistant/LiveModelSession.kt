@@ -394,29 +394,80 @@ internal class LiveModelSession(
     private fun startTtsWorkerIfNeeded() {
         if (!useLocalTts || ttsWorkerJob != null) return
         val synth = localSynthesizer ?: return
-        ttsWorkerJob = scope.launch {
-            for ((turnId, q, text) in ttsQueue) {
-                if (closed.get()) break
-                if (isTtsTurnCancelled(turnId)) continue
-                if (text.isEmpty()) {
-                    playout.finishAudio(turnId)
-                    continue
+        fun trimTranslateSilence(samples: ShortArray, rate: Int): ShortArray {
+            if (samples.size < rate / 10) return samples
+            var first = -1
+            var last = -1
+            for (i in samples.indices) {
+                if (kotlin.math.abs(samples[i].toInt()) >= 240) {
+                    if (first < 0) first = i
+                    last = i
                 }
-                try {
-                    val pcm = synth(text)
-                    if (closed.get() || pcm.samples.isEmpty() || isTtsTurnCancelled(turnId)) continue
-                    val durMs = (pcm.samples.size * 1000L) / pcm.rate.coerceAtLeast(1)
-                    val isTr = isTranslateSession || isDedicatedTranslate
-                    val muteMs = if (isTr) 0L else durMs + 250L
-                    if (muteMs > 0L) {
-                        muteInputUntilMs = maxOf(muteInputUntilMs, System.currentTimeMillis() + muteMs)
+            }
+            if (first < 0 || last < first) return samples
+            val padHead = (rate * 30) / 1000
+            val padTail = (rate * 80) / 1000
+            val start = (first - padHead).coerceAtLeast(0)
+            val end = (last + padTail + 1).coerceAtMost(samples.size)
+            return if (start == 0 && end == samples.size) samples else samples.copyOfRange(start, end)
+        }
+        ttsWorkerJob = scope.launch {
+            for (firstItem in ttsQueue) {
+                if (closed.get()) break
+                val isTr = isTranslateSession || isDedicatedTranslate
+                val batch = ArrayList<Triple<String, String, String>>(4)
+                batch.add(firstItem)
+                if (isTr && firstItem.third.isNotEmpty()) {
+                    while (true) {
+                        val next = ttsQueue.tryReceive().getOrNull() ?: break
+                        batch.add(next)
                     }
-                    playout.note("Live AI: local TTS (${text.length} chars, ${pcm.rate}Hz, ${pcm.gainStats.ifBlank { LocalTtsManager.lastGainStats }}, mute=${muteMs}ms)")
-                    playout.pushAudio(turnId, pcm.samples, pcm.rate, q, text)
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (e: Exception) {
-                    playout.note("Live AI: local TTS failed (${e.message})")
+                    val lastTextIdx = batch.indexOfLast { it.third.isNotEmpty() && !isTtsTurnCancelled(it.first) }
+                    if (lastTextIdx > 0) {
+                        val keepTurnId = batch[lastTextIdx].first
+                        var dropped = 0
+                        val kept = ArrayList<Triple<String, String, String>>(2)
+                        for (idx in batch.indices) {
+                            val item = batch[idx]
+                            if (idx < lastTextIdx && item.first != keepTurnId) {
+                                if (item.third.isNotEmpty() && !isTtsTurnCancelled(item.first)) {
+                                    dropped++
+                                    synchronized(stateLock) { markTtsTurnCancelledLocked(item.first) }
+                                }
+                            } else {
+                                kept.add(item)
+                            }
+                        }
+                        if (dropped > 0) playout.note("Live AI: skipped $dropped stale translate TTS item(s)")
+                        batch.clear()
+                        batch.addAll(kept)
+                    }
+                }
+                for ((turnId, q, text) in batch) {
+                    if (closed.get()) break
+                    if (isTtsTurnCancelled(turnId)) continue
+                    if (text.isEmpty()) {
+                        playout.finishAudio(turnId)
+                        continue
+                    }
+                    try {
+                        val synthT0 = System.currentTimeMillis()
+                        val pcm = synth(text)
+                        val synthMs = System.currentTimeMillis() - synthT0
+                        if (closed.get() || pcm.samples.isEmpty() || isTtsTurnCancelled(turnId)) continue
+                        val samples = if (isTr) trimTranslateSilence(pcm.samples, pcm.rate) else pcm.samples
+                        val durMs = (samples.size * 1000L) / pcm.rate.coerceAtLeast(1)
+                        val muteMs = if (isTr) 0L else durMs + 250L
+                        if (muteMs > 0L) {
+                            muteInputUntilMs = maxOf(muteInputUntilMs, System.currentTimeMillis() + muteMs)
+                        }
+                        playout.note("Live AI: tr/local TTS (${text.length} chars, synth=${synthMs}ms, dur=${durMs}ms, ${pcm.rate}Hz, ${pcm.gainStats.ifBlank { LocalTtsManager.lastGainStats }}, mute=${muteMs}ms)")
+                        playout.pushAudio(turnId, samples, pcm.rate, q, text)
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (e: Exception) {
+                        playout.note("Live AI: local TTS failed (${e.message})")
+                    }
                 }
             }
         }
@@ -430,10 +481,11 @@ internal class LiveModelSession(
         } else {
             text
         }
-        if (delta.length < 4) return
+        val hasPunct = delta.last() in "。？！.?!"
+        if (delta.length < 6 && !hasPunct) return
         offlinePartialJob?.cancel()
         offlinePartialJob = scope.launch {
-            delay(750L)
+            delay(if (hasPunct) 350L else 1_150L)
             if (closed.get()) return@launch
             offlineEmittedPrefix = text
             handleOfflineTranslateUtterance(delta, fromPartial = true)
