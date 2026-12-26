@@ -224,7 +224,7 @@ class Assistant(
             startLiveModelSession(locale, onFailed)
 
         override fun cameraOn() {
-            // Real-time BLE streaming (svc51350) is disabled; Live AI uses on-demand ev73 single-shot photos.
+            // BLE svc51350 returns 0xc001 on this firmware; Wi-Fi Live view remains untouched.
         }
 
         override fun cameraOff() {
@@ -1487,7 +1487,8 @@ class Assistant(
                 val namespace = offer.namespace
                 val size = offer.size
                 pending?.saw("airship")
-                val waiting = (pending != null && size < PHOTO_MAX_BYTES) ||
+                val isPhotoNamespace = namespace != "telemetry" && !namespace.contains("telemetry", ignoreCase = true)
+                val waiting = (pending != null && isPhotoNamespace && size < PHOTO_MAX_BYTES) ||
                     (namespace == NAMESPACE_SHARING && store.config.value.enabled && size < EARLY_MAX_BYTES)
                 if (waiting) say("Taking ${size / 1000} KB in namespace \"$namespace\" for the photo")
                 return waiting

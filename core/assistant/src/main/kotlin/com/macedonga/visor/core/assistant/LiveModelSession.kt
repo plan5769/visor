@@ -348,6 +348,7 @@ internal class LiveModelSession(
     @Volatile
     private var lastAudioDeltaMs = 0L
     private val activeToolCalls = AtomicInteger(0)
+    private val commandEpoch = AtomicInteger(0)
 
     @Volatile
     private var resumptionHandle: String? = null
@@ -1352,6 +1353,7 @@ internal class LiveModelSession(
         }
         json.optJSONObject("toolCall")?.optJSONArray("functionCalls")?.objects()?.takeIf { it.isNotEmpty() }?.let { calls ->
             val targetSocket = socket
+            val batchEpoch = commandEpoch.get()
             val batchIds = calls.mapNotNull { it.optString("id").takeIf(String::isNotEmpty) }
             batchIds.forEach(activeToolIds::add)
             activeToolCalls.incrementAndGet()
@@ -1373,7 +1375,7 @@ internal class LiveModelSession(
                         if (id.isNotEmpty()) res.put("id", id)
                         responses.put(res)
                     }
-                    if (!closed.get() && ws === targetSocket) {
+                    if (!closed.get() && ws === targetSocket && commandEpoch.get() == batchEpoch) {
                         attachedPhoto?.let { jpeg ->
                             val b64 = Base64.getEncoder().encodeToString(jpeg)
                             val mediaMsg = JSONObject().put(
@@ -1667,6 +1669,8 @@ internal class LiveModelSession(
         }
         if (lastCommandTurn !== snapshot.first && onUserTranscript(snapshot.second)) {
             lastCommandTurn = snapshot.first
+            commandEpoch.incrementAndGet()
+            activeToolIds.clear()
             interruptTurn()
         }
     }
