@@ -2480,7 +2480,7 @@ class Assistant(
                 }
                 val waitStart = System.currentTimeMillis()
                 val closeCode = try {
-                    withTimeoutOrNull(4_500L) { closeSignal.await() }
+                    withTimeoutOrNull(7_000L) { closeSignal.await() }
                 } finally {
                     closedIds.forEach { l.remoteClosed.remove(it, closeSignal) }
                 }

@@ -288,7 +288,7 @@ class GlassesEars(
         val (read, write) = ParcelFileDescriptor.createPipe().also { pipe = it; readEnd = it[0] }
         // On the phone if it holds the language, else the phone's usual recogniser.
         // Prefer standard network/hybrid recognizer for higher Korean accuracy; fall back to on-device only if needed.
-        val onDevice = (preferOnDevice || noMatchFallbackUsed || SpeechModels.isInstalled(tag)) && tag !in notOnDevice && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+        val onDevice = preferOnDevice && !noMatchFallbackUsed && tag !in notOnDevice && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
         val r = recognizer ?: (
             if (onDevice) SpeechRecognizer.createOnDeviceSpeechRecognizer(context) else SpeechRecognizer.createSpeechRecognizer(context)
             ).also {
