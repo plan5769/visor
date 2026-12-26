@@ -867,6 +867,7 @@ internal class LiveModelSession(
 
     fun clearLatestFrame() {
         latestFrame = null
+        lastVideoSentAtMs = 0L
     }
 
     suspend fun sendFrameNow(): Boolean {

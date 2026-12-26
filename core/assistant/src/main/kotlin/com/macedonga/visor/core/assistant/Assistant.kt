@@ -279,6 +279,8 @@ class Assistant(
     @Volatile
     private var liveCameraOn = false
     @Volatile private var lastActionToggleMs = 0L
+    private val svc28EmptyLogs = java.util.concurrent.atomic.AtomicInteger(0)
+    private val svc28Type2022Logs = java.util.concurrent.atomic.AtomicInteger(0)
     @Volatile private var liveModeSwitching = false
     @Volatile private var lastExitCueAtMs = 0L
 
@@ -287,7 +289,7 @@ class Assistant(
     @Volatile private var activeLivePlayout: LiveAudioPlayout? = null
 
     private val cameraOnPhrase = Regex(
-        """^(?:(?:안경\s*)?(?:카메라|비전)\s*(?:을|를)?\s*(?:좀\s*)?(?:켜\s*주세요|켜\s*줘|켜라|켜|온|on|시작|보여\s*줘|찍어\s*줘|찍어)|(?:사진|화면)\s*(?:을|를)?\s*(?:좀\s*)?(?:찍어\s*줘|찍어|보여\s*줘|봐\s*줘)|(?:turn\s+on\s+(?:the\s+)?camera|camera\s+on|enable\s+camera|take\s+(?:a\s+)?photo))[.!?,~\s]*$""",
+        """^(?:(?:안경\s*)?(?:카메라|비전)\s*(?:을|를)?\s*(?:좀\s*)?(?:켜\s*주세요|켜\s*줘|켜\s*봐\s*줘|켜\s*봐|켜라|켜|온|on|시작|보여\s*줘|찍어\s*줘|찍어)|(?:사진|화면)\s*(?:을|를)?\s*(?:좀\s*)?(?:찍어\s*줘|찍어|보여\s*줘|봐\s*줘)|(?:turn\s+on\s+(?:the\s+)?camera|camera\s+on|enable\s+camera|take\s+(?:a\s+)?photo))[.!?,~\s]*$""",
         RegexOption.IGNORE_CASE,
     )
     private val cameraOffPhrase = Regex(
@@ -333,13 +335,14 @@ class Assistant(
         }
         val wasOn = liveCameraOn
         liveCameraOn = true
+        camera.on()
         if (!wasOn) playCameraToggleTone(on = true)
-        say("Live AI camera ON ($reason)")
-        session.sendContextNote("[System] Camera is now ON. Live frames will be sent when Wi-Fi Live view is running.")
+        say("Live AI camera ON ($reason) -> camera.on() requested")
+        session.sendContextNote("[System] Camera is now ON. Live frames will arrive once the glasses stream starts.")
         scope.launch {
             val sent = session.sendFrameNow()
             if (!sent) {
-                say("Live AI camera ON ($reason): no frame available yet (turn on Wi-Fi Live view to stream)")
+                say("Live AI camera ON ($reason): waiting for first frame from Live AI stream")
             }
         }
     }
@@ -348,14 +351,21 @@ class Assistant(
         if (!liveCameraOn) return
         liveCameraOn = false
         playCameraToggleTone(on = false)
+        camera.off()
         activeLiveSession?.let {
             it.clearLatestFrame()
             it.sendContextNote("[System] Camera is now OFF. No video frames are being sent; do not describe any visual scene.")
         }
-        say("Live AI camera OFF ($reason)")
+        say("Live AI camera OFF ($reason) -> camera.off() requested")
     }
 
     private suspend fun captureLivePhoto(): ByteArray? {
+        val inFlight = pending
+        if (inFlight != null && !inFlight.image.isCompleted) {
+            say("Live AI photo: reusing in-flight ev73 req=${inFlight.interaction}")
+            val reused = withTimeoutOrNull(PHOTO_WAIT_MS) { inFlight.image.await() }
+            return reused?.let { toModelJpeg(it, maxSide = 640, quality = 65) ?: it }
+        }
         val l = link ?: return null
         val m0 = l.m0 ?: return null
         val interaction = UUID.randomUUID().toString()
@@ -372,7 +382,13 @@ class Assistant(
             }
             say("Live AI photo: asked glasses with ev73 req=$interaction hex=${request.toHexString()} liveId=${liveAi.interaction} manual=${liveAi.manual} latestStream=${l.latestStream.ifEmpty { "empty" }} s0=${l.s0 != null}")
             val image = withTimeoutOrNull(PHOTO_WAIT_MS) { waiting.image.await() }
-            if (image == null) say("Live AI photo: no photo arrived in ${PHOTO_WAIT_MS / 1000}s")
+            if (image == null) {
+                say(
+                    "Live AI photo: no photo arrived in ${PHOTO_WAIT_MS / 1000}s; " +
+                        "svc53=${waiting.count("svc53")}, airship=${waiting.count("airship")}, " +
+                        "ev74=${waiting.count("ev74")}, ev65=${waiting.count("ev65")}"
+                )
+            }
             return image?.let { toModelJpeg(it, maxSide = 640, quality = 65) ?: it }
         } finally {
             if (pending === waiting) pending = null
@@ -431,13 +447,7 @@ class Assistant(
                 turnOnLiveCamera("visual query: $cleaned")
             }
             if (cameraOffPhrase.matches(cleaned)) {
-                if (liveCameraOn) {
-                    liveCameraOn = false
-                    playCameraToggleTone(on = false)
-                    camera.off()
-                    activeLiveSession?.sendContextNote("[System] Camera is now OFF. No video frames are being sent; do not describe any visual scene.")
-                    say("Live AI camera turned off by voice: \"$cleaned\"")
-                }
+                turnOffLiveCamera("voice: $cleaned")
                 return true
             }
         }
@@ -1561,14 +1571,34 @@ class Assistant(
                 }
             }
         }
-        // Listen to svc28 button pushes on both BLE and Wi-Fi Live view; Mode Gate handles filtering.
+        // Listen to svc28 pushes on both BLE and Wi-Fi Live view with explicit diagnostics (no silent drops).
         scope.launch {
             merge(connection.serviceData, liveWifiData)
-                .filter { it.serviceId == SVC_STATUS && isDeviceStateType(it.messageType) }
+                .filter { it.serviceId == SVC_STATUS }
                 .collect { push ->
+                    if (push.messageType == 2005) return@collect
+                    val sampleHex = (if (push.payload.size > 40) push.payload.copyOf(40) else push.payload).toHexString()
+                    if (!isDeviceStateType(push.messageType)) {
+                        if (svc28EmptyLogs.incrementAndGet() <= 100) {
+                            say("svc28 non-state type=${push.messageType} len=${push.payload.size} hex=$sampleHex")
+                        }
+                        return@collect
+                    }
                     val inputs = runCatching { decodeInputs(push.messageType, push.payload, display()) }
+                        .onFailure {
+                            say("svc28 decode error type=${push.messageType} len=${push.payload.size} err=${it.message} hex=$sampleHex")
+                        }
                         .getOrDefault(emptyList())
+                    if (inputs.isEmpty()) {
+                        val is2022 = push.messageType == 2022
+                        val show = if (is2022) svc28Type2022Logs.incrementAndGet() <= 3 else svc28EmptyLogs.incrementAndGet() <= 100
+                        if (show) {
+                            say("svc28 empty type=${push.messageType} len=${push.payload.size} display=${display()} hex=$sampleHex")
+                        }
+                        return@collect
+                    }
                     for (input in inputs) {
+                        say("Glasses input: ${input.source}/${input.action} type=${push.messageType} (live=${liveAi.active}, tr=${_translateMode.value})")
                         handleActionButtonForVision(input.source, input.action)
                     }
                 }
