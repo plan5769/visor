@@ -1571,6 +1571,7 @@ class Assistant(
                 }
             }
         }
+        brain.onUsage = { say(it) }
         // Listen to svc28 pushes on both BLE and Wi-Fi Live view with explicit diagnostics (no silent drops).
         scope.launch {
             merge(connection.serviceData, liveWifiData)

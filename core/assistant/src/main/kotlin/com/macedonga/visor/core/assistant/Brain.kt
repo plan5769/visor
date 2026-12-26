@@ -210,10 +210,9 @@ class Brain(
         val useOci = byPhrase || baseCfg.routingMode == RoutingMode.OCI_EXTERNAL
         val c = (if (useOci) baseCfg.ociConfig else null) ?: ready()
         val isSynthesis = false
-        val allowFreeSearchMcp = !useOci && c.isManualFree && c.provider == Provider.GEMINI
         // The tools never stand in the way of an answer: without them the model still answers.
         val box = try {
-            hub.toolbox { _, t -> allowFreeSearchMcp || t.name != "web_search" }
+            hub.toolbox { _, t -> t.name != "web_search" }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -235,51 +234,34 @@ class Brain(
             nowStamp
         val recent = past.takeLast(MAX_EXCHANGES)
         val tokens = if (audience == Audience.PHONE) PHONE_TOKENS else GLASSES_TOKENS
-        val search = c.webSearch && c.provider.search != null && !(c.isManualFree && c.provider == Provider.GEMINI) && !store.cannotSearch(c)
+        val search = c.webSearch && c.provider.search != null && !store.cannotSearch(c)
         val hasTranscript = question.isNotBlank() || fallbackQuestion.isNotBlank()
         val sentAudio = audio?.takeIf { !hasTranscript && c.provider.audio && !store.cannotHear(c) }
         var usedAudio = sentAudio != null
         val prompt = if (usedAudio) question.ifBlank { AUDIO_TURN_TEXT } else question.ifBlank { fallbackQuestion }
         check(usedAudio || prompt.isNotBlank()) { "no question was heard" }
         onUsage?.invoke("Brain start: ${c.provider.name}/${c.answerModel} img=${image != null} cap=${capturePhoto != null} srch=$search tools=${turn.box.tools.size} free=${c.isManualFree}")
-        var searchFellBack = false
         suspend fun tryAsk(sys: String, q: String, wav: ByteArray?, withSearch: Boolean): String = try {
             ask(c, sys, recent, q, image, wav, tokens, withSearch, turn)
         } catch (error: IllegalStateException) {
             // A model that refuses the search still answers without it, and the settings say so. Not after a tool ran:
             // asking again would run it twice.
             val refused = error as? ModelRefused
-            val freeSearchLimited = withSearch && !turn.toolsRan && c.isManualFree && c.provider == Provider.GEMINI &&
-                refused != null && (refused.code == 429 || refused.why == Refusal.LIMIT)
-            if (freeSearchLimited) {
-                searchFellBack = true
-                ask(c, sys, recent, q, image, wav, tokens, false, turn)
-            } else {
-                if (!withSearch || turn.toolsRan || refused?.why != null || !SEARCH_REFUSED.containsMatchIn(error.message.orEmpty())) throw error
-                ask(c, sys, recent, q, image, wav, tokens, false, turn).also { store.markCannotSearch(c) }
-            }
+            if (!withSearch || turn.toolsRan || refused?.why != null || !SEARCH_REFUSED.containsMatchIn(error.message.orEmpty())) throw error
+            ask(c, sys, recent, q, image, wav, tokens, false, turn).also { store.markCannotSearch(c) }
         }
         val said = try {
             tryAsk(systemFor(usedAudio), prompt, sentAudio, search)
         } catch (error: IllegalStateException) {
             val refused = error as? ModelRefused
-            val exhausted = refused != null && (refused.code == 429 || refused.code == 402 || refused.why == Refusal.LIMIT || refused.why == Refusal.CREDIT)
-            val ociFallback = baseCfg.ociConfig
-            if (!useOci && exhausted && !turn.toolsRan && ociFallback != null) {
-                val fallbackText = question.ifBlank { fallbackQuestion }.trim()
-                if (fallbackText.isEmpty()) throw error
-                usedAudio = false
-                ask(ociFallback, systemFor(false), recent, fallbackText, image, null, tokens, false, turn)
-            } else {
-                if (!usedAudio || turn.toolsRan || refused?.why != null || !SEARCH_REFUSED.containsMatchIn(error.message.orEmpty())) throw error
-                store.markCannotHear(c)
-                usedAudio = false
-                val fallback = question.ifBlank { fallbackQuestion }.trim()
-                if (fallback.isEmpty()) throw error
-                tryAsk(systemFor(false), fallback, null, search && !searchFellBack && !store.cannotSearch(c))
-            }
+            if (!usedAudio || turn.toolsRan || refused?.why != null || !SEARCH_REFUSED.containsMatchIn(error.message.orEmpty())) throw error
+            store.markCannotHear(c)
+            usedAudio = false
+            val fallback = question.ifBlank { fallbackQuestion }.trim()
+            if (fallback.isEmpty()) throw error
+            tryAsk(systemFor(false), fallback, null, search && !store.cannotSearch(c))
         }
-        val searched = search && !searchFellBack && !store.cannotSearch(c)
+        val searched = search && !store.cannotSearch(c)
         var text = (if (searched) spoken(said) else said).replace(VISOR_NOTE, "").trim()
         if (text.isEmpty() && turn.toolsRan) {
             val retryQ = question.ifBlank { fallbackQuestion }.trim()
@@ -938,34 +920,6 @@ class Brain(
             shallowCopyWithThinking(base, targetId, preferLowOnly)
         fun withoutThinking(base: JSONObject): JSONObject = shallowCopyWithThinking(base, null)
         var reqMeta = ""
-        fun stripGoogleSearch(src: JSONObject): JSONObject {
-            val out = JSONObject()
-            val keys = src.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                if (k != "tools" && k != "toolConfig") out.put(k, src.get(k))
-            }
-            val oldTools = src.optJSONArray("tools")
-            val newTools = JSONArray()
-            var keptFn = false
-            if (oldTools != null) {
-                for (i in 0 until oldTools.length()) {
-                    val item = oldTools.optJSONObject(i) ?: continue
-                    if (item.has("googleSearch")) continue
-                    if (item.has("functionDeclarations")) keptFn = true
-                    newTools.put(item)
-                }
-            }
-            if (newTools.length() > 0) out.put("tools", newTools)
-            if (keptFn) {
-                src.optJSONObject("toolConfig")?.let { oldTc ->
-                    val newTc = JSONObject(oldTc.toString())
-                    newTc.remove("includeServerSideToolInvocations")
-                    if (newTc.length() > 0) out.put("toolConfig", newTc)
-                }
-            }
-            return out
-        }
         suspend fun postGeminiOnce(targetId: String, b: JSONObject, readTimeoutMs: Int = currentReadTimeoutMs(), rewriteThinking: Boolean = true): JSONObject {
             val cleanTarget = targetId.removePrefix("models/")
             val paidOnlyFreeSet = setOf(
@@ -1003,11 +957,7 @@ class Brain(
                     b
                 }
                 val panelBase = FreeUsageReporter.resolvePanelBase(c.baseUrl, c.phraseBaseUrl)
-                val hasGoogleSearch = baseReqBody.optJSONArray("tools")?.let { arr ->
-                    (0 until arr.length()).any { arr.optJSONObject(it)?.has("googleSearch") == true }
-                } == true
-                val sentGoogleSearch = hasGoogleSearch && !isFreeKey
-                val reqBody = if (isFreeKey && hasGoogleSearch) stripGoogleSearch(baseReqBody) else baseReqBody
+                val reqBody = baseReqBody
                 lastEffectiveModel = effectiveModel
                 val callT0 = System.currentTimeMillis()
                 val tier = if (isFreeKey) "free" else "paid"
@@ -1020,14 +970,14 @@ class Brain(
                     val thTok = u?.optInt("thoughtsTokenCount", 0) ?: 0
                     val caTok = u?.optInt("cachedContentTokenCount", 0) ?: 0
                     val tok = u?.optInt("totalTokenCount", 0) ?: 0
-                    val detail = "src=gen in=$pTok out=$cTok th=$thTok cache=$caTok tot=$tok ms=$callMs${if (isFreeKey && hasGoogleSearch) " srchStrip=1" else ""} $reqMeta"
+                    val detail = "src=gen in=$pTok out=$cTok th=$thTok cache=$caTok tot=$tok ms=$callMs $reqMeta"
                     onUsage?.invoke("Brain tokens ($tier/$effectiveModel): $detail")
                     if (isFreeKey && panelBase.isNotEmpty()) {
                         FreeUsageReporter.report(panelBase, tokens = tok, requests = 1, exhausted = false, authToken = c.phraseApiKey, detail = detail)
                     }
                     res
                 } catch (e: ModelRefused) {
-                    if (isFreeKey && panelBase.isNotEmpty() && !sentGoogleSearch && (e.code == 429 || e.why == Refusal.LIMIT)) {
+                    if (isFreeKey && panelBase.isNotEmpty() && (e.code == 429 || e.why == Refusal.LIMIT)) {
                         val qScope = FreeUsageReporter.inferExhaustedScope(e.message)
                         FreeUsageReporter.report(
                             panelBase,

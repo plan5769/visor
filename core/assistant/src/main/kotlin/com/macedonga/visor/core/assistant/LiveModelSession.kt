@@ -952,12 +952,14 @@ internal class LiveModelSession(
         }
         val tools = JSONArray()
         if (!isLiveTranslate) {
-            val hasMcpWebSearch = (0 until toolset.geminiDeclarations.length()).any {
-                toolset.geminiDeclarations.optJSONObject(it)?.optString("name") == "web_search"
+            if (webSearch) tools.put(JSONObject().put("googleSearch", JSONObject()))
+            val decls = JSONArray()
+            for (i in 0 until toolset.geminiDeclarations.length()) {
+                val d = toolset.geminiDeclarations.optJSONObject(i) ?: continue
+                if (d.optString("name") != "web_search") decls.put(d)
             }
-            if (webSearch && !hasMcpWebSearch) tools.put(JSONObject().put("googleSearch", JSONObject()))
-            if (toolset.geminiDeclarations.length() > 0) {
-                tools.put(JSONObject().put("functionDeclarations", toolset.geminiDeclarations))
+            if (decls.length() > 0) {
+                tools.put(JSONObject().put("functionDeclarations", decls))
             }
         }
         val instructions = systemPromptOverride?.takeIf { it.isNotBlank() }
