@@ -1269,6 +1269,7 @@ class Assistant(
         val speechStarted: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
         val partnerTurns: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
         val partnerSessions = ConcurrentHashMap<String, PartnerSession>()
+        val remoteClosed = ConcurrentHashMap<String, CompletableDeferred<Long>>()
         @Volatile var currentPartner: PartnerSession? = null
         fun partnerInteraction(id: String): String = partnerSessions[id]?.initialInteraction ?: id
         fun partnerSession(id: String): PartnerSession? = partnerSessions[sessionOf[id] ?: id]
@@ -1746,14 +1747,19 @@ class Assistant(
             EV_REMOTE_INTERACTION_COMPLETE -> {
                 val fields = runCatching { Thrift.loads(event.body) }.getOrDefault(emptyMap())
                 val completedId = fields[1].asText()
+                val closeCode = (fields[2] as? Number)?.toLong() ?: -1L
                 completedId.takeIf { it.isNotEmpty() }?.let {
                     val interaction = l.partnerInteraction(it)
                     val activePlayback = l.isTtsStreaming && activeTurnId == interaction
+                    l.remoteClosed.remove(it)?.complete(closeCode)
+                    l.remoteClosed.remove(interaction)?.complete(closeCode)
                     if (!activePlayback) {
                         l.closed.add(interaction)
                     }
                     // A completed turn is closed, which with its answer lets the session take the next; a failed one ends it.
                     l.partnerSession(it)?.let { session ->
+                        l.remoteClosed.remove(session.id)?.complete(closeCode)
+                        l.remoteClosed.remove(session.interaction)?.complete(closeCode)
                         if (!activePlayback && (it == session.id || (interaction == session.interaction && fields[2] != REMOTE_SUCCESS))) l.end(session)
                     }
                 }
@@ -2443,6 +2449,15 @@ class Assistant(
         val partner = interaction in l.partnerTurns
         val rawCommandText = transcript.ifBlank { fallbackTranscript }
         val normalizedCmd = withoutWakeWord(rawCommandText)
+        val bareRaw = rawCommandText.trim().trimEnd('.', '!', '?', '~', ',', '…', '。', '！', '？').trim()
+        val bareNorm = normalizedCmd.trim().trimEnd('.', '!', '?', '~', ',', '…', '。', '！', '？').trim()
+        val standaloneWakes = setOf("에메타", "에미터", "헤이미터", "헤이 미터", "매매타", "매매타 베타", "해임했다", "혜미타", "메타야", "메타")
+        if (bareRaw in standaloneWakes || bareNorm in standaloneWakes) {
+            cancelHoldOn(turnToken)
+            say("0-token dropped standalone misheard wake: \"$rawCommandText\"")
+            if (turnSeq.get() == turnToken) setPhase(l, AssistantPhase.LISTENING)
+            return
+        }
         val directCamera = matchCameraKeyword(rawCommandText, spoken(l))
             ?: matchCameraKeyword(withoutCustomWake(rawCommandText), spoken(l))
             ?: matchCameraKeyword(normalizedCmd, spoken(l))
@@ -2450,14 +2465,27 @@ class Assistant(
             cancelHoldOn(turnToken)
             val isKo = spoken(l).language == "ko" || normalizedCmd.any { it in '가'..'힣' }
             if (partner) {
+                val closeSignal = CompletableDeferred<Long>()
+                val pSess = l.partnerSession(interaction)
+                val closedIds = listOfNotNull(interaction, pSess?.id?.takeIf { it != interaction })
+                closedIds.forEach { l.remoteClosed[it] = closeSignal }
                 // Release active 3p interaction (ev60 complete, like handleLocalStop) so the glasses accept SnApp capture intents.
+                ears?.stop()
+                ears = null
                 l.claimed.add(interaction)
                 l.closed.add(interaction)
-                l.partnerSession(interaction)?.let(l::end)
+                pSess?.let(l::end)
                 l.m0?.let { m0 ->
                     runCatching { sendNetEvent(l, m0, voiceComplete(interaction, "", listen = false, card = null)) }
                 }
-                delay(500)
+                val waitStart = System.currentTimeMillis()
+                val closeCode = try {
+                    withTimeoutOrNull(4_500L) { closeSignal.await() }
+                } finally {
+                    closedIds.forEach { l.remoteClosed.remove(it, closeSignal) }
+                }
+                say("0-token camera: 3p closed code=${closeCode ?: "timeout"} wait=${System.currentTimeMillis() - waitStart}ms")
+                delay(if (closeCode != null) 250L else 100L)
             }
             val ok = runCatching {
                 check(store.config.value.vision || directCamera == CameraAction.STOP_RECORDING)
