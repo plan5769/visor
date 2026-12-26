@@ -1092,7 +1092,8 @@ fun moodWords(mood: Mood): Int = when (mood) {
     Mood.SEARCHING -> R.string.mood_searching
     Mood.CONNECTED -> R.string.mood_connected
     Mood.CHARGING -> R.string.mood_charging
-    Mood.RECORDING, Mood.GOING_LIVE -> R.string.mood_recording
+    Mood.RECORDING -> R.string.mood_recording
+    Mood.GOING_LIVE -> R.string.mood_connected
     Mood.LOW_BATTERY -> R.string.mood_low_battery
     Mood.IMPORTING -> R.string.mood_importing
     Mood.ASLEEP -> R.string.mood_asleep
