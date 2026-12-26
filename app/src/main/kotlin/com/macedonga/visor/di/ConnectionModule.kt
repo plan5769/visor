@@ -283,6 +283,7 @@ object ConnectionModule {
     ): Assistant = Assistant(
         context, connection, Voice(context), Brain(config, diary, hub, phone, kitTools, chatGpt, line), config, airship, diary,
         liveSession = live.wifiSession,
+        liveWifiData = live.wifiData,
         liveFrame = live::frameNow,
         camera = camera,
         glassesPhotos = photos,
