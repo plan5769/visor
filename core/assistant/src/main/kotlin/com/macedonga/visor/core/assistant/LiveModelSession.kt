@@ -865,26 +865,6 @@ internal class LiveModelSession(
         }
     }
 
-    fun clearLatestFrame() {
-        latestFrame = null
-    }
-
-    suspend fun sendFrameNow(): Boolean {
-        if (!vision || closed.get() || protocol != LiveProtocol.GEMINI || !ready) return false
-        val socket = ws ?: return false
-        val jpeg = runCatching { frameProvider() }.getOrNull() ?: return false
-        latestFrame = jpeg
-        val b64 = Base64.getEncoder().encodeToString(jpeg)
-        val msg = JSONObject().put(
-            "realtimeInput",
-            JSONObject().put("video", JSONObject().put("mimeType", "image/jpeg").put("data", b64)),
-        )
-        socket.send(msg.toString())
-        lastVideoSentAtMs = System.currentTimeMillis()
-        sentVideoFrames.incrementAndGet()
-        return true
-    }
-
     private suspend fun refreshFrames() {
         if (!vision) return
         while (scope.isActive && !closed.get()) {
@@ -1929,7 +1909,7 @@ internal class LiveModelSession(
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
         const val DEFAULT_GPT_LIVE_BACKEND = "gpt-6-luna"
         const val HANDSHAKE_TIMEOUT_MS = 12_000L
-        const val GEMINI_VIDEO_INTERVAL_MS = 2_000L
+        const val GEMINI_VIDEO_INTERVAL_MS = 12_000L
         const val VAD_KEEPALIVE_MS = 85_000L
         const val VAD_PREROLL_MAX_SAMPLES = 16_000 * 400 / 1000
         const val MAX_TOOL_OUTPUT = 1_000

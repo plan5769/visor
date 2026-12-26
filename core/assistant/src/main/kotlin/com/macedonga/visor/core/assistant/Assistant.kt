@@ -1,11 +1,5 @@
 package com.macedonga.visor.core.assistant
 
-import com.macedonga.visor.core.connection.decodeInputs
-import com.macedonga.visor.core.connection.isDeviceStateType
-import com.macedonga.visor.core.session.ServiceData
-import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.merge
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Resources
@@ -91,8 +85,6 @@ class Assistant(
     val diary: Diary,
     /** The Live view's Wi-Fi session while there is one: "Hey Meta" keeps working on it. */
     liveSession: Flow<DataXConnection?>,
-    /** The Live view's Wi-Fi svc28 pushes so action button presses still arrive while BLE is paused. */
-    private val liveWifiData: Flow<ServiceData> = emptyFlow(),
     /** The Live view's picture now, when one runs: the image for every question asked meanwhile. */
     private val liveFrame: suspend () -> ByteArray?,
     /** The camera stream for Live AI: on, off, and whether frames are coming. */
@@ -244,7 +236,6 @@ class Assistant(
             _translateMode.value = false
             liveCameraOn = false
             activeLiveSession = null
-            activeLivePlayout = null
             val l = link
             if (l != null && store.config.value.enabled) {
                 setPhase(l, AssistantPhase.LISTENING)
@@ -277,14 +268,12 @@ class Assistant(
         switchToMetaRegex.containsMatchIn(text.trim())
 
     @Volatile
-    @Volatile private var liveCameraOn = false
-    @Volatile private var lastActionToggleMs = 0L
+    private var liveCameraOn = false
     @Volatile private var liveModeSwitching = false
     @Volatile private var lastExitCueAtMs = 0L
 
     @Volatile
     private var activeLiveSession: LiveModelSession? = null
-    @Volatile private var activeLivePlayout: LiveAudioPlayout? = null
 
     private val cameraOnPhrase = Regex(
         """^(?:(?:안경\s*)?(?:카메라|비전)\s*(?:을|를)?\s*(?:좀\s*)?(?:켜\s*주세요|켜\s*줘|켜라|켜|온|on|시작|보여\s*줘|찍어\s*줘|찍어)|(?:사진|화면)\s*(?:을|를)?\s*(?:좀\s*)?(?:찍어\s*줘|찍어|보여\s*줘|봐\s*줘)|(?:turn\s+on\s+(?:the\s+)?camera|camera\s+on|enable\s+camera|take\s+(?:a\s+)?photo))[.!?,~\s]*$""",
@@ -299,60 +288,9 @@ class Assistant(
         RegexOption.IGNORE_CASE,
     )
 
-    private fun handleActionButtonForVision(source: String, gesture: String) {
-        if (source != "action_button") return
-        // Handle a single release event so DOWN+UP never double-toggles.
-        if (gesture != "SHORT_PRESS_UP") return
-        val session = activeLiveSession
-        if (!liveAi.active || _translateMode.value || session == null) {
-            say("Action button ignored outside Live AI (active=${liveAi.active}, translate=${_translateMode.value}, session=${session != null})")
-            return
-        }
-        val now = System.currentTimeMillis()
-        if (now - lastActionToggleMs < 600L) return
-        lastActionToggleMs = now
-        if (liveCameraOn) {
-            turnOffLiveCamera("action button")
-        } else {
-            turnOnLiveCamera("action button")
-        }
-    }
-
-    private fun playCameraToggleTone(on: Boolean) {
-        val playout = activeLivePlayout ?: LiveAudioPlayout()
-        // ON: rising D5->A5, OFF: falling E5->A4 (distinct from 440->311 error and 784->1047 entry chime).
-        val freqs = if (on) intArrayOf(587, 880) else intArrayOf(660, 440)
-        runCatching { playToneCue(playout, freqs, isError = false) }
-    }
-
     private fun turnOnLiveCamera(reason: String) {
-        if (!liveAi.active || _translateMode.value) return
-        val session = activeLiveSession ?: run {
-            say("Live AI camera on skipped ($reason): no active LiveModelSession")
-            return
-        }
-        val wasOn = liveCameraOn
-        liveCameraOn = true
-        if (!wasOn) playCameraToggleTone(on = true)
-        say("Live AI camera ON ($reason)")
-        session.sendContextNote("[System] Camera is now ON. Live frames will be sent when Wi-Fi Live view is running.")
-        scope.launch {
-            val sent = session.sendFrameNow()
-            if (!sent) {
-                say("Live AI camera ON ($reason): no frame available yet (turn on Wi-Fi Live view to stream)")
-            }
-        }
-    }
-
-    private fun turnOffLiveCamera(reason: String) {
-        if (!liveCameraOn) return
-        liveCameraOn = false
-        playCameraToggleTone(on = false)
-        activeLiveSession?.let {
-            it.clearLatestFrame()
-            it.sendContextNote("[System] Camera is now OFF. No video frames are being sent; do not describe any visual scene.")
-        }
-        say("Live AI camera OFF ($reason)")
+        // Real-time camera streaming disabled; look_at_view uses single-shot ev73 photo capture.
+        say("Live AI camera stream skipped ($reason); use look_at_view single-shot photo")
     }
 
     private suspend fun captureLivePhoto(): ByteArray? {
@@ -433,7 +371,6 @@ class Assistant(
             if (cameraOffPhrase.matches(cleaned)) {
                 if (liveCameraOn) {
                     liveCameraOn = false
-                    playCameraToggleTone(on = false)
                     camera.off()
                     activeLiveSession?.sendContextNote("[System] Camera is now OFF. No video frames are being sent; do not describe any visual scene.")
                     say("Live AI camera turned off by voice: \"$cleaned\"")
@@ -720,7 +657,6 @@ class Assistant(
         _translateMode.value = translateLang != null
         liveCameraOn = false
         activeLiveSession = null
-        activeLivePlayout = null
         val label = if (translateLang != null) "실시간 통역 시작 (자동 → 한국어)" else "Live AI 시작"
         cancelActiveTurn(l, "Live AI voice trigger: $rawWords", resetPhase = false)
         if (diary.turn(interaction) == null) {
@@ -759,7 +695,6 @@ class Assistant(
         _translateMode.value = false
         liveCameraOn = false
         activeLiveSession = null
-        activeLivePlayout = null
         val l = link
         ears?.stop()
         ears = null
@@ -795,7 +730,6 @@ class Assistant(
         _translateMode.value = true
         liveCameraOn = false
         activeLiveSession = null
-        activeLivePlayout = null
         val l = link
         ears?.stop()
         ears = null
@@ -830,7 +764,6 @@ class Assistant(
         activeTranslateLang = null
         liveCameraOn = false
         activeLiveSession = null
-        activeLivePlayout = null
         if (!liveAi.active && !wasSwitching) {
             _translateMode.value = false
             liveAi.end(reason, returnToConversation = returnToConversation)
@@ -1560,18 +1493,6 @@ class Assistant(
                     bringUp(mux)
                 }
             }
-        }
-        // Listen to svc28 button pushes on both BLE and Wi-Fi Live view; Mode Gate handles filtering.
-        scope.launch {
-            merge(connection.serviceData, liveWifiData)
-                .filter { it.serviceId == SVC_STATUS && isDeviceStateType(it.messageType) }
-                .collect { push ->
-                    val inputs = runCatching { decodeInputs(push.messageType, push.payload, display()) }
-                        .getOrDefault(emptyList())
-                    for (input in inputs) {
-                        handleActionButtonForVision(input.source, input.action)
-                    }
-                }
         }
     }
 
@@ -3011,20 +2932,14 @@ class Assistant(
         }
         val toolset = brain.liveTools(locale, note, hasCamera = hasCamera, capturePhoto = capturePhoto, cameraAction = cameraAction)
         val livePlayout = LiveAudioPlayout()
-        val gatedFrame: suspend () -> ByteArray? = {
-            if (liveAi.active && !_translateMode.value && liveCameraOn) {
-                runCatching { liveFrame() }.getOrNull()?.let { toModelJpeg(it, maxSide = 640, quality = 65) ?: it }
-            } else {
-                null
-            }
-        }
+        val noFrame: suspend () -> ByteArray? = { null }
         val session = LiveModelSession(
             scope,
             chosenLiveCfg,
             locale,
             toolset,
             livePlayout,
-            gatedFrame,
+            noFrame,
             onSessionFailed = { detail ->
                 playToneCue(livePlayout, intArrayOf(440, 311), isError = true)
                 onFailed(detail)
@@ -3050,7 +2965,6 @@ class Assistant(
             failoverBaseCreditMinutes = c.keyRetryMinutes,
         )
         activeLiveSession = session
-        activeLivePlayout = livePlayout
         session.onSessionReady = {
             playLiveEntryFeedback(livePlayout, session, "라이브 모드가 켜졌습니다.")
         }
