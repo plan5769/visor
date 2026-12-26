@@ -208,19 +208,27 @@ class DeveloperMode @Inject constructor(
     fun keep(scope: CoroutineScope) {
         scope.launch {
             var upAt = 0L
+            var syncedThisLink = false
             val ready = connection.state.map { it.link == LinkState.READY }.distinctUntilChanged()
-                .onEach { if (it) upAt = SystemClock.elapsedRealtime() }
+                .onEach {
+                    if (it) upAt = SystemClock.elapsedRealtime()
+                    syncedThisLink = false
+                }
             val photos = assistant.config.map { it.voicePhotos }.distinctUntilChanged()
             // Apps, computers and web apps alike: a phone-asked photo needs the switch for each of them.
             val kitCamera = combine(kitGrants.all, networkClients.all, webApps.grants) { apps, clients, web ->
                 apps.keys.any { Scope.CAMERA in kitGrants.scopesOf(it) } || clients.any { Scope.CAMERA in it.scopes } ||
                     web.values.any { Scope.CAMERA in it }
             }.distinctUntilChanged()
-            combine(ready, on, photos, kitCamera) { ready, on, photos, kit -> (on || photos || kit).takeIf { ready } }.collectLatest { on ->
-                on ?: return@collectLatest
-                // A link just up settles first; the configuration comes in a bug report.
-                delay(upAt + SETTLE_MS - SystemClock.elapsedRealtime())
-                keepSwitch(on)
+            val want = combine(on, photos, kitCamera) { o, p, k -> o || p || k }.distinctUntilChanged()
+            val readAt = config.state.map { it.readAt }.distinctUntilChanged()
+            combine(ready, want, readAt) { r, w, stamp -> Pair(w, stamp).takeIf { r } }.collectLatest { pair ->
+                val (wantOn, _) = pair ?: return@collectLatest
+                val waitMs = if (wantOn && config.state.value.params.isNotEmpty()) FAST_SETTLE_MS else SETTLE_MS
+                delay((upAt + waitMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+                if (keepSwitch(wantOn, forceSend = wantOn && !syncedThisLink) && wantOn) {
+                    syncedThisLink = true
+                }
             }
         }
         scope.launch {
@@ -312,18 +320,31 @@ class DeveloperMode @Inject constructor(
         }
     }.getOrNull()
 
-    private suspend fun keepSwitch(on: Boolean) {
+    private suspend fun keepSwitch(on: Boolean, forceSend: Boolean = false): Boolean {
         if (config.state.value.params.isEmpty()) {
             // A switch Visor never read, it never turned on.
-            if (!on) return
-            if (!config.readOnce(READ_MS) { log.add("Developer mode: reading the glasses' configuration once") }) return
+            if (!on) return false
+            if (!config.readOnce(READ_MS) { log.add("Developer mode: reading the glasses' configuration once") }) return false
         }
         val state = config.state.first { it.busy == null }
-        if (ROBUSTA !in state.params || (state.values[ROBUSTA] == true) == on) return
-        log.add(if (on) "Developer mode: letting the glasses take photos for the phone" else "Developer mode: the glasses no longer take photos for the phone")
-        config.apply(mapOf(ROBUSTA to on))
-        withTimeoutOrNull(WRITE_MS) { config.state.first { s -> s.busy == null && s.values[ROBUSTA] == on } }
-            ?: log.add("Developer mode: the glasses did not take the change: ${config.state.value.note?.why.orEmpty()}")
+        if (ROBUSTA !in state.params) {
+            if (on) log.add("Developer mode: $ROBUSTA not in glasses params (${state.params.size})")
+            return false
+        }
+        val cachedOn = state.values[ROBUSTA] == true
+        val reportedOn = state.reported[ROBUSTA] == true
+        if (!forceSend && cachedOn == on && (!on || state.reported[ROBUSTA] == null || reportedOn)) return true
+        log.add(
+            if (on) "Developer mode: letting the glasses take photos for the phone (cached=$cachedOn, reported=${state.reported[ROBUSTA]})"
+            else "Developer mode: the glasses no longer take photos for the phone"
+        )
+        val why = withTimeoutOrNull(WRITE_MS) { config.send(mapOf(ROBUSTA to on)) } ?: "timed out"
+        if (why != null) {
+            log.add("Developer mode: the glasses did not take the change: $why")
+            return false
+        }
+        log.add("Developer mode: ROBUSTA=$on sent to the glasses")
+        return true
     }
 
     private companion object {
@@ -336,6 +357,7 @@ class DeveloperMode @Inject constructor(
         const val NOT_FOUND = "NOT_FOUND"
         const val WAKE_MS = 20_000L
         const val LIST_MS = 15_000L
+        const val FAST_SETTLE_MS = 2_500L
         const val SETTLE_MS = 20_000L
         const val READ_MS = 5 * 60_000L
         const val WRITE_MS = 2 * 60_000L

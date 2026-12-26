@@ -200,7 +200,7 @@ class Brain(
                 locale.language == "vi" -> "Kính chưa xác nhận lệnh camera."
                 else -> "The glasses did not confirm the camera command."
             }
-            return@withContext Reply(text, actions = turn.actions)
+            return@withContext Reply(text, turn.remembered, turn.actions, !result.isError)
         }
         val baseCfg = config()
         if (isActiveModelQuery(localQuestion)) {

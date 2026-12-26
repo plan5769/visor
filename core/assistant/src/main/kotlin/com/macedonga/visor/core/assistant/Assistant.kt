@@ -4476,14 +4476,18 @@ class Assistant(
         } finally {
             withContext(NonCancellable) {
                 l.isTtsStreaming = false
-                if (text.isNotEmpty() && turnSeq.get() == turnToken) {
+                if ((text.isNotEmpty() || partner) && turnSeq.get() == turnToken) {
                     val finishedAt = System.currentTimeMillis()
                     l.ttsFinishedAtMs = finishedAt
-                    val silenceWaitMs = if (l.lastAnswerAsked) 7_000L else 5_000L
+                    val silenceWaitMs = when {
+                        text.isEmpty() && !listen -> 250L
+                        l.lastAnswerAsked -> 7_000L
+                        else -> 5_000L
+                    }
                     scope.launch {
                         delay(silenceWaitMs)
                         if (link === l && l.ttsFinishedAtMs == finishedAt && !l.isTtsStreaming && turnSeq.get() == turnToken) {
-                            if (ears?.isActivelyHearingSpeech() != true) {
+                            if ((text.isEmpty() && !listen) || ears?.isActivelyHearingSpeech() != true) {
                                 l.currentPartner?.let(l::end)
                                 ears?.finish()
                             }

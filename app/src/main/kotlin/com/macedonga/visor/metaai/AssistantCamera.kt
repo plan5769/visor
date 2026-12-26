@@ -41,7 +41,32 @@ class AssistantCamera @Inject constructor(
     suspend fun act(action: CameraAction): Boolean = when (action) {
         CameraAction.TAKE_PHOTO -> {
             check(config.config.value.voicePhotos) { VOICE_PHOTOS_OFF }
-            val ok = shutter.photo()
+            val s0 = glassesConfig.state.value
+            if (ROBUSTA in s0.params && s0.values[ROBUSTA] != true && s0.busy == null) {
+                val preWhy = glassesConfig.send(mapOf(ROBUSTA to true))
+                shutter.note("photo: pre-sent ROBUSTA=true (${preWhy ?: "ok"})")
+                kotlinx.coroutines.delay(250)
+            }
+            var ok = shutter.photo(3_500L)
+            if (!ok && connection.state.value.link == LinkState.READY) {
+                val s1 = glassesConfig.state.value
+                shutter.note(
+                    "photo: retry diag params=${s1.params.size} hasRobusta=${ROBUSTA in s1.params} " +
+                        "val=${s1.values[ROBUSTA]} rep=${s1.reported[ROBUSTA]} busy=${s1.busy} unserved=${s1.unserved}"
+                )
+                if (ROBUSTA in s1.params) {
+                    val sendWhy = glassesConfig.send(mapOf(ROBUSTA to true))
+                    shutter.note("photo: re-sent ROBUSTA=true (${sendWhy ?: "ok"})")
+                    if (sendWhy == null) {
+                        kotlinx.coroutines.delay(350)
+                        ok = shutter.photo(3_500L)
+                    }
+                }
+                if (!ok && s1.busy == null && !s1.unserved) {
+                    shutter.note("photo: requesting fresh glasses config report")
+                    glassesConfig.read()
+                }
+            }
             if (!ok && glassesConfig.state.value.values[ROBUSTA] != true) {
                 error("the glasses are not set up for voice photos yet; try again in a minute")
             }
