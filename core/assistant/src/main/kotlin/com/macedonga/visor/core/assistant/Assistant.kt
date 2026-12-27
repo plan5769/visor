@@ -5812,6 +5812,7 @@ class Assistant(
             outSentUs: CompletableDeferred<Long>,
         ): Job = scope.launch(Dispatchers.Default) {
             val l = target.l
+            val mux = l.mux
             val interaction = target.interaction
             val m0 = l.m0
             val s0 = l.s0
@@ -6151,8 +6152,13 @@ class Assistant(
             curIn.close()
             finalMeta = meta
             curMetaDef.complete(meta)
-            val result = curSentDef.await()
-            curEarlyJob.join()
+            val result = try {
+                curSentDef.await()
+            } finally {
+                withContext(NonCancellable) {
+                    withTimeoutOrNull(1_500L) { curEarlyJob.join() }
+                }
+            }
             return if (result >= 0L) result else null
         }
 
