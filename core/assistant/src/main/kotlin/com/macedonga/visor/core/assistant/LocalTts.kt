@@ -202,6 +202,54 @@ internal fun applyPitchShift(samples: FloatArray, pitch: Float): FloatArray {
     }
 }
 
+internal fun removeBoomAndNormalize(samples: FloatArray, rate: Int): Pair<FloatArray, String> {
+    if (samples.size < 4 || rate <= 0) return normalizeForGlasses(samples) to LocalTtsManager.lastGainStats
+    var sum = 0.0
+    for (s in samples) sum += s
+    val mean = (sum / samples.size).toFloat()
+    // Two cascaded 1st-order high-pass filters (~110 Hz) to cut DC offset and sub-bass boom.
+    val rc = (1.0 / (2.0 * kotlin.math.PI * 110.0)).toFloat()
+    val dt = 1f / rate.toFloat()
+    val alpha = rc / (rc + dt)
+    val filtered = FloatArray(samples.size)
+    var x1 = samples[0] - mean
+    var y1 = 0f
+    var y2 = 0f
+    var prevY1 = 0f
+    for (i in samples.indices) {
+        val x = samples[i] - mean
+        y1 = alpha * (y1 + x - x1)
+        y2 = alpha * (y2 + y1 - prevY1)
+        x1 = x
+        prevY1 = y1
+        filtered[i] = y2
+    }
+    var peak = 0f
+    var sq = 0.0
+    for (s in filtered) {
+        val a = kotlin.math.abs(s)
+        if (a > peak) peak = a
+        sq += s.toDouble() * s.toDouble()
+    }
+    val rms = kotlin.math.sqrt(sq / filtered.size).toFloat()
+    if (peak < 0.01f || rms < 1e-4f) {
+        val st = String.format(Locale.US, "rate=%d dc=%.3f pk=%.2f rms=%.3f g=1.00(quiet)", rate, mean, peak, rms)
+        LocalTtsManager.lastGainStats = st
+        return filtered to st
+    }
+    val peakGain = 0.72f / peak
+    val rmsGain = 0.10f / rms
+    val gain = minOf(peakGain, rmsGain).coerceIn(0.4f, 1.65f)
+    val st = String.format(Locale.US, "rate=%d dc=%.3f pk=%.2f rms=%.3f g=%.2f(hpf+rms)", rate, mean, peak, rms, gain)
+    LocalTtsManager.lastGainStats = st
+    val out = FloatArray(filtered.size) { i -> (filtered[i] * gain).coerceIn(-0.90f, 0.90f) }
+    val fadeIn = (rate * 8 / 1000).coerceIn(1, out.size)
+    for (i in 0 until fadeIn) {
+        out[i] = out[i] * (i.toFloat() / fadeIn.toFloat())
+    }
+    return out to st
+}
+
 internal fun normalizeForGlasses(samples: FloatArray): FloatArray {
     if (samples.isEmpty()) return samples
     var peak = 0f
@@ -491,7 +539,8 @@ object LocalTtsManager {
                 val rtf = if (durMs > 0L) genMs.toFloat() / durMs.toFloat() else 0f
                 val statsWithRtf = "$lastSynthStats durMs=$durMs rtf=${String.format(Locale.US, "%.2f", rtf)}"
                 lastSynthStats = statsWithRtf
-                SpeechPcm(applySoftTail(floatToPcm16(normalizeForGlasses(applyPitchShift(samples, safePitch))), rate), rate, gainStats = lastGainStats, synthStats = statsWithRtf).also { pcm ->
+                val (cleaned, gainStats) = removeBoomAndNormalize(applyPitchShift(samples, safePitch), rate)
+                SpeechPcm(applySoftTail(floatToPcm16(cleaned), rate), rate, gainStats = gainStats, synthStats = statsWithRtf).also { pcm ->
                     if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] = pcm }
                 }
             }
