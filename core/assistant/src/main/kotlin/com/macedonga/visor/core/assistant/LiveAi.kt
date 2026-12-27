@@ -63,6 +63,12 @@ interface LiveAiCamera {
 
     /** True once frames come. */
     val frames: Flow<Boolean>
+
+    /** Non-null failure code when the camera stream fails to start, null otherwise. */
+    val failure: Flow<String?> get() = kotlinx.coroutines.flow.emptyFlow()
+
+    /** Current glasses thermal health reported during streaming (e.g. NORMAL, SEVERE, CRITICAL). */
+    val thermal: Flow<String?> get() = kotlinx.coroutines.flow.emptyFlow()
 }
 
 /** Where a Live AI session has got to. */
@@ -111,6 +117,8 @@ internal class LiveAi(
     @Volatile internal var hsActive = false
         private set
     @Volatile private var routeOwnerId = ""
+    @Volatile private var yieldBtMicForCamera = false
+    @Volatile private var hfpRouteActive = false
     private val micRouteLock = Any()
     private val earlyPcm = ArrayDeque<ShortArray>()
 
@@ -236,6 +244,10 @@ internal class LiveAi(
             delay(MANUAL_MIC_FALLBACK_MS)
             var tryBt = true
             while (scope.isActive && active && manual && interaction == id) {
+                if (yieldBtMicForCamera) {
+                    delay(120L)
+                    continue
+                }
                 if (lastS0MicAtMs > 0L && System.currentTimeMillis() - lastS0MicAtMs < S0_IDLE_FALLBACK_MS) {
                     delay(400L)
                     continue
@@ -498,6 +510,7 @@ internal class LiveAi(
                 if (modeOk && routed) {
                     routeOwnerId = id
                     ownsRoute = true
+                    hfpRouteActive = true
                     usingCommAudio = true
                 } else {
                     runCatching { am.clearCommunicationDevice() }
@@ -515,6 +528,7 @@ internal class LiveAi(
                         runCatching { am.clearCommunicationDevice() }
                         runCatching { am.mode = prevMode }
                         routeOwnerId = ""
+                        hfpRouteActive = false
                     }
                 }
             }
@@ -592,6 +606,11 @@ internal class LiveAi(
             var peak = 0
             var fed = 0
             while (scope.isActive && active && manual && interaction == id) {
+                if (ownsRoute && yieldBtMicForCamera) {
+                    host.note("Live AI mic: yielding HFP/SCO route for camera startup")
+                    result = MIC_RETRY
+                    break
+                }
                 if (!ownsRoute && lastS0MicAtMs > 0L && System.currentTimeMillis() - lastS0MicAtMs < S0_IDLE_FALLBACK_MS) {
                     break
                 }
@@ -787,7 +806,28 @@ internal class LiveAi(
     }
 
     /** The glasses ended it, or the link went: stop listening and close the camera. */
+    /** Temporarily release the glasses' HFP/SCO call mic so the app manager grants priority to camera startup. */
+    suspend fun pauseHfpForCamera(reason: String, waitMs: Long = 1_200L) {
+        if (!active || !manual) return
+        yieldBtMicForCamera = true
+        host.note("Live AI: yielding HFP/SCO mic for camera ($reason)")
+        val deadline = System.currentTimeMillis() + waitMs
+        while ((hfpRouteActive || usingCommAudio) && System.currentTimeMillis() < deadline) {
+            delay(40L)
+        }
+        delay(250L)
+    }
+
+    /** Re-acquire the glasses' HFP/SCO call mic after camera startup settles. */
+    fun resumeHfpAfterCamera(reason: String) {
+        if (!yieldBtMicForCamera) return
+        yieldBtMicForCamera = false
+        host.note("Live AI: resuming HFP/SCO mic ($reason)")
+    }
+
     fun end(why: String, returnToConversation: Boolean = true) {
+        yieldBtMicForCamera = false
+        hfpRouteActive = false
         val wasActive = active
         val wasManual = manual
         val prevInteraction = interaction

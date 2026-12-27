@@ -588,7 +588,7 @@ class LiveStream(
         _status.value = LiveStatus(LivePhase.WIFI)
         _since.value = 0
         supported = null
-        outputs.onStreamStarted()
+        outputs.onStreamStarted(lightweight = liveAi)
         wanted = true
         // Before the run: a run that fails at once cancels this watchdog, not the last one.
         watchdog?.cancel()
@@ -649,13 +649,26 @@ class LiveStream(
         val code = withTimeoutOrNull(APP_START_MS) { started.await() }
         say(if (code == null) "No answer from the app manager in ${APP_START_MS / 1000} s, going on" else "App manager: ${SnApp.words(code)}")
 
-        say("Session settings: ${p.session.label}")
-        send { it.sendOnService(SVC_MEDIA_STREAMING_CONTROL, StreamType.SESSION_SETTINGS, sessionSettings(p.session.id, 30, 600, bypassDonCheck = true, allowOcr = p.liveAi)) }
-
         // A restart asks for what the pilot had reached, not what the stream began with.
         val r = _rung.value ?: Rung(p.quality, p.bitrate, p.frameRate)
-        var configured = configure(r, if (p.liveAi) 0 else 1)
-        val videoAbort = controlAbortCode.get()
+        if (p.overWifi && p.liveAi) delay(150L)
+        var configured: StreamAnswer? = null
+        var videoAbort = 0
+        val controlTries = if (p.overWifi && p.liveAi) 2 else 1
+        for (attempt in 1..controlTries) {
+            controlAbortCode.set(0)
+            say("Session settings: ${p.session.label}" + if (attempt > 1) " (retry)" else "")
+            send { it.sendOnService(SVC_MEDIA_STREAMING_CONTROL, StreamType.SESSION_SETTINGS, sessionSettings(p.session.id, 30, 600, bypassDonCheck = true, allowOcr = p.liveAi)) }
+            configured = configure(r, if (p.liveAi) 0 else 1)
+            videoAbort = controlAbortCode.get()
+            if (videoAbort == 0) break
+            if (attempt < controlTries && (videoAbort == 0xC001 || videoAbort == 0xC002)) {
+                say("Stream control 0x%04x right after Wi-Fi join; settling 350ms".format(java.util.Locale.ROOT, videoAbort))
+                delay(350L)
+                continue
+            }
+            break
+        }
         if (videoAbort != 0) {
             say("Stream control refused (status 0x%04x); stopping without waiting".format(java.util.Locale.ROOT, videoAbort))
             failUnlessRestarting(LiveProblem.SESSION_FAILED)
@@ -714,7 +727,8 @@ class LiveStream(
             }
             val now = System.currentTimeMillis()
             val last = receiver.lastFrameAt
-            if (last > startedAt && _status.value.phase != LivePhase.RUNNING && now - last < 2_000) {
+            val freshMs = if (params?.liveAi == true) 4_000L else 2_000L
+            if (last > startedAt && _status.value.phase != LivePhase.RUNNING && now - last < freshMs) {
                 _status.value = LiveStatus(LivePhase.RUNNING)
                 if (_since.value == 0L) _since.value = now
             }
@@ -732,7 +746,7 @@ class LiveStream(
             }
             val why = when {
                 _wifiLost.value -> "the Wi-Fi link dropped"
-                last > startedAt && now - last > 4_000 -> "no video for ${(now - last) / 1000} s"
+                last > startedAt && now - last > (if (params?.liveAi == true) 8_000L else 4_000L) -> "no video for ${(now - last) / 1000} s"
                 recovering && commandedAt > startedAt && now - commandedAt > NO_VIDEO_MS -> "the restart brought no video"
                 recovering && commandedAt < startedAt -> "the restart did not get the stream going"
                 else -> null

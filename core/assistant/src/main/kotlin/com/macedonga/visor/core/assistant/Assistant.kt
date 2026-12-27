@@ -5,6 +5,8 @@ import com.macedonga.visor.core.connection.isDeviceStateType
 import com.macedonga.visor.core.session.ServiceData
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.merge
 import android.content.Context
 import android.content.pm.PackageManager
@@ -292,11 +294,15 @@ class Assistant(
     @Volatile private var activeLivePlayout: LiveAudioPlayout? = null
 
     private val cameraOnPhrase = Regex(
-        """(?:(?:안경\s*)?(?:카메라|비전|캠)\s*(?:을|를)?\s*(?:좀\s*)?(?:켜\s*(?:주세요|줘요|줘|줄래|봐\s*줘|봐\s*라|봐\s*요|봐|라고|라|요|자)|켜(?=$|[\s.!?,~])|키\s*(?:줘|자)|온(?=$|[\s.!?,~])|on\b|시작|보여\s*줘)|화면\s*(?:을|를)?\s*(?:좀\s*)?(?:보여\s*줘|봐\s*줘)|(?:turn\s+on\s+(?:the\s+)?camera|camera\s+on|enable\s+camera))""",
+        """(?:(?:안경\s*)?(?:카메라|비전|캠|화면\s*공유|시야\s*공유)\s*(?:을|를)?\s*(?:좀\s*)?(?:켜\s*(?:주세요|줘요|줘|줄래|봐\s*줘|봐\s*라|봐\s*요|봐|라고|라|요|자)|켜(?=$|[\s.!?,~])|키\s*(?:줘|자)|온(?=$|[\s.!?,~])|on\b|시작|보여\s*줘)|화면\s*(?:을|를)?\s*(?:좀\s*)?(?:보여\s*줘|봐\s*줘|공유\s*해\s*줘|공유)|(?:turn\s+on\s+(?:the\s+)?camera|camera\s+on|enable\s+camera|share\s+(?:my\s+)?(?:view|camera|screen)))""",
         RegexOption.IGNORE_CASE,
     )
     private val cameraOffPhrase = Regex(
-        """(?:(?:안경\s*)?(?:카메라|비전|캠)\s*(?:을|를)?\s*(?:좀\s*)?(?:꺼\s*(?:주세요|줘요|줘|줄래|라고|라|요|자)|꺼(?=$|[\s.!?,~])|끄\s*(?:자|고)|오프|off\b|종료|중지|닫아\s*줘|닫아)|(?:turn\s+off\s+(?:the\s+)?camera|camera\s+off|disable\s+camera))""",
+        """(?:(?:안경\s*)?(?:카메라|비전|캠|화면\s*공유|시야\s*공유)\s*(?:을|를)?\s*(?:좀\s*)?(?:꺼\s*(?:주세요|줘요|줘|줄래|라고|라|요|자)|꺼(?=$|[\s.!?,~])|끄\s*(?:자|고)|오프|off\b|종료|중지|닫아\s*줘|닫아)|(?:turn\s+off\s+(?:the\s+)?camera|camera\s+off|disable\s+camera|stop\s+sharing))""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val visionLiveStartPhrase = Regex(
+        """(?:(?:화면\s*공유|시야\s*공유|카메라|비전)\s*(?:으로\s*)?라이브(?:\s*모드|\s*에이아이|\s*ai)?\s*(?:켜|키|시작|실행)|라이브\s*(?:화면\s*공유|시야\s*공유|카메라|비전)\s*(?:켜|키|시작|실행)|(?:start\s+)?live\s+(?:vision|camera|screen\s*share))""",
         RegexOption.IGNORE_CASE,
     )
     private val visualQueryPhrase = Regex(
@@ -311,13 +317,19 @@ class Assistant(
             say("Action button gesture ignored: $gesture (live=${liveAi.active})")
             return
         }
-        val session = activeLiveSession
-        if (!liveAi.active || _translateMode.value || session == null) {
-            say("Action button ignored outside Live AI (active=${liveAi.active}, translate=${_translateMode.value}, session=${session != null})")
-            return
-        }
         val now = System.currentTimeMillis()
         if (now - lastActionToggleMs < 600L) return
+        val session = activeLiveSession
+        if (!liveAi.active || _translateMode.value || session == null) {
+            if (gesture == "LONG_PRESS_UP" && !_translateMode.value && !liveAi.active) {
+                lastActionToggleMs = now
+                say("Action button LONG_PRESS_UP outside Live AI -> starting hands-free Live AI with vision")
+                startManualLiveAi("action button vision", withVision = true)
+            } else {
+                say("Action button ignored outside Live AI (gesture=$gesture, active=${liveAi.active}, translate=${_translateMode.value}, session=${session != null})")
+            }
+            return
+        }
         lastActionToggleMs = now
         if (liveCameraOn) {
             turnOffLiveCamera("action button")
@@ -333,6 +345,28 @@ class Assistant(
         runCatching { playToneCue(playout, freqs, isError = false) }
     }
 
+    private val cameraOpGate = kotlinx.coroutines.sync.Mutex()
+
+    /** Wait for a live frame or immediate stream failure, without a blind 30s stall. */
+    private suspend fun awaitCameraReadyOrFail(timeoutMs: Long, isReady: suspend () -> Boolean): String? {
+        val failureSignal = CompletableDeferred<String>()
+        val failWatch = scope.launch {
+            val err = camera.failure.filterNotNull().first()
+            failureSignal.complete(err)
+        }
+        try {
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < deadline) {
+                if (isReady()) return null
+                if (failureSignal.isCompleted) return failureSignal.getCompleted()
+                delay(250L)
+            }
+            return "TIMEOUT_${timeoutMs / 1000}S"
+        } finally {
+            failWatch.cancel()
+        }
+    }
+
     private fun turnOnLiveCamera(reason: String, explicit: Boolean = true) {
         if (!liveAi.active || _translateMode.value) return
         val session = activeLiveSession ?: run {
@@ -340,52 +374,58 @@ class Assistant(
             return
         }
         if (liveCameraOn && liveCameraJob?.isActive == true) {
-            say("Live AI camera on ($reason): Wi-Fi Direct stream already starting")
+            say("Live AI camera on ($reason): Live AI vision already active/starting")
             return
         }
         val wasOn = liveCameraOn
         liveCameraOn = true
         liveCameraJob?.cancel()
         liveCameraJob = scope.launch {
-            if (session.sendFrameNow()) {
-                if (!wasOn) playCameraToggleTone(on = true)
-                say("Live AI camera ON ($reason): streaming active Wi-Fi Live view frames")
-                if (explicit) {
-                    session.sendContextNote("[System] Camera is now ON. Live frames are arriving from the active Wi-Fi Live view.")
-                }
-                return@launch
-            }
-            say("Live AI camera ON ($reason): starting Wi-Fi Direct Live AI stream (MMAI_LIVE)")
-            if (explicit) {
-                session.sendContextNote("[System] Starting the glasses' Wi-Fi Direct live camera stream now; wait briefly for video frames.")
-            }
-            camera.on()
-            val deadline = System.currentTimeMillis() + 30_000L
-            var sent = false
-            while (liveCameraOn && liveAi.active && !_translateMode.value && activeLiveSession === session && System.currentTimeMillis() < deadline) {
+            var ready = false
+            var failReason: String? = null
+            cameraOpGate.lock()
+            try {
                 if (session.sendFrameNow()) {
-                    sent = true
-                    break
+                    ready = true
+                    say("Live AI camera ON ($reason): streaming active Wi-Fi frames")
+                } else {
+                    say("Live AI camera ON ($reason): yielding HFP mic -> starting headless 1fps Wi-Fi stream")
+                    liveAi.pauseHfpForCamera(reason)
+                    try {
+                        camera.on()
+                        failReason = awaitCameraReadyOrFail(20_000L) {
+                            !liveCameraOn || !liveAi.active || _translateMode.value || activeLiveSession !== session || session.sendFrameNow()
+                        }
+                        ready = failReason == null && liveCameraOn && liveAi.active && !_translateMode.value && activeLiveSession === session
+                    } finally {
+                        liveAi.resumeHfpAfterCamera(if (ready) "camera ready" else "camera ${failReason ?: "cancelled"}")
+                    }
                 }
-                delay(350L)
+            } finally {
+                cameraOpGate.unlock()
             }
-            if (sent && liveCameraOn && liveAi.active && activeLiveSession === session) {
+
+            if (ready && liveCameraOn && liveAi.active && activeLiveSession === session) {
                 if (!wasOn) playCameraToggleTone(on = true)
-                say("Live AI camera ON ($reason): Wi-Fi Direct Live AI frames streaming")
+                say("Live AI camera ON ($reason): headless 1fps Wi-Fi vision streaming (continuous until OFF or thermal SEVERE)")
                 if (explicit) {
                     session.sendContextNote("[System] Camera is now ON. Live video frames are arriving from the glasses.")
                 }
-                delay(45_000L)
-                if (liveCameraOn && liveAi.active && activeLiveSession === session) {
-                    turnOffLiveCamera("thermal auto-off 45s")
+                // Keep streaming continuously until user turns it off or glasses hit SEVERE/CRITICAL thermal state.
+                camera.thermal.collect { health ->
+                    if (!liveCameraOn || !liveAi.active || activeLiveSession !== session) return@collect
+                    if (health == "SEVERE" || health == "CRITICAL") {
+                        say("Live AI camera thermal protection triggered ($health)")
+                        turnOffLiveCamera("thermal protection: $health")
+                    }
                 }
             } else if (liveCameraOn && liveAi.active && activeLiveSession === session) {
                 liveCameraOn = false
                 camera.off()
-                say("Live AI camera ON ($reason): Live AI stream did not deliver frames in 30s")
+                say("Live AI camera ON ($reason) failed: ${failReason ?: "NO_FRAMES"}")
                 if (explicit) {
                     activeLivePlayout?.let { playToneCue(it, intArrayOf(440, 311), isError = true) }
-                    session.sendContextNote("[System] Could not start the live video stream over Wi-Fi Direct. Do NOT call take_photo or record_video; tell the user live video could not start, and use look_at_view only when asked what is in front of them.")
+                    session.sendContextNote("[System] Could not start the live video stream over Wi-Fi Direct (${failReason ?: "NO_FRAMES"}). Do NOT call take_photo or record_video; tell the user live video could not start.")
                 }
             }
         }
@@ -461,26 +501,44 @@ class Assistant(
                 if (pending === waiting) pending = null
             }
         }
-        if (!liveAi.active) return null
-        val startedHere = !liveCameraOn
-        say("Live AI photo: falling back to one-shot Live AI stream frame (oneshot=$startedHere)")
-        if (startedHere) camera.on()
+        cameraOpGate.lock()
         try {
-            val deadline = System.currentTimeMillis() + 15_000L
-            while (liveAi.active && System.currentTimeMillis() < deadline) {
-                runCatching { liveFrame() }.getOrNull()?.let { frame ->
+            if (!liveAi.active) return null
+            runCatching { liveFrame() }.getOrNull()?.let { frame ->
+                say("Live AI photo: grabbed live Wi-Fi frame (${frame.size / 1000} KB)")
+                return toModelJpeg(frame, maxSide = 512, quality = 70) ?: frame
+            }
+            val startedHere = !liveCameraOn
+            say("Live AI photo: falling back to one-shot headless stream (oneshot=$startedHere)")
+            var captured: ByteArray? = null
+            if (startedHere) liveAi.pauseHfpForCamera("one-shot")
+            try {
+                camera.on()
+                val err = awaitCameraReadyOrFail(18_000L) {
+                    if (!liveAi.active) return@awaitCameraReadyOrFail true
+                    val frame = runCatching { liveFrame() }.getOrNull()
+                    if (frame != null) {
+                        captured = frame
+                        true
+                    } else {
+                        false
+                    }
+                }
+                captured?.let { frame ->
                     say("Live AI photo: captured one-shot Wi-Fi frame (${frame.size / 1000} KB)")
                     return toModelJpeg(frame, maxSide = 512, quality = 70) ?: frame
                 }
-                delay(250L)
+                say("Live AI photo: one-shot capture failed (${err ?: "CANCELLED"})")
+                return null
+            } finally {
+                if (startedHere && !liveCameraOn) {
+                    camera.off()
+                    say("Live AI photo: one-shot camera.off() requested")
+                }
+                if (startedHere) liveAi.resumeHfpAfterCamera("one-shot done")
             }
-            say("Live AI photo: one-shot Live AI stream capture timed out after 15s")
-            return null
         } finally {
-            if (startedHere && !liveCameraOn) {
-                camera.off()
-                say("Live AI photo: one-shot camera.off() requested")
-            }
+            cameraOpGate.unlock()
         }
     }
 
@@ -795,7 +853,7 @@ class Assistant(
         val cleaned = withoutWakeWord(text).trim()
         if (cleaned.isEmpty()) return false
         if (isLiveExitCommand(cleaned)) return false
-        return isLiveStartCommand(cleaned) || isTranslateStartCommand(cleaned) || parseTranslateTarget(text) != null
+        return isLiveStartCommand(cleaned) || visionLiveStartPhrase.containsMatchIn(cleaned) || isTranslateStartCommand(cleaned) || parseTranslateTarget(text) != null
     }
 
     private fun handleLiveAiVoiceTrigger(l: Link, interaction: String, rawWords: String) {
@@ -841,8 +899,13 @@ class Assistant(
                 }
                 kotlinx.coroutines.delay(150)
                 if (translateEpoch.get() != myEpoch) return@launch
-                val why = if (translateLang != null) "translate: $rawWords" else "voice: $rawWords"
-                liveAi.startManual(spoken(l), why)
+                val withVision = translateLang == null && visionLiveStartPhrase.containsMatchIn(cleanedWords)
+                val why = if (translateLang != null) "translate: $rawWords" else if (withVision) "voice vision: $rawWords" else "voice: $rawWords"
+                if (withVision) {
+                    startManualLiveAi(why, withVision = true)
+                } else {
+                    liveAi.startManual(spoken(l), why)
+                }
             } finally {
                 if (translateEpoch.get() == myEpoch) liveModeSwitching = false
             }
@@ -850,14 +913,19 @@ class Assistant(
     }
 
     /** Manually start Live AI from the app UI without waiting for glasses mode 2. */
-    fun startManualLiveAi(reason: String = "manual") {
-        if (liveAi.active && liveAi.manual && !_translateMode.value && reason.startsWith("voice")) return
+    fun startManualLiveAi(reason: String = "manual", withVision: Boolean = false) {
+        if (liveAi.active && liveAi.manual && !_translateMode.value && reason.startsWith("voice")) {
+            if (withVision && !liveCameraOn) turnOnLiveCamera(reason)
+            return
+        }
         val wasActive = liveAi.active
         val myEpoch = translateEpoch.incrementAndGet()
         translateTargetLang = null
         activeTranslateLang = null
         _translateMode.value = false
         liveCameraOn = false
+        liveCameraJob?.cancel()
+        liveCameraJob = null
         activeLiveSession = null
         activeLivePlayout = null
         val l = link
@@ -869,6 +937,42 @@ class Assistant(
         if (wasActive) {
             liveModeSwitching = true
             liveAi.end("switching to Live AI", returnToConversation = false)
+        } else {
+            liveModeSwitching = false
+        }
+        if (withVision) {
+            // Vision-First startup: claim Wi-Fi camera stream BEFORE opening HFP call mic to avoid priority refusal.
+            scope.launch {
+                try {
+                    if (wasActive) kotlinx.coroutines.delay(250)
+                    if (translateEpoch.get() != myEpoch) return@launch
+                    say("Live AI Vision-First ($reason): starting headless 1fps camera before HFP mic")
+                    camera.on()
+                    val camErr = awaitCameraReadyOrFail(16_000L) {
+                        translateEpoch.get() != myEpoch || runCatching { liveFrame() }.getOrNull() != null
+                    }
+                    if (translateEpoch.get() != myEpoch) return@launch
+                    if (camErr == null) {
+                        say("Live AI Vision-First ($reason): camera frames ready -> opening Live AI voice session")
+                    } else {
+                        say("Live AI Vision-First ($reason): camera did not start ($camErr) -> continuing voice-only")
+                        camera.off()
+                    }
+                    liveAi.startManual(l?.let(::spoken) ?: locale, reason)
+                    if (camErr == null) {
+                        val waitSessionUntil = System.currentTimeMillis() + 8_000L
+                        while (translateEpoch.get() == myEpoch && activeLiveSession == null && System.currentTimeMillis() < waitSessionUntil) {
+                            delay(150L)
+                        }
+                        if (translateEpoch.get() == myEpoch && activeLiveSession != null) {
+                            turnOnLiveCamera("vision-first: $reason", explicit = true)
+                        }
+                    }
+                } finally {
+                    if (translateEpoch.get() == myEpoch) liveModeSwitching = false
+                }
+            }
+        } else if (wasActive) {
             scope.launch {
                 try {
                     kotlinx.coroutines.delay(150)
@@ -879,7 +983,6 @@ class Assistant(
                 }
             }
         } else {
-            liveModeSwitching = false
             liveAi.startManual(l?.let(::spoken) ?: locale, reason)
         }
     }

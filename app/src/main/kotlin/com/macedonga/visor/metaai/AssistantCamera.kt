@@ -38,6 +38,14 @@ class AssistantCamera @Inject constructor(
 
     override val frames: Flow<Boolean> = live.status.map { it.phase == LivePhase.RUNNING }.distinctUntilChanged()
 
+    override val failure: Flow<String?> = live.status
+        .map { if (it.phase == LivePhase.FAILED) it.problem?.name ?: "FAILED" else null }
+        .distinctUntilChanged()
+
+    override val thermal: Flow<String?> = kotlinx.coroutines.flow.combine(live.device, live.health) { d, h ->
+        d?.thermal?.health ?: h.thermal
+    }.distinctUntilChanged()
+
     suspend fun act(action: CameraAction): Boolean = when (action) {
         CameraAction.TAKE_PHOTO -> {
             check(config.config.value.voicePhotos) { VOICE_PHOTOS_OFF }

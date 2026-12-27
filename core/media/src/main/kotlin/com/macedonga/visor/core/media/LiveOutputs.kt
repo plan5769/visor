@@ -43,6 +43,7 @@ class LiveOutputs(private val context: Context, private val albums: Albums) {
     private val _saved = MutableStateFlow<Uri?>(null)
     val saved: StateFlow<Uri?> = _saved.asStateFlow()
 
+    @Volatile private var lightweight = false
     @Volatile private var mp4: Mp4Recording? = null
     @Volatile var config: ByteArray? = null
         private set
@@ -55,6 +56,7 @@ class LiveOutputs(private val context: Context, private val albums: Albums) {
     }
 
     fun onAudioFormat(format: AacFormat) {
+        if (lightweight) return
         if (aac?.asc?.contentEquals(format.asc) == true) return
         aac = format
         synchronized(this) {
@@ -76,11 +78,13 @@ class LiveOutputs(private val context: Context, private val albums: Albums) {
     fun onVideo(input: VideoFrame) {
         val frame = VideoFrame(input.seq, rebase(input.ptsUs), input.data, input.arrivedNs, input.codec)
         replay.add(frame)
+        if (lightweight) return
         mp4?.let { r -> runCatching { synchronized(r) { r.video(frame) } } }
         broadcast.video(frame)
     }
 
     fun onAudio(input: AudioPacket) {
+        if (lightweight) return
         val packet = AudioPacket(input.ptsUs + shift, input.data)
         replay.add(packet)
         mp4?.let { r -> runCatching { synchronized(r) { r.audio(packet) } } }
@@ -177,7 +181,8 @@ class LiveOutputs(private val context: Context, private val albums: Albums) {
     }
 
     /** A new stream: the ring starts empty. */
-    fun onStreamStarted() {
+    fun onStreamStarted(lightweight: Boolean = false) {
+        this.lightweight = lightweight
         replay.clear()
     }
 
