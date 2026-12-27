@@ -244,9 +244,7 @@ class Assistant(
             translateTargetLang = null
             activeTranslateLang = null
             _translateMode.value = false
-            liveCameraOn = false
-            liveCameraJob?.cancel()
-            liveCameraJob = null
+            resetLiveCameraState()
             activeLiveSession = null
             activeLivePlayout = null
             val l = link
@@ -473,6 +471,16 @@ class Assistant(
                 }
             }
         }
+    }
+
+    private fun resetLiveCameraState() {
+        liveCameraOn = false
+        liveCameraJob?.cancel()
+        liveCameraJob = null
+        _liveCameraActive.value = false
+        _liveCameraStarting.value = false
+        _liveCameraThrottled.value = false
+        latestCameraThermal = null
     }
 
     private fun turnOffLiveCamera(reason: String) {
@@ -924,7 +932,7 @@ class Assistant(
         translateTargetLang = translateLang
         activeTranslateLang = translateLang
         _translateMode.value = translateLang != null
-        liveCameraOn = false
+        resetLiveCameraState()
         activeLiveSession = null
         activeLivePlayout = null
         val label = if (translateLang != null) "실시간 통역 시작 (자동 → 한국어)" else "Live AI 시작"
@@ -1048,7 +1056,7 @@ class Assistant(
         translateTargetLang = fixedLang
         activeTranslateLang = fixedLang
         _translateMode.value = true
-        liveCameraOn = false
+        resetLiveCameraState()
         activeLiveSession = null
         activeLivePlayout = null
         val l = link
@@ -3317,7 +3325,7 @@ class Assistant(
             return null
         }
         val protocol = liveProtocolFor(provider, chosenLiveCfg.effectiveLiveModel)
-        liveCameraOn = false
+        resetLiveCameraState()
         val hasCamera = chosenLiveCfg.vision && provider != Provider.GROK
         val capturePhoto: (suspend () -> ByteArray?)? = if (hasCamera) {
             { captureLivePhoto() }
