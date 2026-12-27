@@ -988,14 +988,29 @@ class Assistant(
             }
             return true
         }
-        val isMultilingualExit = _translateMode.value && Regex(
-            "(stop|exit|end|quit)\\s+(translat\\w*|interpret\\w*)|通訳(を)?(終了|やめて|止めて|オフ)|停止翻译|结束翻译|退出翻译",
-            RegexOption.IGNORE_CASE,
-        ).containsMatchIn(cleaned)
-        if ((isLiveExitCommand(cleaned) && (!_translateMode.value || TRANSLATE_EXPLICIT_EXIT.containsMatchIn(cleaned))) || isMultilingualExit) {
+        val cleanedNoTail = cleaned.trimEnd('.', '!', '?', ',', '~', '。', '？', '！', ' ')
+        val lastClause = cleanedNoTail
+            .substringAfterLast('.').substringAfterLast('?').substringAfterLast('!')
+            .substringAfterLast('。').substringAfterLast('？').substringAfterLast('！')
+            .trim()
+        val isTranslateExit = _translateMode.value && (
+            Regex(
+                """(?:(?:실시간\s*)?(?:통\s*역|번\s*역)\s*(?:모드)?\s*(?:을|를|도)?[,\s]*(?:그만(?:\s*(?:해(?:\s*(?:줘|주세요|요))?|하자|할게|둬))?|종료(?:\s*(?:해(?:\s*(?:줘|주세요|요))?|합니다|할게|하자|요))?|끝내(?:\s*(?:줘|주세요|요))?|끝|중지(?:\s*(?:해(?:\s*(?:줘|주세요|요))?))?|멈춰(?:\s*(?:줘|주세요|요))?|꺼(?:\s*(?:줘|주세요|요))?|끄기|끄자|오프|stop|off)|(?:stop|exit|end|quit)\s+(?:translat\w*|interpret\w*)|通訳(?:を)?(?:終了|やめて|止めて|オフ)|停止翻译|结束翻译|退出翻译)[.!?,~。？！\s]*$""",
+                RegexOption.IGNORE_CASE,
+            ).containsMatchIn(cleaned) ||
+                Regex(
+                    """^(?:종료(?:\s*(?:해(?:\s*(?:줘|주세요|요))?|합니다|할게|하자|요))?|그만(?:\s*(?:해(?:\s*(?:줘|주세요|요))?|하자|할게|둬))?|끝내(?:\s*(?:줘|주세요|요))?|중지(?:\s*(?:해(?:\s*(?:줘|주세요|요))?))?|멈춰(?:\s*(?:줘|주세요|요))?|대화\s*모드(?:로)?)$""",
+                    RegexOption.IGNORE_CASE,
+                ).let { it.matches(cleanedNoTail) || it.matches(lastClause) }
+            )
+        if ((isLiveExitCommand(cleaned) && (!_translateMode.value || TRANSLATE_EXPLICIT_EXIT.containsMatchIn(cleaned))) || isTranslateExit) {
             say("Live AI voice exit matched: \"$cleaned\"")
             scope.launch { stopLiveAi("stopped by voice: $cleaned") }
             return true
+        }
+        // Do not lock lastCommandTurn on a bare mode noun ("통역", "라이브 모드") while streaming deltas before "종료"/"꺼줘".
+        if ((liveAi.active || _translateMode.value) && Regex("""^(?:실시간\s*)?(?:통\s*역|번\s*역|라이브)(?:\s*모드)?[.!?,~。？！\s]*$""", RegexOption.IGNORE_CASE).matches(cleaned)) {
+            return false
         }
         val parsedLang = parseTranslateTarget(text)
         val targetLang = when {
