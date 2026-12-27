@@ -3,9 +3,6 @@
 package com.macedonga.visor.dat
 
 import android.content.Context
-import com.macedonga.visor.band.BandLink
-import com.macedonga.visor.band.Bands
-import com.macedonga.visor.band.ManifestInstall
 import com.macedonga.visor.core.connection.GlassesConnection
 import com.macedonga.visor.core.connection.productId
 import com.macedonga.visor.core.identity.ConstellationManifest
@@ -37,8 +34,6 @@ class Manifests @Inject constructor(
     private val store: ToolkitStore,
     private val identities: IdentityStore,
     private val provisioner: Provisioner,
-    private val bands: Bands,
-    private val bandLink: BandLink,
     private val sync: ManifestSync,
     private val log: EventLog,
 ) {
@@ -46,12 +41,7 @@ class Manifests @Inject constructor(
     fun devices(serial: String, address: String, build: String): List<ConstellationManifest.Device> {
         val key = identities.load(serial)?.devicePublicKey ?: return emptyList()
         val product = productId(build) ?: throw KitException(ErrorCode.UNSUPPORTED, "Visor does not know these glasses' model.", reason = "unknown_model")
-        val glasses = ConstellationManifest.Device(key, ConstellationManifest.vendorData(product), address, address)
-        val withBands = bands.all.value.filter { it.glasses == serial }.mapNotNull { band ->
-            val bandKey = band.publicKey?.let(::rawPublicKey) ?: return@mapNotNull null
-            ConstellationManifest.Device(bandKey, ConstellationManifest.vendorData(BAND_PRODUCT), "", band.address)
-        }
-        return listOf(glasses) + withBands
+        val glasses = ConstellationManifest.Device(key, ConstellationManifest.vendorData(product), address, address)        return listOf(glasses)
     }
 
     /** Reads the glasses' receipt key when Visor has none: a change of owner with the same key, about a second. */
@@ -82,14 +72,6 @@ class Manifests @Inject constructor(
         val version = installed.version + 1
         val app = ConstellationManifest.App(store.appKey().second, context.packageName)
         val manifest = ConstellationManifest.build(authority.first, authority.second, devices, listOf(app), version, group)
-        if (bands.all.value.any { it.glasses == serial }) {
-            when (val done = runCatching { bandLink.installManifest(authority.second, manifest) }.getOrNull()) {
-                null, ManifestInstall.NoService -> throw KitException(ErrorCode.FAILED, "The band did not answer.", reason = BAND_AWAY)
-                // The Meta app does not ask either: the Display connecting to the band is the proof.
-                ManifestInstall.Unconfirmed -> Unit
-                is ManifestInstall.Held -> if (done.version != version) {
-                    throw KitException(ErrorCode.FAILED, "The band did not take Visor's manifest (it holds version ${done.version}).")
-                }
             }
         }
         val now = sync.install(authority.second, manifest)

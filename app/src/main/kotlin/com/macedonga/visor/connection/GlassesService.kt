@@ -20,7 +20,6 @@ import androidx.annotation.StringRes
 import androidx.core.content.ContextCompat
 import com.macedonga.visor.MainActivity
 import com.macedonga.visor.R
-import com.macedonga.visor.band.BandLink
 import com.macedonga.visor.dat.ManifestSync
 import com.macedonga.visor.core.assistant.Assistant
 import com.macedonga.visor.core.assistant.AssistantConfigStore
@@ -88,10 +87,8 @@ class GlassesService : Service() {
     lateinit var contacts: PhoneContacts
 
     @Inject
-    lateinit var sharing: PhoneSharing
 
     @Inject
-    lateinit var navigation: Navigation
 
     @Inject
     lateinit var kind: LinkKind
@@ -141,7 +138,6 @@ class GlassesService : Service() {
 
     // Injected so a Display's band is linked while the service runs.
     @Inject
-    lateinit var band: BandLink
 
     // Injected so the glasses get Visor's manifest again whenever they connect holding another.
     @Inject

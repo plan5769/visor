@@ -88,9 +88,6 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.macedonga.visor.R
-import com.macedonga.visor.band.BandErrand
-import com.macedonga.visor.band.BandLink
-import com.macedonga.visor.band.BandPair
 import com.macedonga.visor.connection.GlassesService
 import com.macedonga.visor.core.connection.GlassesConnection
 import com.macedonga.visor.core.connection.GlassesTarget
@@ -145,7 +142,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** The setup's pages, in order. */
-enum class Page { WELCOME, ACCESS, LOGIN, PAIRING, LINKING, BAND }
+enum class Page { WELCOME, ACCESS, LOGIN, PAIRING, LINKING }
 
 /** What the setup asks of the phone, in order. Nearby Wi-Fi goes with nearby devices: Android asks for both at once. */
 private val ASKED = listOf(Need.NEARBY, Need.NOTIFY, Need.LISTENER, Need.CONTACTS, Need.MIC, Need.LOCATION, Need.LOCATION_ALWAYS)
@@ -158,8 +155,6 @@ class OnboardingViewModel @Inject constructor(
     private val nearby: NearbyGlasses,
     private val store: IdentityStore,
     private val connection: GlassesConnection,
-    val bandPair: BandPair,
-    val bandLink: BandLink,
     private val log: EventLog,
 ) : ViewModel() {
     var page by mutableStateOf(Page.WELCOME)
@@ -315,11 +310,6 @@ class OnboardingViewModel @Inject constructor(
         if (s.target?.serial == serial && s.link == LinkState.READY && build != null) isDisplayBuild(build) else null
     }.distinctUntilChanged()
 
-    fun toBand() {
-        bandPair.reset()
-        go(Page.BAND)
-    }
-
     /** Bond the chosen pair if it is not, then make this phone its owner. */
     fun link() {
         val pair = chosen ?: return
@@ -371,16 +361,13 @@ fun OnboardingScreen(
     val colors = Visor.colors
     val haptics = rememberHaptics()
     val status by model.provisioner.status.collectAsStateWithLifecycle()
-    val band by model.bandPair.status.collectAsStateWithLifecycle()
-    val busy = page == Page.LINKING && status is Provisioner.Status.Running ||
-        page == Page.BAND && band is BandPair.Status.Running
+    val busy = page == Page.LINKING && status is Provisioner.Status.Running
     val done = status as? Provisioner.Status.Done
     // Back does nothing mid-handover, which it would cut half done; once the pair is owned it finishes, as Open does.
     BackHandler {
         when {
             busy -> Unit
             done != null && (page == Page.LINKING || page == Page.BAND) -> {
-                model.bandPair.reset()
                 model.provisioner.reset()
                 onDone(done.target)
             }
@@ -413,7 +400,7 @@ fun OnboardingScreen(
         Page.LINKING -> done == null
         else -> false
     }
-    StageLight(pageLook(page, granted, done != null, failed, band, colors))
+    StageLight(pageLook(page, granted, done != null, failed, colors))
     LaunchedEffect(Unit) { if (welcome && page == Page.WELCOME) stage.light.dark() }
     LaunchedEffect(done != null) {
         if (done != null) {
@@ -482,7 +469,6 @@ fun OnboardingScreen(
                 Page.LOGIN -> LoginPage(model, onLogin, onEventLog, frame)
                 Page.PAIRING -> PairingPage(model, story.clock, frame)
                 Page.LINKING -> LinkingPage(model, status, onDone, frame)
-                Page.BAND -> BandPage(model, status, onDone, frame)
             }
         }
     }
@@ -536,7 +522,7 @@ private fun rememberPairingStory(demo: Boolean): PairingStory {
 }
 
 /** The stage light on each page; on the access page it warms as Visor gets what it asks for. */
-private fun pageLook(page: Page, granted: Int, done: Boolean, failed: Boolean, band: BandPair.Status, colors: VisorColors): LightLook = when (page) {
+private fun pageLook(page: Page, granted: Int, done: Boolean, failed: Boolean, colors: VisorColors): LightLook = when (page) {
     Page.WELCOME -> lookOf(Mood.CONNECTED, colors)
     Page.ACCESS -> {
         val f = granted / ASKED.size.toFloat()
@@ -548,11 +534,6 @@ private fun pageLook(page: Page, granted: Int, done: Boolean, failed: Boolean, b
         done -> lookOf(Mood.CONNECTED, colors)
         failed -> lookOf(Mood.FAR, colors)
         else -> lookOf(Mood.SEARCHING, colors).copy(breathSeconds = 2.2f)
-    }
-    Page.BAND -> when (band) {
-        is BandPair.Status.Running -> lookOf(Mood.SEARCHING, colors).copy(breathSeconds = 2.2f)
-        is BandPair.Status.Failed -> lookOf(Mood.FAR, colors)
-        else -> lookOf(Mood.CONNECTED, colors)
     }
 }
 
@@ -924,78 +905,6 @@ private fun LinkingPage(model: OnboardingViewModel, status: Provisioner.Status, 
                 val progress by animateFloatAsState(if (bonding) 0.04f else (reached.size + 0.5f) / ProvisionStep.entries.size, tween(600, easing = SETTLE_EASE), label = "progress")
                 ProgressBar(progress, Modifier.padding(top = 22.dp))
                 Text(stringResource(R.string.onboard_keep_close), style = Visor.type.label, color = colors.textTertiary, modifier = Modifier.padding(top = 14.dp))
-            }
-        }
-    }
-}
-
-/** The Display's band: owned by this phone, paired with the glasses, then the wrist. Later leaves it for Settings. */
-@Composable
-private fun BandPage(model: OnboardingViewModel, status: Provisioner.Status, onDone: (GlassesTarget) -> Unit, modifier: Modifier) {
-    val colors = Visor.colors
-    val band by model.bandPair.status.collectAsStateWithLifecycle()
-    val target = (status as? Provisioner.Status.Done)?.target
-    val scope = rememberCoroutineScope()
-    var wrist by remember { mutableStateOf<Boolean?>(null) }
-    var wristBusy by remember { mutableStateOf(false) }
-    var wristProblem by remember { mutableStateOf<BandErrand?>(null) }
-    val finish: () -> Unit = {
-        model.bandPair.reset()
-        model.provisioner.reset()
-        if (target != null) onDone(target)
-    }
-    Column(modifier, verticalArrangement = Arrangement.Bottom) {
-        when (val s = band) {
-            BandPair.Status.Done -> {
-                Text(stringResource(R.string.onboard_band_done), style = Visor.type.title, color = colors.textPrimary, modifier = Modifier.asHeading())
-                Text(stringResource(R.string.onboard_band_wrist), style = Visor.type.body, color = colors.textSecondary, modifier = Modifier.padding(top = 10.dp))
-                fun pick(left: Boolean) {
-                    if (wristBusy) return
-                    wristBusy = true
-                    wristProblem = null
-                    scope.launch {
-                        val outcome = model.bandLink.setWrist(left)
-                        if (outcome == BandErrand.DONE) wrist = left else wristProblem = outcome
-                        wristBusy = false
-                    }
-                }
-                Row(Modifier.padding(top = 18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Pills(listOf(true to stringResource(R.string.band_left), false to stringResource(R.string.band_right)), wrist, on = Visor.colors.raised) { left -> pick(left) }
-                    if (wristBusy) Spinner()
-                }
-                errandProblem(wristProblem)?.let {
-                    Text(it, style = Visor.type.label, color = colors.textTertiary, modifier = Modifier.padding(top = 10.dp))
-                }
-                Spacer(Modifier.height(32.dp))
-                WidePill(stringResource(R.string.onboard_open), finish, Modifier.fillMaxWidth(), enabled = !wristBusy)
-            }
-            is BandPair.Status.Failed -> {
-                Text(stringResource(R.string.onboard_band_failed), style = Visor.type.title, color = colors.textPrimary, modifier = Modifier.asHeading())
-                Text(pairWords(s).orEmpty(), style = Visor.type.body, color = colors.textSecondary, modifier = Modifier.padding(top = 10.dp))
-                Spacer(Modifier.height(32.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    WidePill(stringResource(R.string.onboard_band_later), finish, quiet = true)
-                    Spacer(Modifier.width(12.dp))
-                    WidePill(stringResource(R.string.try_again), model.bandPair::start, Modifier.weight(1f))
-                }
-            }
-            is BandPair.Status.Running -> {
-                Text(stringResource(R.string.onboard_band_title), style = Visor.type.title, color = colors.textPrimary, modifier = Modifier.asHeading())
-                Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Spinner()
-                    Text(pairWords(s).orEmpty(), style = Visor.type.body, color = colors.textSecondary, modifier = Modifier.padding(start = 12.dp))
-                }
-                Text(stringResource(R.string.onboard_band_keep_close), style = Visor.type.label, color = colors.textTertiary, modifier = Modifier.padding(top = 14.dp))
-            }
-            BandPair.Status.Idle -> {
-                Text(stringResource(R.string.onboard_band_title), style = Visor.type.title, color = colors.textPrimary, modifier = Modifier.asHeading())
-                Text(stringResource(R.string.onboard_band_body), style = Visor.type.body, color = colors.textSecondary, modifier = Modifier.padding(top = 10.dp))
-                Spacer(Modifier.height(32.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    WidePill(stringResource(R.string.onboard_band_later), finish, quiet = true)
-                    Spacer(Modifier.width(12.dp))
-                    WidePill(stringResource(R.string.onboard_band_pair), model.bandPair::start, Modifier.weight(1f))
-                }
             }
         }
     }

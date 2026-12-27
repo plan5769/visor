@@ -59,8 +59,6 @@ class PhoneLine @Inject constructor(
     private val ringer: PhoneRinger,
     private val position: PhonePosition,
     private val log: EventLog,
-    private val confirm: DisplayConfirm,
-    private val cards: DisplayCards,
 ) : Handset {
 
     override suspend fun call(who: String, kind: String, whatsApp: Boolean): HandsetDone = withContext(Dispatchers.IO) {
@@ -76,8 +74,6 @@ class PhoneLine @Inject constructor(
             }
             is Pick.One -> pick.number
         }
-        confirm.ask(context.getString(R.string.confirm_call_title, number.name.ifEmpty { number.number }), number.number,
-            context.getString(R.string.confirm_call), number.name)?.let { return@withContext it }
         if (!canPlaceCall) {
             val dialIntent = Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number.number, null))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -110,8 +106,6 @@ class PhoneLine @Inject constructor(
             is Pick.Not -> return@withContext HandsetDone(pick.text, failed = !pick.ask, asked = pick.ask)
             is Pick.One -> pick.number
         }
-        confirm.ask(context.getString(R.string.confirm_text_title, number.name.ifEmpty { number.number }), message,
-            context.getString(R.string.confirm_send), number.name)?.let { return@withContext it }
         val why = messages.text(number.number, message)
         log.add("Phone: ${if (why == null) "texted" else "could not text"} ${number.label}${why?.let { ": $it" }.orEmpty()}")
         if (why != null) HandsetDone("The text to ${number.label} did not go: $why.", failed = true, subject = number.name)
@@ -192,7 +186,6 @@ class PhoneLine @Inject constructor(
         val f = runCatching { OpenMeteo.forecast(spot, days) }
             .getOrElse { return@withContext HandsetDone("The weather could not be fetched: ${it.message}.", failed = true) }
         log.add("Phone: the weather for ${spot.name}, from Open-Meteo")
-        cards.weather(f)
         val wind = if (LocalePreferences.getTemperatureUnit() == TemperatureUnit.FAHRENHEIT) "%.0f mph".format(Locale.ROOT, f.windKmh * 0.621371)
             else "%.0f km/h".format(Locale.ROOT, f.windKmh)
         val now = "${f.place}, from Open-Meteo: now ${temperatureWords(f.celsius)}, feels like ${temperatureWords(f.feels)}, ${f.sky.words}, " +
@@ -291,14 +284,6 @@ class PhoneLine @Inject constructor(
             days == 1 && from == 1 -> "tomorrow"
             else -> "those days"
         }
-        cards.calendar(
-            when (span) {
-                "today" -> context.getString(R.string.card_today)
-                "tomorrow" -> context.getString(R.string.card_tomorrow)
-                else -> DateUtils.formatDateRange(context, start, end, CARD_DAY)
-            },
-            shown,
-        )
         HandsetDone(events.joinToString("\n").ifEmpty { "Nothing on the calendar $span." })
     }
 

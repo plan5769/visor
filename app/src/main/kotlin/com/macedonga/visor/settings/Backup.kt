@@ -29,8 +29,6 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.macedonga.visor.R
-import com.macedonga.visor.band.BandRecord
-import com.macedonga.visor.band.Bands
 import com.macedonga.visor.connection.GlassesService
 import com.macedonga.visor.core.assistant.AssistantConfigStore
 import com.macedonga.visor.core.assistant.ChatGptPlan
@@ -121,7 +119,6 @@ class Backups @Inject constructor(
     private val updates: Updates,
     private val identities: IdentityStore,
     private val metaLogin: MetaLogin,
-    private val bands: Bands,
     private val toolkit: ToolkitStore,
     private val spotify: SpotifySearch,
     private val developer: DeveloperMode,
@@ -270,19 +267,6 @@ class Backups @Inject constructor(
         metaLogin.exportLogin()?.let { (frla, deviceId) ->
             creds.put("metaLogin", JSONObject().put("frla", frla).put("deviceId", deviceId))
         }
-
-        val bandList = JSONArray()
-        for (band in bands.all.value) {
-            bandList.put(
-                JSONObject()
-                    .put("serial", band.serial)
-                    .put("address", band.address)
-                    .put("glasses", band.glasses ?: "")
-                    .put("public_key", band.publicKey?.let { b64.encodeToString(it) } ?: "")
-                    .put("key", band.key?.let { b64.encodeToString(it) } ?: ""),
-            )
-        }
-        if (bandList.length() > 0) creds.put("bands", bandList)
 
         toolkit.exportState()?.let { creds.put("toolkit", it) }
         chatGpt.exportState()?.let { creds.put("chatGptPlan", it) }
@@ -652,22 +636,6 @@ class Backups @Inject constructor(
             val frla = m.optString("frla")
             if (frla.isNotBlank()) metaLogin.restoreLogin(frla, m.optString("deviceId").takeIf { it.isNotBlank() })
         }
-
-        creds.optJSONArray("bands")?.let { list ->
-            for (i in 0 until list.length()) {
-                val o = list.optJSONObject(i) ?: continue
-                val serial = o.optString("serial").takeIf { it.isNotBlank() } ?: continue
-                val address = o.optString("address").takeIf { it.isNotBlank() } ?: continue
-                bands.save(
-                    BandRecord(
-                        serial = serial,
-                        address = address,
-                        publicKey = o.optString("public_key").takeIf { it.isNotBlank() }?.let { b64.decode(it) },
-                        glasses = o.optString("glasses").takeIf { it.isNotBlank() },
-                        key = o.optString("key").takeIf { it.isNotBlank() }?.let { b64.decode(it) },
-                    ),
-                )
-            }
         }
 
         creds.optJSONObject("toolkit")?.let { toolkit.importState(it) }

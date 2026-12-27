@@ -2,20 +2,17 @@ package com.macedonga.visor.di
 
 import android.content.Context
 import com.macedonga.visor.BuildConfig
-import com.macedonga.visor.band.DeviceLease
 import com.macedonga.visor.connection.AndroidTransportFactory
 import com.macedonga.visor.connection.BloksRelay
 import com.macedonga.visor.connection.CaptureState
 import com.macedonga.visor.connection.DataFetcher
 import com.macedonga.visor.connection.InternetSwitch
-import com.macedonga.visor.connection.LeaseService
 import com.macedonga.visor.connection.LinkKind
 import com.macedonga.visor.connection.LocationShare
 import com.macedonga.visor.connection.MapsConstellation
 import com.macedonga.visor.connection.MapsStore
 import com.macedonga.visor.connection.MapsSupport
 import com.macedonga.visor.connection.MotionActivity
-import com.macedonga.visor.connection.Navigation
 import com.macedonga.visor.connection.Panels
 import com.macedonga.visor.connection.PeerAppInfo
 import com.macedonga.visor.connection.PhoneCalls
@@ -23,7 +20,6 @@ import com.macedonga.visor.connection.PhoneInternet
 import com.macedonga.visor.connection.PhoneMedia
 import com.macedonga.visor.connection.PhoneMessages
 import com.macedonga.visor.connection.PhoneSensors
-import com.macedonga.visor.connection.PhoneSharing
 import com.macedonga.visor.connection.PlaceSearch
 import com.macedonga.visor.connection.UserLocation
 import com.macedonga.visor.connection.WebApps
@@ -152,7 +148,6 @@ object ConnectionModule {
         // A Provider, because these need the connection this factory feeds.
         hearing: Provider<Hearing>,
         assistant: Provider<Assistant>,
-        lease: Provider<DeviceLease>,
         icons: NotifyIcons,
         internet: InternetSwitch,
         fetcher: DataFetcher,
@@ -161,12 +156,9 @@ object ConnectionModule {
         bloks: BloksRelay,
         location: LocationShare,
         messages: PhoneMessages,
-        sharing: PhoneSharing,
         calls: PhoneCalls,
         media: PhoneMedia,
         captureState: CaptureState,
-        leases: LeaseService,
-        navigation: Navigation,
         placeSearch: PlaceSearch,
         mapsSupport: MapsSupport,
         mapsStore: MapsStore,
@@ -194,12 +186,9 @@ object ConnectionModule {
             BloksRelay.SVC to bloks,
             LocationShare.SVC to location,
             PhoneMessages.SVC to messages,
-            PhoneSharing.SVC to sharing,
             PhoneCalls.SVC to calls,
             PhoneMedia.SVC to media,
             CaptureState.SVC to captureState,
-            LeaseService.SVC to leases,
-            Navigation.SVC to navigation,
             PlaceSearch.SVC to placeSearch,
             MapsSupport.SVC to mapsSupport,
             MapsStore.SVC to mapsStore,
@@ -209,7 +198,6 @@ object ConnectionModule {
             UserLocation.SVC to userLocation,
             SVC_PEER_BUILD_INFO to peerAppInfo,
             SVC_HEARING to later(hearing),
-            ServiceId.CONN_DEVICE_LEASE.value to later(lease),
         ),
     )
 

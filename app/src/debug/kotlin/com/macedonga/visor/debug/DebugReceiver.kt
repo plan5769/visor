@@ -18,11 +18,6 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Base64
 import android.util.Log
-import com.macedonga.visor.band.BandLink
-import com.macedonga.visor.band.BandPair
-import com.macedonga.visor.band.BandPeers
-import com.macedonga.visor.band.Bands
-import com.macedonga.visor.band.DeviceLease
 import com.macedonga.visor.connection.ClassicBond
 import com.macedonga.visor.connection.GlassesService
 import com.macedonga.visor.connection.InternetSwitch
@@ -162,11 +157,6 @@ class DebugReceiver : BroadcastReceiver() {
     @Inject lateinit var texts: PhoneMessages
     @Inject lateinit var wifiLink: WifiLink
     @Inject lateinit var hearing: Hearing
-    @Inject lateinit var bandPair: BandPair
-    @Inject lateinit var bandLink: BandLink
-    @Inject lateinit var bandPeers: BandPeers
-    @Inject lateinit var bands: Bands
-    @Inject lateinit var deviceLease: DeviceLease
     @Inject lateinit var classicBond: ClassicBond
     @Inject lateinit var albums: Albums
     @Inject lateinit var library: PhoneLibrary
@@ -671,62 +661,6 @@ class DebugReceiver : BroadcastReceiver() {
                 }
                 captions.state.value.let { s -> "${s.phase} ${s.mode} refusal=${s.refusal}\n" + s.lines.joinToString("\n") { "${if (it.done) "" else "… "}${it.text}${it.source?.let { src -> " ($src)" }.orEmpty()}" } }
             }
-            // The Neural Band paired with the Display over svc41109, set up here first when it has no record. It outlasts a
-            // broadcast, so it answers at once; BAND_PAIR_STATUS says how it ended.
-            "BAND_PAIR" -> {
-                bandPair.start()
-                resultData = "started; BAND_PAIR_STATUS for how it ended, LOG for the steps"
-            }
-            "BAND_PAIR_STATUS" -> resultData = bandPair.status.value.toString()
-            // Whether the Display takes the band back on its own: it lets go, gets the band rule (--ez rule false skips it), and
-            // is watched for --ei s seconds (120); the band is handed back when it was not taken. Steps in LOG.
-            "BAND_CAM_TEST" -> {
-                scope.launch {
-                    runCatching {
-                        BandCamProbe.run(connection, bands, bandPeers, deviceLease, log, intent.getIntExtra("s", 120) * 1000L, intent.getBooleanExtra("rule", true))
-                    }.onFailure { log.add("CAM probe: failed: ${it.message}") }
-                }
-                resultData = "started; LOG for the steps"
-            }
-            // Whether SET_PREFERRED_LINK RELAY keeps the Display off the band after a DISCONNECT, then DIRECT gives it back;
-            // --ei s seconds a watch (30). Steps and every svc41109 message in LOG.
-            "BAND_TOPOLOGY_TEST" -> {
-                scope.launch {
-                    runCatching { BandCamProbe.topology(connection, bands, bandPeers, log, intent.getIntExtra("s", 30) * 1000L) }
-                        .onFailure { log.add("Topology probe: failed: ${it.message}") }
-                }
-                resultData = "started; LOG for the steps"
-            }
-            // Whether a band rule with --ei scope (1, disconnected) keeps the Display off the band, then LOW gives it back;
-            // --ei s seconds a watch (30). Steps and the Display's svc151 and svc41109 messages in LOG.
-            "BAND_RULE_TEST" -> {
-                scope.launch {
-                    runCatching { BandCamProbe.rule(connection, bands, bandPeers, log, intent.getIntExtra("scope", 1), intent.getIntExtra("s", 30) * 1000L, intent.getBooleanExtra("body", true), intent.getIntExtra("family", 1), intent.getBooleanExtra("disconnect", false)) }
-                        .onFailure { log.add("Rule probe: failed: ${it.message}") }
-                }
-                resultData = "started; LOG for the steps"
-            }
-            // Whether the band takes the phone while the Display holds it (BandLink's pairing hold, no DISCONNECT). LOG.
-            "BAND_DIRECT_TEST" -> {
-                scope.launch { runCatching { BandCamProbe.direct(bandLink, bandPeers, log) }.onFailure { log.add("Direct probe: failed: ${it.message}") } }
-                resultData = "started; LOG for the steps"
-            }
-            // Buzzes the band: a borrow from the Display, the buzz, the hand-back. It outlasts a broadcast; LOG has the steps.
-            "BAND_BUZZ" -> {
-                scope.launch { log.add("Debug: buzz ${runCatching { bandLink.vibrate() }.getOrElse { "failed: ${it.message}" }}") }
-                resultData = "started; LOG for the steps"
-            }
-            // The bands the Display lists on svc41109, each with whether it is connected, and the band its lease names.
-            "BAND_PEERS" -> answerLater {
-                val info = bandPeers.refresh()
-                "lease=${deviceLease.holder.value} listed=" + (info?.peers?.joinToString { "${it.identity.toHexString()} connected=${it.connected}" } ?: "no answer")
-            }
-            // Shares the band with the Display through the phone's relay (--ez on false stops); LOG has the relay's steps.
-            "BAND_SHARE" -> {
-                bandLink.share(intent.getBooleanExtra("on", true))
-                resultData = "shared=${bandLink.shared.value} band=${bandLink.state.value.link}"
-            }
-            // The strongest BLE advertisers heard in --ei ms (10 s by default), each with its manufacturer data by company id.
             "BLE_SCAN" -> answerLater { bleScan(context, intent.getIntExtra("ms", 10_000).toLong()) }
             // A Display's classic bond for calls: CLASSIC_PROBE only reads. CLASSIC_REBOND and CLASSIC_UNDO unpair the glasses
             // and pair them again, so they need --ez confirm true; they answer at once and log each step (LOG).

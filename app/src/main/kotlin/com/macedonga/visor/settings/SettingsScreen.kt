@@ -104,11 +104,6 @@ import com.macedonga.visor.PhoneAccessKey
 import com.macedonga.visor.R
 import com.macedonga.visor.SettingsGroupKey
 import com.macedonga.visor.TopicKey
-import com.macedonga.visor.band.BandLink
-import com.macedonga.visor.band.BandPair
-import com.macedonga.visor.band.BandPeers
-import com.macedonga.visor.band.BandSetup
-import com.macedonga.visor.band.Bands
 import com.macedonga.visor.connection.GLASSES_CAMERA_KEYS
 import com.macedonga.visor.connection.WebApps
 import com.macedonga.visor.core.assistant.AssistantConfig
@@ -186,11 +181,6 @@ class SettingsViewModel @Inject constructor(
     val features: Features,
     val lastSeen: LastSeen,
     val hearing: Hearing,
-    val band: BandLink,
-    val bands: Bands,
-    val bandPeers: BandPeers,
-    val bandPair: BandPair,
-    val bandSetup: BandSetup,
     val developer: DeveloperMode,
     val kitGrants: KitGrants,
     val networkClients: NetworkClients,

@@ -73,8 +73,6 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.macedonga.visor.R
-import com.macedonga.visor.band.BandLink
-import com.macedonga.visor.band.Bands
 import com.macedonga.visor.connection.GlassesService
 import com.macedonga.visor.core.assistant.Assistant
 import com.macedonga.visor.core.assistant.AssistantConfigStore
@@ -159,8 +157,6 @@ class HomeViewModel @Inject constructor(
     val looks: Looks,
     val lastSeen: LastSeen,
     val pairs: Pairs,
-    val band: BandLink,
-    val bands: Bands,
     val star: StarAsk,
     val assistantConfig: AssistantConfigStore,
     val assistant: Assistant,
@@ -274,8 +270,6 @@ fun HomeScreen(
     val peeking by model.pairs.peeking.collectAsStateWithLifecycle()
     val current by model.connection.pair.collectAsStateWithLifecycle()
     val selectedProduct by model.lastSeen.product.collectAsStateWithLifecycle()
-    val band by model.band.state.collectAsStateWithLifecycle()
-    val bands by model.bands.all.collectAsStateWithLifecycle()
     val aiConfig by model.assistantConfig.config.collectAsStateWithLifecycle()
     val aiPhase by model.assistant.phase.collectAsStateWithLifecycle()
     val liveAiPhase by model.assistant.liveAiPhase.collectAsStateWithLifecycle()
@@ -302,7 +296,6 @@ fun HomeScreen(
             },
         )
     }
-    val ours = band.takeIf { b -> b.battery != null && bands.any { it.serial == b.serial && it.glasses == current } }
     // The page shown: a pair's serial, null for the pair Visor is for, or ADD_PAGE after the last pair.
     var page by remember { mutableStateOf<String?>(null) }
     val adding = page == ADD_PAGE && pairs.isNotEmpty()
@@ -802,8 +795,6 @@ fun HomeScreen(
                                 onAllow = { ask.launch(Need.NEARBY.ask(context)) }, onSetUp = onSetUp, onChangeOwner = onChangeOwner,
                                 onFreshKey = onReissueKey,
                                 showReissue = paired == true && allowed && state.link != LinkState.READY && (btUnpaired || btFailed),
-                                band = state.device?.bandBattery ?: ours?.battery,
-                                bandCharging = state.device?.bandCharging ?: (ours?.charging == true),
                             )
                         }
                     }
