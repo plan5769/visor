@@ -459,30 +459,43 @@ class GlassesService : Service() {
     private sealed interface Shown
 
     /** Headless Live AI / Vision session state for the shade quick controls. */
+    private data class CamFlags(
+        val active: Boolean,
+        val starting: Boolean,
+        val throttled: Boolean,
+        val notice: String?,
+    )
+
     private data class LiveAiNow(
         val cameraOn: Boolean,
         val cameraStarting: Boolean,
         val throttled: Boolean,
         val translate: Boolean,
         val starting: Boolean,
+        val notice: String?,
     ) : Shown
 
     private fun liveAiNow() = combine(
         assistant.liveAiPhase,
-        assistant.liveCameraActive,
-        assistant.liveCameraStarting,
-        assistant.liveCameraThrottled,
+        combine(
+            assistant.liveCameraActive,
+            assistant.liveCameraStarting,
+            assistant.liveCameraThrottled,
+            assistant.liveCameraNotice,
+            ::CamFlags,
+        ),
         assistant.translateMode,
-    ) { phase, cam, camStarting, throttled, tr ->
+    ) { phase, cam, tr ->
         if (phase.name in setOf("OFF", "IDLE")) {
             null
         } else {
             LiveAiNow(
-                cameraOn = cam,
-                cameraStarting = camStarting,
-                throttled = throttled,
+                cameraOn = cam.active,
+                cameraStarting = cam.starting,
+                throttled = cam.throttled,
                 translate = tr,
                 starting = phase.name == "STARTING",
+                notice = cam.notice,
             )
         }
     }.distinctUntilChanged()
@@ -517,7 +530,8 @@ class GlassesService : Service() {
             now.translate -> "안경 마이크로 실시간 통역 중"
             now.cameraOn && now.throttled -> "0.5fps 발열 감속 중 · 액션 버튼으로 토글"
             now.cameraOn -> "1fps 스마트 시야 공유 ON · 액션 버튼으로 토글"
-            now.cameraStarting -> "HFP 양보 후 Wi-Fi 스트림 여는 중…"
+            now.cameraStarting -> now.notice ?: "HFP 양보 후 Wi-Fi 스트림 여는 중…"
+            !now.notice.isNullOrBlank() -> now.notice
             else -> "카메라 OFF · 필요할 때 시야 켜기"
         }
         val builder = Notification.Builder(this, LIVE_CHANNEL_ID)

@@ -278,6 +278,7 @@ fun HomeScreen(
     val liveCameraStarting by model.assistant.liveCameraStarting.collectAsStateWithLifecycle()
     val liveCameraThrottled by model.assistant.liveCameraThrottled.collectAsStateWithLifecycle()
     val liveCameraThermal by model.assistant.liveCameraThermal.collectAsStateWithLifecycle()
+    val liveCameraNotice by model.assistant.liveCameraNotice.collectAsStateWithLifecycle()
     var modelReport by remember { mutableStateOf<String?>(null) }
     var checkingModel by remember { mutableStateOf(false) }
     var pendingLiveConfirm by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
@@ -564,6 +565,7 @@ fun HomeScreen(
                         liveCameraStarting = liveCameraStarting,
                         liveCameraThrottled = liveCameraThrottled,
                         liveCameraThermal = liveCameraThermal,
+                        liveCameraNotice = liveCameraNotice,
                         onToggleLiveCamera = {
                             haptics.toggle()
                             model.assistant.toggleLiveCamera("home card")

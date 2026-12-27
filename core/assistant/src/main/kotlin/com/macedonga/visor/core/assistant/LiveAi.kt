@@ -69,6 +69,12 @@ interface LiveAiCamera {
 
     /** Current glasses thermal health reported during streaming (e.g. NORMAL, SEVERE, CRITICAL). */
     val thermal: Flow<String?> get() = kotlinx.coroutines.flow.emptyFlow()
+
+    /** True while the underlying camera stream is starting, running, or tearing down. */
+    val isBusy: Boolean get() = false
+
+    /** ControlStreamStopped reason codes emitted by the glasses while a stream runs. */
+    val stopped: Flow<Long> get() = kotlinx.coroutines.flow.emptyFlow()
 }
 
 /** Where a Live AI session has got to. */

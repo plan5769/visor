@@ -650,6 +650,7 @@ fun AiQuickSwitchCard(
     liveCameraStarting: Boolean = false,
     liveCameraThrottled: Boolean = false,
     liveCameraThermal: String? = null,
+    liveCameraNotice: String? = null,
     onToggleLiveCamera: () -> Unit = {},
 ) {
     val colors = Visor.colors
@@ -749,7 +750,8 @@ fun AiQuickSwitchCard(
             val visionStatus = when {
                 liveActive && liveCameraActive && liveCameraThrottled -> "● 0.5fps 발열 감속 중$thermalNote"
                 liveActive && liveCameraActive -> "● 1fps 스마트 시야 공유 중$thermalNote"
-                liveActive && liveCameraStarting -> "◌ HFP 양보 후 Wi-Fi 시야 연결 중…"
+                liveActive && liveCameraStarting -> "◌ ${liveCameraNotice ?: "HFP 양보 후 Wi-Fi 시야 연결 중…"}"
+                liveActive && !liveCameraNotice.isNullOrBlank() -> "○ $liveCameraNotice"
                 liveActive && !config.vision -> "○ 비전 비활성 (설정에서 Vision 켜기)"
                 liveActive -> "○ 음성 전용 · 시야 대기 중"
                 !config.vision -> "시야 비전 꺼짐 (설정에서 켜기)"

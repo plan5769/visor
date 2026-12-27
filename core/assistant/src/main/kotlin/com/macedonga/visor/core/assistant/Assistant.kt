@@ -281,6 +281,14 @@ class Assistant(
     @Volatile
     private var liveCameraOn = false
     @Volatile private var liveCameraJob: Job? = null
+    private val liveCameraEpoch = java.util.concurrent.atomic.AtomicInteger(0)
+    @Volatile private var lastCameraFailAtMs = 0L
+    @Volatile private var lastCameraCueAtMs = 0L
+    @Volatile private var lastThermalCueAtMs = 0L
+    @Volatile private var lastTerminalCameraCueAtMs = 0L
+    @Volatile private var lastThermalWasThrottled = false
+    private val lastCameraCueKey = java.util.concurrent.atomic.AtomicReference<String?>(null)
+    private val cameraCueMutex = kotlinx.coroutines.sync.Mutex()
     @Volatile private var lastActionToggleMs = 0L
     private val svc28EmptyLogs = java.util.concurrent.atomic.AtomicInteger(0)
     private val svc28Type2022Logs = java.util.concurrent.atomic.AtomicInteger(0)
@@ -352,6 +360,8 @@ class Assistant(
     val liveCameraThrottled: kotlinx.coroutines.flow.StateFlow<Boolean> get() = _liveCameraThrottled
     private val _liveCameraThermal = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     val liveCameraThermal: kotlinx.coroutines.flow.StateFlow<String?> get() = _liveCameraThermal
+    private val _liveCameraNotice = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    val liveCameraNotice: kotlinx.coroutines.flow.StateFlow<String?> get() = _liveCameraNotice
     @Volatile private var latestCameraThermal: String? = null
 
     /** Headless toggle callable from notification quick action, tile, or Home card. */
@@ -383,102 +393,389 @@ class Assistant(
         }
     }
 
+    private data class CameraFeedback(
+        val key: String,
+        val spoken: String,
+        val notice: String? = null,
+        val isError: Boolean = false,
+        val isTerminal: Boolean = false,
+    )
+
+    private fun cameraStopFeedback(code: Long, retrying: Boolean): CameraFeedback = when (code) {
+        1L, 13L, 20L -> CameraFeedback("STOP_USER", "카메라가 꺼졌습니다.", null, isTerminal = true)
+        4L, 16L -> CameraFeedback("STOP_BATTERY", "안경 배터리가 부족해 카메라를 껐습니다.", "배터리 부족으로 종료됨", isError = true, isTerminal = true)
+        5L -> CameraFeedback("STOP_THERMAL", "안경 발열로 인해 카메라를 껐습니다.", "발열 보호로 종료됨", isError = true, isTerminal = true)
+        6L -> CameraFeedback("STOP_INACTIVITY", "일정 시간 사용하지 않아 카메라가 꺼졌습니다.", "미사용으로 자동 종료됨", isTerminal = true)
+        7L -> if (retrying) {
+            CameraFeedback("RETRY_CAM_ERR", "안경 카메라 오류로 다시 연결하는 중입니다.", "카메라 오류로 재연결 중…", isError = true)
+        } else {
+            CameraFeedback("STOP_CAM_ERR", "안경 카메라 오류로 영상이 중단됐습니다.", "카메라 오류로 중단됨", isError = true, isTerminal = true)
+        }
+        8L -> CameraFeedback("STOP_DOFF", "안경을 벗어 카메라를 껐습니다.", "안경 벗음으로 종료됨", isTerminal = true)
+        9L -> CameraFeedback("STOP_TEMPLES", "안경 다리를 접어 카메라를 껐습니다.", "다리 접음으로 종료됨", isTerminal = true)
+        10L -> if (retrying) {
+            CameraFeedback("RETRY_AUDIO_ERR", "안경 오디오 오류로 다시 연결하는 중입니다.", "오디오 오류로 재연결 중…", isError = true)
+        } else {
+            CameraFeedback("STOP_AUDIO_ERR", "안경 오디오 오류로 카메라를 껐습니다.", "오디오 오류로 종료됨", isError = true, isTerminal = true)
+        }
+        12L -> CameraFeedback("STOP_POWER", "안경 전력 부족으로 카메라를 껐습니다.", "전력 부족으로 종료됨", isError = true, isTerminal = true)
+        14L -> CameraFeedback("STOP_TAMPER", "안경 보호 상태로 인해 카메라를 껐습니다.", "보호 상태로 종료됨", isError = true, isTerminal = true)
+        15L -> CameraFeedback("STOP_HW_TOGGLE", "안경 버튼으로 카메라가 꺼졌습니다.", null, isTerminal = true)
+        2L, 18L, 21L -> CameraFeedback("STOP_PREEMPT", "다른 기능이나 앱이 카메라를 사용해 꺼졌습니다.", "다른 앱 사용으로 종료됨", isTerminal = true)
+        3L, 23L -> CameraFeedback("STOP_SHUTDOWN", "안경 시스템이 종료돼 카메라를 껐습니다.", "안경 시스템 종료됨", isError = true, isTerminal = true)
+        11L, 17L, 22L -> if (retrying) {
+            CameraFeedback("RETRY_SIGNAL", "신호가 불안정해 다시 연결하는 중입니다.", "신호 불안정 · 재연결 중…", isError = true)
+        } else {
+            CameraFeedback("STOP_SIGNAL", "무선 신호가 불안정하거나 전송 오류가 발생해 카메라를 껐습니다.", "신호 오류로 종료됨", isError = true, isTerminal = true)
+        }
+        19L -> CameraFeedback("STOP_VERSION", "안경 펌웨어에서 카메라 스트림을 지원하지 않습니다.", "펌웨어 미지원", isError = true, isTerminal = true)
+        else -> CameraFeedback("STOP_OTHER_$code", "안경에서 카메라가 중단됐습니다.", "안경에서 중단됨", isError = true, isTerminal = true)
+    }
+
+    private fun cameraFailFeedback(raw: String): CameraFeedback {
+        if (raw.startsWith("thermal protection:", ignoreCase = true)) {
+            return CameraFeedback("THERMAL_SHUTDOWN", "안경 발열로 인해 카메라를 껐습니다.", "발열 보호로 종료됨", isError = true, isTerminal = true)
+        }
+        if (raw.startsWith("GLASSES_STOP_")) {
+            val code = raw.removePrefix("GLASSES_STOP_").toLongOrNull() ?: -1L
+            return cameraStopFeedback(code, retrying = false)
+        }
+        if (raw.startsWith("TIMEOUT_")) {
+            return CameraFeedback("FAIL_TIMEOUT", "카메라 연결 시간이 초과됐습니다. 다시 시도해 주세요.", "연결 시간 초과", isError = true, isTerminal = true)
+        }
+        return when (raw) {
+            "NOT_CONNECTED" -> CameraFeedback("FAIL_NOT_CONNECTED", "안경이 연결돼 있지 않아 카메라를 켤 수 없습니다.", "안경 미연결", isError = true, isTerminal = true)
+            "IN_CASE" -> CameraFeedback("FAIL_IN_CASE", "안경이 케이스 안에 있어 카메라를 켤 수 없습니다.", "케이스 보관 중", isError = true, isTerminal = true)
+            "WIFI_OFF" -> CameraFeedback("FAIL_WIFI_OFF", "휴대폰 와이파이가 꺼져 있어 카메라를 켤 수 없습니다.", "휴대폰 Wi-Fi 꺼짐", isError = true, isTerminal = true)
+            "WIFI_DIRECT_DENIED" -> CameraFeedback("FAIL_WIFI_DIRECT", "Wi-Fi Direct 권한이 없어 카메라를 켤 수 없습니다.", "Wi-Fi Direct 권한 필요", isError = true, isTerminal = true)
+            "LOCAL_NETWORK_DENIED" -> CameraFeedback("FAIL_LOCAL_NET", "근처 기기 또는 로컬 네트워크 권한이 없어 카메라를 켤 수 없습니다.", "로컬 네트워크 권한 필요", isError = true, isTerminal = true)
+            "VPN" -> CameraFeedback("FAIL_VPN", "VPN이 켜져 있어 카메라를 연결할 수 없습니다. VPN을 꺼 주세요.", "VPN 사용 중 (끄기 필요)", isError = true, isTerminal = true)
+            "WIFI_BUSY" -> CameraFeedback("FAIL_WIFI_BUSY", "다른 Wi-Fi 작업이 진행 중이라 카메라를 켤 수 없습니다.", "다른 Wi-Fi 작업 중", isError = true, isTerminal = true)
+            "NO_KEY", "NO_NETWORK", "JOIN_FAILED" -> CameraFeedback("FAIL_WIFI_JOIN", "안경과 Wi-Fi로 연결하지 못해 카메라를 켤 수 없습니다.", "Wi-Fi 연결 실패", isError = true, isTerminal = true)
+            "SESSION_FAILED" -> CameraFeedback("FAIL_SESSION", "안경에서 카메라 세션을 열지 못했습니다. 잠시 후 다시 시도해 주세요.", "세션 시작 실패", isError = true, isTerminal = true)
+            "NO_VIDEO", "NO_FRAMES", "CANCELLED" -> CameraFeedback("FAIL_NO_VIDEO", "카메라에서 영상이 들어오지 않아 종료했습니다.", "영상 수신 없음", isError = true, isTerminal = true)
+            "GAVE_UP" -> CameraFeedback("FAIL_GAVE_UP", "여러 번 다시 연결했지만 실패해 카메라를 껐습니다.", "재연결 실패로 종료됨", isError = true, isTerminal = true)
+            else -> CameraFeedback("FAIL_$raw", "카메라를 실행하지 못했습니다. 잠시 후 다시 시도해 주세요.", "카메라 오류", isError = true, isTerminal = true)
+        }
+    }
+
+    private fun cameraRetryFeedback(raw: String, attempt: Int, maxRetries: Int): CameraFeedback {
+        if (raw.startsWith("GLASSES_STOP_")) {
+            val code = raw.removePrefix("GLASSES_STOP_").toLongOrNull() ?: -1L
+            val base = cameraStopFeedback(code, retrying = true)
+            return base.copy(notice = "${base.notice ?: "시야 재연결 중"} ($attempt/$maxRetries)")
+        }
+        return CameraFeedback("RETRY_GENERIC", "카메라 연결이 불안정해 다시 연결하는 중입니다.", "시야 재연결 중 ($attempt/$maxRetries)…", isError = true)
+    }
+
+    private fun announceCameraCue(
+        fb: CameraFeedback,
+        speak: Boolean = true,
+        delayBeforeSpeakMs: Long = 0L,
+        cooldownMs: Long = 1_500L,
+        updateNotice: Boolean = false,
+    ) {
+        val now = System.currentTimeMillis()
+        if (updateNotice || fb.notice != null) {
+            _liveCameraNotice.value = fb.notice
+        }
+        if (!fb.isTerminal && fb.key == "OFF_USER" && now - lastTerminalCameraCueAtMs < 5_000L) {
+            say("Camera cue suppressed (recent terminal cue): ${fb.key}")
+            return
+        }
+        if (lastCameraCueKey.get() == fb.key && now - lastCameraCueAtMs < cooldownMs) {
+            return
+        }
+        lastCameraCueKey.set(fb.key)
+        lastCameraCueAtMs = now
+        if (fb.isTerminal) {
+            lastTerminalCameraCueAtMs = now
+        }
+        say("Camera cue [${fb.key}]: ${fb.spoken}")
+        if (!speak || fb.spoken.isBlank()) return
+        val session = activeLiveSession
+        if (session != null) {
+            val muteMs = (2_400L + fb.spoken.length * 85L).coerceIn(2_500L, 5_500L)
+            val until = now + muteMs
+            if (until > session.muteInputUntilMs) session.muteInputUntilMs = until
+        }
+        val queuedAt = now
+        scope.launch(Dispatchers.IO) {
+            if (delayBeforeSpeakMs > 0L) delay(delayBeforeSpeakMs)
+            cameraCueMutex.lock()
+            try {
+                if (System.currentTimeMillis() - queuedAt > 4_000L) return@launch
+                speakCueMessage(fb.spoken)
+            } finally {
+                cameraCueMutex.unlock()
+            }
+        }
+    }
+
     private fun turnOnLiveCamera(reason: String, explicit: Boolean = true) {
-        if (!liveAi.active || _translateMode.value) return
+        if (!liveAi.active) return
+        if (_translateMode.value) {
+            if (explicit) {
+                announceCameraCue(CameraFeedback("GUARD_TRANSLATE", "실시간 통역 중에는 카메라를 켤 수 없습니다.", null, isError = true), cooldownMs = 3_000L)
+            }
+            return
+        }
+        val cfgNow = store.config.value
+        if (!cfgNow.vision) {
+            announceCameraCue(CameraFeedback("GUARD_VISION_OFF", "설정에서 비전이 꺼져 있어 카메라를 켤 수 없습니다.", "비전 꺼짐 (설정 확인)", isError = true), cooldownMs = 3_000L, updateNotice = true)
+            return
+        }
+        val liveProv = if (cfgNow.keySwitchMode == KeySwitchMode.MANUAL_FREE) cfgNow.freeLiveProvider ?: cfgNow.liveProvider else cfgNow.liveProvider
+        if (liveProv?.name == "GROK") {
+            announceCameraCue(CameraFeedback("GUARD_UNSUPPORTED", "현재 모델에서는 실시간 카메라를 지원하지 않습니다.", "실시간 시야 미지원", isError = true), cooldownMs = 3_000L, updateNotice = true)
+            return
+        }
         val session = activeLiveSession ?: run {
             say("Live AI camera on skipped ($reason): no active LiveModelSession")
             return
         }
         if (liveCameraOn && liveCameraJob?.isActive == true) {
             say("Live AI camera on ($reason): Live AI vision already active/starting")
+            if (explicit) {
+                val fb = if (_liveCameraActive.value) {
+                    CameraFeedback("ALREADY_ON", "카메라가 이미 켜져 있습니다.", null)
+                } else {
+                    CameraFeedback("ALREADY_STARTING", "카메라를 켜는 중입니다. 잠시만 기다려 주세요.", "Wi-Fi 시야 연결 중…")
+                }
+                announceCameraCue(fb, cooldownMs = 3_000L)
+            }
             return
         }
+        if (liveCameraOn && liveCameraJob?.isActive != true) {
+            resetLiveCameraState()
+        }
         val wasOn = liveCameraOn
+        val myCamEpoch = liveCameraEpoch.incrementAndGet()
+        lastTerminalCameraCueAtMs = 0L
+        lastThermalWasThrottled = false
         liveCameraOn = true
         _liveCameraStarting.value = !wasOn
+        if (!wasOn) {
+            announceCameraCue(CameraFeedback("STARTING", "카메라를 켜는 중입니다.", "Wi-Fi 시야 연결 중…"), cooldownMs = 1_500L, updateNotice = true)
+        }
         liveCameraJob?.cancel()
         liveCameraJob = scope.launch {
-            var ready = false
-            var failReason: String? = null
-            cameraOpGate.lock()
+            var attempt = 0
+            val maxAutoRetries = 2
             try {
-                if (session.sendFrameNow()) {
-                    ready = true
-                    say("Live AI camera ON ($reason): streaming active Wi-Fi frames")
-                } else {
-                    say("Live AI camera ON ($reason): yielding HFP mic -> starting headless 1fps Wi-Fi stream")
-                    liveAi.pauseHfpForCamera(reason)
-                    try {
-                        camera.on()
-                        failReason = awaitCameraReadyOrFail(20_000L) {
-                            !liveCameraOn || !liveAi.active || _translateMode.value || activeLiveSession !== session || session.sendFrameNow()
-                        }
-                        ready = failReason == null && liveCameraOn && liveAi.active && !_translateMode.value && activeLiveSession === session
-                    } finally {
-                        liveAi.resumeHfpAfterCamera(if (ready) "camera ready" else "camera ${failReason ?: "cancelled"}")
-                    }
-                }
-            } finally {
-                cameraOpGate.unlock()
-                if (!ready && activeLiveSession === session) {
-                    _liveCameraStarting.value = false
-                }
-            }
+                while (
+                    liveCameraOn && liveAi.active && !_translateMode.value &&
+                    activeLiveSession === session && liveCameraEpoch.get() == myCamEpoch
+                ) {
+                    _liveCameraActive.value = false
+                    _liveCameraStarting.value = true
+                    _liveCameraThrottled.value = false
+                    latestCameraThermal = null
+                    _liveCameraThermal.value = null
 
-            if (ready && liveCameraOn && liveAi.active && activeLiveSession === session) {
-                _liveCameraActive.value = true
-                _liveCameraStarting.value = false
-                _liveCameraThrottled.value = false
-                if (!wasOn) playCameraToggleTone(on = true)
-                say("Live AI camera ON ($reason): headless 1fps Wi-Fi vision streaming (continuous until OFF or thermal SEVERE)")
-                if (explicit) {
-                    session.sendContextNote("[System] Camera is now ON. Live video frames are arriving from the glasses.")
-                }
-                // Keep streaming continuously until user turns it off or glasses hit SEVERE/CRITICAL/SHUTDOWN thermal state.
-                try {
-                    camera.thermal.collect { health ->
-                        if (!liveCameraOn || !liveAi.active || activeLiveSession !== session) return@collect
-                        if (health != latestCameraThermal) {
-                            latestCameraThermal = health
-                            _liveCameraThermal.value = health
-                            val throttle = health == "MODERATE" || health == "WARNING" || health == "ELEVATED"
-                            _liveCameraThrottled.value = throttle
-                            if (throttle) {
-                                say("Live AI camera thermal $health -> throttling vision cadence to 0.5 fps")
+                    var ready = false
+                    var failReason: String? = null
+                    cameraOpGate.lock()
+                    try {
+                        if (attempt == 0 && session.sendFrameNow()) {
+                            ready = true
+                            say("Live AI camera ON ($reason): streaming active Wi-Fi frames")
+                        } else {
+                            if (camera.isBusy) {
+                                val waitIdleUntil = System.currentTimeMillis() + 6_000L
+                                while (
+                                    camera.isBusy && liveCameraOn && liveAi.active &&
+                                    activeLiveSession === session && liveCameraEpoch.get() == myCamEpoch &&
+                                    System.currentTimeMillis() < waitIdleUntil
+                                ) {
+                                    delay(200L)
+                                }
+                            }
+                            if (!liveCameraOn || !liveAi.active || _translateMode.value ||
+                                activeLiveSession !== session || liveCameraEpoch.get() != myCamEpoch
+                            ) break
+                            say("Live AI camera ON ($reason${if (attempt > 0) " retry $attempt/$maxAutoRetries" else ""}): yielding HFP mic -> starting headless Wi-Fi stream")
+                            liveAi.pauseHfpForCamera(reason)
+                            try {
+                                camera.on()
+                                failReason = awaitCameraReadyOrFail(20_000L) {
+                                    !liveCameraOn || !liveAi.active || _translateMode.value ||
+                                        activeLiveSession !== session || liveCameraEpoch.get() != myCamEpoch ||
+                                        session.sendFrameNow()
+                                }
+                                ready = failReason == null && liveCameraOn && liveAi.active &&
+                                    !_translateMode.value && activeLiveSession === session &&
+                                    liveCameraEpoch.get() == myCamEpoch
+                            } finally {
+                                liveAi.resumeHfpAfterCamera(if (ready) "camera ready" else "camera ${failReason ?: "cancelled"}")
                             }
                         }
-                        if (health == "SEVERE" || health == "CRITICAL" || health == "SHUTDOWN") {
-                            say("Live AI camera thermal protection triggered ($health)")
-                            turnOffLiveCamera("thermal protection: $health")
+                    } finally {
+                        cameraOpGate.unlock()
+                    }
+
+                    if (!liveCameraOn || !liveAi.active || _translateMode.value ||
+                        activeLiveSession !== session || liveCameraEpoch.get() != myCamEpoch
+                    ) break
+
+                    if (!ready) {
+                        val rawErr = failReason ?: "NO_FRAMES"
+                        lastCameraFailAtMs = System.currentTimeMillis()
+                        session.clearLatestFrame()
+                        camera.off()
+                        say("Live AI camera ON ($reason) failed: $rawErr")
+                        val failFb = cameraFailFeedback(rawErr)
+                        activeLivePlayout?.let { playToneCue(it, intArrayOf(440, 311), isError = true) }
+                        announceCameraCue(failFb, delayBeforeSpeakMs = 220L, cooldownMs = 1_500L, updateNotice = true)
+                        session.sendContextNote("[System] Could not start the live video stream over Wi-Fi Direct ($rawErr). Do NOT call take_photo or record_video; tell the user live video could not start.")
+                        break
+                    }
+
+                    lastCameraFailAtMs = 0L
+                    lastTerminalCameraCueAtMs = 0L
+                    lastThermalWasThrottled = false
+                    val connectedAtMs = System.currentTimeMillis()
+                    _liveCameraActive.value = true
+                    _liveCameraStarting.value = false
+                    _liveCameraThrottled.value = false
+                    playCameraToggleTone(on = true)
+                    if (attempt > 0) {
+                        announceCameraCue(CameraFeedback("RECOVERED", "카메라가 다시 연결됐습니다.", null), delayBeforeSpeakMs = 220L, cooldownMs = 1_500L, updateNotice = true)
+                        session.sendContextNote("[System] Live video stream recovered. Frames are arriving again from the glasses.")
+                    } else {
+                        announceCameraCue(CameraFeedback("ON", "카메라가 켜졌습니다.", null), delayBeforeSpeakMs = 220L, cooldownMs = 1_500L, updateNotice = true)
+                        if (explicit) {
+                            session.sendContextNote("[System] Camera is now ON. Live video frames are arriving from the glasses.")
                         }
                     }
-                } finally {
-                    if (activeLiveSession === session) {
-                        _liveCameraActive.value = false
-                        _liveCameraStarting.value = false
-                        _liveCameraThrottled.value = false
-                        latestCameraThermal = null
-                        _liveCameraThermal.value = null
+                    say("Live AI camera ON ($reason): headless Wi-Fi vision streaming (continuous until OFF or thermal SEVERE)")
+
+                    val dropSignal = CompletableDeferred<Pair<String, Boolean>>()
+                    val thermalWatch = launch {
+                        camera.thermal.collect { health ->
+                            if (!liveCameraOn || !liveAi.active || activeLiveSession !== session || liveCameraEpoch.get() != myCamEpoch) return@collect
+                            if (health != latestCameraThermal) {
+                                latestCameraThermal = health
+                                _liveCameraThermal.value = health
+                                val throttle = health == "MODERATE" || health == "WARNING" || health == "ELEVATED"
+                                _liveCameraThrottled.value = throttle
+                                if (throttle) {
+                                    say("Live AI camera thermal $health -> throttling vision cadence to 0.5 fps")
+                                    if (!lastThermalWasThrottled) {
+                                        lastThermalWasThrottled = true
+                                        val nowMs = System.currentTimeMillis()
+                                        if (nowMs - lastThermalCueAtMs >= 30_000L) {
+                                            lastThermalCueAtMs = nowMs
+                                            announceCameraCue(
+                                                CameraFeedback("THERMAL_THROTTLE", "안경이 따뜻해져 화면 전송 속도를 절반으로 낮춥니다.", "0.5fps 발열 감속 중"),
+                                                cooldownMs = 30_000L,
+                                                updateNotice = true,
+                                            )
+                                        }
+                                    }
+                                } else if ((health == "NORMAL" || health == "LIGHT") && lastThermalWasThrottled) {
+                                    lastThermalWasThrottled = false
+                                    val nowMs = System.currentTimeMillis()
+                                    if (nowMs - lastThermalCueAtMs >= 30_000L) {
+                                        lastThermalCueAtMs = nowMs
+                                        announceCameraCue(
+                                            CameraFeedback("THERMAL_RECOVER", "안경 온도가 안정돼 정상 속도로 돌아갑니다.", null),
+                                            cooldownMs = 30_000L,
+                                            updateNotice = true,
+                                        )
+                                    }
+                                }
+                            }
+                            if (health == "SEVERE" || health == "CRITICAL" || health == "SHUTDOWN") {
+                                say("Live AI camera thermal protection triggered ($health)")
+                                dropSignal.complete("thermal protection: $health" to false)
+                            }
+                        }
                     }
+                    val stopWatch = launch {
+                        camera.stopped.collect { code ->
+                            if (!liveCameraOn || !liveAi.active || activeLiveSession !== session || liveCameraEpoch.get() != myCamEpoch) return@collect
+                            say("Live AI camera stream stopped by glasses (code=$code)")
+                            val retryable = code in setOf(7L, 10L, 11L, 22L)
+                            dropSignal.complete("GLASSES_STOP_$code" to retryable)
+                        }
+                    }
+                    val failWatch = launch {
+                        val err = camera.failure.filterNotNull().first()
+                        if (!liveCameraOn || !liveAi.active || activeLiveSession !== session || liveCameraEpoch.get() != myCamEpoch) return@launch
+                        say("Live AI camera stream failed while active: $err")
+                        val retryable = err in setOf("GAVE_UP", "NO_VIDEO", "SESSION_FAILED")
+                        dropSignal.complete(err to retryable)
+                    }
+                    val (dropReason, retryable) = try {
+                        dropSignal.await()
+                    } finally {
+                        thermalWatch.cancel()
+                        stopWatch.cancel()
+                        failWatch.cancel()
+                    }
+
+                    if (!liveCameraOn || !liveAi.active || _translateMode.value ||
+                        activeLiveSession !== session || liveCameraEpoch.get() != myCamEpoch
+                    ) break
+
+                    session.clearLatestFrame()
+                    _liveCameraActive.value = false
+                    _liveCameraThrottled.value = false
+                    latestCameraThermal = null
+                    _liveCameraThermal.value = null
+                    camera.off()
+
+                    if (System.currentTimeMillis() - connectedAtMs >= 30_000L) {
+                        attempt = 0
+                    }
+
+                    if (retryable && attempt < maxAutoRetries) {
+                        attempt += 1
+                        _liveCameraStarting.value = true
+                        val retryFb = cameraRetryFeedback(dropReason, attempt, maxAutoRetries)
+                        announceCameraCue(retryFb, speak = (attempt == 1), cooldownMs = 1_500L, updateNotice = true)
+                        say("Live AI camera auto-recovering after $dropReason (attempt $attempt/$maxAutoRetries)")
+                        val waitIdleUntil = System.currentTimeMillis() + 6_000L
+                        while (
+                            camera.isBusy && liveCameraOn && liveAi.active &&
+                            activeLiveSession === session && liveCameraEpoch.get() == myCamEpoch &&
+                            System.currentTimeMillis() < waitIdleUntil
+                        ) {
+                            delay(200L)
+                        }
+                        delay(2_500L)
+                        continue
+                    }
+
+                    lastCameraFailAtMs = System.currentTimeMillis()
+                    val endFb = cameraFailFeedback(dropReason)
+                    if (endFb.isError) {
+                        activeLivePlayout?.let { playToneCue(it, intArrayOf(440, 311), isError = true) }
+                    } else {
+                        playCameraToggleTone(on = false)
+                    }
+                    announceCameraCue(endFb, delayBeforeSpeakMs = 220L, cooldownMs = 1_500L, updateNotice = true)
+                    say("Live AI camera stopped ($dropReason); no more auto-retries")
+                    session.sendContextNote("[System] Camera stream stopped ($dropReason). No video frames are arriving now; do not describe visual scenes until the user turns the camera back on.")
+                    break
                 }
-            } else if (liveCameraOn && liveAi.active && activeLiveSession === session) {
-                liveCameraOn = false
-                _liveCameraActive.value = false
-                _liveCameraStarting.value = false
-                _liveCameraThrottled.value = false
-                latestCameraThermal = null
-                _liveCameraThermal.value = null
-                camera.off()
-                say("Live AI camera ON ($reason) failed: ${failReason ?: "NO_FRAMES"}")
-                if (explicit) {
-                    activeLivePlayout?.let { playToneCue(it, intArrayOf(440, 311), isError = true) }
-                    session.sendContextNote("[System] Could not start the live video stream over Wi-Fi Direct (${failReason ?: "NO_FRAMES"}). Do NOT call take_photo or record_video; tell the user live video could not start.")
+            } finally {
+                if (liveCameraEpoch.get() == myCamEpoch) {
+                    liveCameraOn = false
+                    liveCameraJob = null
+                    _liveCameraActive.value = false
+                    _liveCameraStarting.value = false
+                    _liveCameraThrottled.value = false
+                    latestCameraThermal = null
+                    _liveCameraThermal.value = null
                 }
             }
         }
     }
 
     private fun resetLiveCameraState() {
+        liveCameraEpoch.incrementAndGet()
         liveCameraOn = false
         liveCameraJob?.cancel()
         liveCameraJob = null
@@ -487,19 +784,24 @@ class Assistant(
         _liveCameraThrottled.value = false
         latestCameraThermal = null
         _liveCameraThermal.value = null
+        _liveCameraNotice.value = null
+        lastThermalWasThrottled = false
     }
 
     private fun turnOffLiveCamera(reason: String) {
-        if (!liveCameraOn) return
+        if (!liveCameraOn && liveCameraJob?.isActive != true) return
+        liveCameraEpoch.incrementAndGet()
         liveCameraOn = false
         _liveCameraActive.value = false
         _liveCameraStarting.value = false
         _liveCameraThrottled.value = false
         latestCameraThermal = null
         _liveCameraThermal.value = null
+        lastThermalWasThrottled = false
         liveCameraJob?.cancel()
         liveCameraJob = null
         playCameraToggleTone(on = false)
+        announceCameraCue(CameraFeedback("OFF_USER", "카메라가 꺼졌습니다.", null), delayBeforeSpeakMs = 220L, cooldownMs = 1_500L, updateNotice = true)
         camera.off()
         activeLiveSession?.let {
             it.clearLatestFrame()
@@ -509,6 +811,9 @@ class Assistant(
     }
 
     private suspend fun captureLivePhoto(): ByteArray? {
+        if (liveCameraOn && liveCameraJob?.isActive != true) {
+            resetLiveCameraState()
+        }
         runCatching { liveFrame() }.getOrNull()?.let { frame ->
             say("Live AI photo: grabbed live Wi-Fi frame (${frame.size / 1000} KB)")
             return toModelJpeg(frame, maxSide = 512, quality = 70) ?: frame
@@ -571,10 +876,23 @@ class Assistant(
                 say("Live AI photo: grabbed live Wi-Fi frame (${frame.size / 1000} KB)")
                 return toModelJpeg(frame, maxSide = 512, quality = 70) ?: frame
             }
-            val startedHere = !liveCameraOn
-            say("Live AI photo: falling back to one-shot headless stream (oneshot=$startedHere)")
+            if (liveCameraOn) {
+                say("Live AI photo: skipping one-shot fallback (live camera stream is already active/recovering)")
+                return null
+            }
+            if (camera.isBusy) {
+                say("Live AI photo: skipping one-shot fallback (camera stream busy)")
+                return null
+            }
+            val sinceFailMs = System.currentTimeMillis() - lastCameraFailAtMs
+            if (lastCameraFailAtMs > 0L && sinceFailMs < 6_000L) {
+                say("Live AI photo: skipping one-shot fallback (cooldown ${(6_000L - sinceFailMs) / 1000}s)")
+                return null
+            }
+            val startedHere = true
+            say("Live AI photo: falling back to one-shot headless stream (oneshot=true)")
             var captured: ByteArray? = null
-            if (startedHere) liveAi.pauseHfpForCamera("one-shot")
+            liveAi.pauseHfpForCamera("one-shot")
             try {
                 camera.on()
                 val err = awaitCameraReadyOrFail(18_000L) {
@@ -591,7 +909,12 @@ class Assistant(
                     say("Live AI photo: captured one-shot Wi-Fi frame (${frame.size / 1000} KB)")
                     return toModelJpeg(frame, maxSide = 512, quality = 70) ?: frame
                 }
+                if (err != null) lastCameraFailAtMs = System.currentTimeMillis()
                 say("Live AI photo: one-shot capture failed (${err ?: "CANCELLED"})")
+                announceCameraCue(
+                    CameraFeedback("ONE_SHOT_FAIL", "지금 화면을 가져오지 못했습니다. 잠시 후 다시 시도해 주세요.", null, isError = true),
+                    cooldownMs = 5_000L,
+                )
                 return null
             } finally {
                 if (startedHere && !liveCameraOn) {
@@ -650,7 +973,11 @@ class Assistant(
         }
         if (liveAi.active && !_translateMode.value) {
             if (cameraOffPhrase.containsMatchIn(cleaned)) {
-                turnOffLiveCamera("voice: $cleaned")
+                if (!liveCameraOn && liveCameraJob?.isActive != true) {
+                    announceCameraCue(CameraFeedback("ALREADY_OFF", "카메라가 이미 꺼져 있습니다.", null), cooldownMs = 3_000L)
+                } else {
+                    turnOffLiveCamera("voice: $cleaned")
+                }
                 return true
             }
             if (cameraOnPhrase.containsMatchIn(cleaned)) {
@@ -1014,7 +1341,12 @@ class Assistant(
                 try {
                     if (wasActive) kotlinx.coroutines.delay(250)
                     if (translateEpoch.get() != myEpoch) return@launch
-                    say("Live AI Vision-First ($reason): starting headless 1fps camera before HFP mic")
+                    say("Live AI Vision-First ($reason): starting headless Wi-Fi camera before HFP mic")
+                    val busyWaitUntil = System.currentTimeMillis() + 6_000L
+                    while (camera.isBusy && translateEpoch.get() == myEpoch && System.currentTimeMillis() < busyWaitUntil) {
+                        delay(150L)
+                    }
+                    if (translateEpoch.get() != myEpoch) return@launch
                     camera.on()
                     val camErr = awaitCameraReadyOrFail(16_000L) {
                         translateEpoch.get() != myEpoch || runCatching { liveFrame() }.getOrNull() != null
@@ -1024,6 +1356,7 @@ class Assistant(
                         say("Live AI Vision-First ($reason): camera frames ready -> opening Live AI voice session")
                     } else {
                         say("Live AI Vision-First ($reason): camera did not start ($camErr) -> continuing voice-only")
+                        announceCameraCue(cameraFailFeedback(camErr), cooldownMs = 1_500L, updateNotice = true)
                         camera.off()
                     }
                     liveAi.startManual(l?.let(::spoken) ?: locale, reason)

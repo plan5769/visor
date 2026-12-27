@@ -46,6 +46,10 @@ class AssistantCamera @Inject constructor(
         d?.thermal?.health ?: h.thermal
     }.distinctUntilChanged()
 
+    override val isBusy: Boolean get() = live.isBusy
+
+    override val stopped: Flow<Long> = live.stopped
+
     suspend fun act(action: CameraAction): Boolean = when (action) {
         CameraAction.TAKE_PHOTO -> {
             check(config.config.value.voicePhotos) { VOICE_PHOTOS_OFF }

@@ -389,8 +389,14 @@ class LiveStream(
     private val _wifiLost = MutableStateFlow(false)
     val wifiLost: StateFlow<Boolean> = _wifiLost.asStateFlow()
 
-    /** The picture now as a JPEG, decoded from the replay ring; null when no Live runs. */
-    suspend fun frameNow(): ByteArray? = if (_running.value) outputs.replay.lastPicture()?.let { grabJpeg(it, quality = 88) } else null
+    /** The picture now as a JPEG, decoded from the replay ring; null when no Live runs or the frame is stale. */
+    suspend fun frameNow(): ByteArray? {
+        if (!_running.value) return null
+        val last = receiver.lastFrameAt
+        val maxAgeMs = if (params?.liveAi == true) LIVE_AI_FRAME_STALE_MS else 4_000L
+        if (last <= startedAt || System.currentTimeMillis() - last > maxAgeMs) return null
+        return outputs.replay.lastPicture()?.let { grabJpeg(it, quality = 88) }
+    }
 
     // The glasses' own ceiling, from their SupportedConfiguration: 0 LOW, 1 MEDIUM, 2 HIGH.
     @Volatile
@@ -402,6 +408,8 @@ class LiveStream(
 
     private val answers = ConcurrentHashMap<Long, CompletableDeferred<StreamAnswer>>()
     private val controlAbortCode = AtomicInteger(0)
+    @Volatile
+    private var stoppedReason: Long? = null
 
     private class ControlAbortException(val code: Int) : RuntimeException("svc51350 status 0x${code.toString(16)}")
     private var startAnswer: CompletableDeferred<Long>? = null
@@ -546,15 +554,26 @@ class LiveStream(
      * session, 432x576 at 2 fps and 250 kbit/s, every frame a keyframe, OCR allowed, no audio (that is on svc15).
      */
     fun startLiveAi() {
-        if (job?.isActive == true || _running.value || lent.get()) return
+        if (lent.get()) {
+            _status.value = LiveStatus(LivePhase.FAILED, LiveProblem.WIFI_BUSY)
+            say("Live AI camera start skipped (WIFI_BUSY: lent=true)")
+            return
+        }
+        if (stopping?.isActive == true || job?.isActive == true || _running.value) {
+            say("Live AI camera start skipped (busy: job=${job?.isActive == true} stopping=${stopping?.isActive == true} running=${_running.value})")
+            return
+        }
         start(
-            GlassesApp.LIVE_STREAMING, SessionApp.FAIR_DEMO, StreamQuality.VERY_LOW, 120_000, 1,
+            GlassesApp.LIVE_STREAMING, SessionApp.FAIR_DEMO, StreamQuality.VERY_LOW, 250_000, 2,
             overWifi = true, groupBand = BAND_2GHZ, liveAi = true, wifi = LiveWifi.DIRECT,
         )
     }
 
     /** Whether the stream running now is Live AI's, and not the Live view's. */
     val forLiveAi: Boolean get() = _running.value && params?.liveAi == true
+
+    /** True while starting, running, or tearing down a stream. */
+    val isBusy: Boolean get() = job?.isActive == true || stopping?.isActive == true || _running.value
 
     fun start(
         app: GlassesApp,
@@ -578,6 +597,7 @@ class LiveStream(
         }
         val p = Params(app, session, quality, bitrate, frameRate, overWifi, groupBand, auto, liveAi, wifi, wifiSsid, wifiPassword, wifiOpen)
         params = p
+        stoppedReason = null
         groupStalls = 0
         _suggestGlassesHost.value = false
         _auto.value = auto
@@ -601,6 +621,7 @@ class LiveStream(
     private suspend fun run(p: Params) {
         startedAt = System.currentTimeMillis()
         controlAbortCode.set(0)
+        stoppedReason = null
         val reuse = p.overWifi && wifi != null && !_wifiLost.value && activeWifi == p.wifi && when (p.wifi) {
             LiveWifi.DIRECT -> groupBand == p.groupBand
             LiveWifi.GLASSES -> true
@@ -732,6 +753,13 @@ class LiveStream(
                 _status.value = LiveStatus(LivePhase.RUNNING)
                 if (_since.value == 0L) _since.value = now
             }
+            val remoteStop = stoppedReason
+            if (wanted && params?.liveAi == true && remoteStop != null) {
+                say("Live AI stream stopped by glasses (${stopReasonWords(remoteStop)}); yielding back to Assistant for HFP-safe handling")
+                stop()
+                fail(LiveProblem.SESSION_FAILED)
+                return
+            }
             if (params?.auto == true && _status.value.phase == LivePhase.RUNNING && job?.isActive != true) steer(now)
             if (!wanted || job?.isActive == true) continue
             if (last > startedAt) {
@@ -752,6 +780,12 @@ class LiveStream(
                 else -> null
             } ?: continue
             say("Stalled: $why. ${stallWords(now)}")
+            if (params?.liveAi == true) {
+                say("Live AI stream stalled ($why); stopping so Assistant can yield HFP before reconnecting")
+                stop()
+                fail(LiveProblem.GAVE_UP)
+                return
+            }
             if (++attempts > MAX_RESTARTS) {
                 say("Giving up after $MAX_RESTARTS restarts")
                 stop()
@@ -843,7 +877,7 @@ class LiveStream(
         outputs.onStreamEnded()
         stopping = scope.launch {
             job?.cancelAndJoin()
-            if (wifi != null || (!noSession && connection.state.value.link == LinkState.READY)) {
+            if (stoppedReason == null && (wifi != null || (!noSession && connection.state.value.link == LinkState.READY))) {
                 val answer = ask(StreamType.CONTROL_STREAM_REQUEST) { controlStream(it, StreamAction.STOP) }
                 say("Stop: ${answer.words()}")
             }
@@ -1296,6 +1330,7 @@ class LiveStream(
             StreamType.CONTROL_STREAM_STOPPED -> {
                 val reason = parseStreamStopped(message.payload)
                 say("The glasses stopped the stream: ${stopReasonWords(reason)}")
+                if (wanted) stoppedReason = reason
                 _stopped.tryEmit(reason)
             }
             StreamType.SYSTEM_HEALTH_EVENT -> {
@@ -1340,6 +1375,7 @@ private class SoftApAsk(val answer: CompletableDeferred<SoftApInfo>, val ssid: S
 private const val JOIN_TRIES = 8
 private const val LAN_JOIN_TRIES = 3
 private const val NO_VIDEO_MS = 12_000L
+private const val LIVE_AI_FRAME_STALE_MS = 4_500L
 private const val APP_START_MS = 7_000L
 private const val ANSWER_MS = 5_000L
 private const val MAX_RESTARTS = 5
