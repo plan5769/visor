@@ -307,7 +307,7 @@ class GlassesEars(
         }
         if (!startedNoted) {
             startedNoted = true
-            onProblem("ears started: tag=$tag onDevice=$onDevice keepAudio=$keepAudio partial=${onPartial != null}")
+            onProblem("ears started: tag=$tag onDevice=$onDevice keepAudio=$keepAudio partial=true(cb=${onPartial != null})")
         }
         r.startListening(intent)
         val out = FileOutputStream(write.fileDescriptor)
@@ -345,6 +345,7 @@ class GlassesEars(
     /** The recogniser goes and the audio stays, as on a phone without recognition: [finish] closes the rest. */
     private fun stopRecognizing() {
         if (closed || !recognizing) return
+        cancelSilenceWatchdog()
         recognizing = false
         queue.clear()
         queue.offer(END)
@@ -362,6 +363,7 @@ class GlassesEars(
 
     private fun close() {
         if (closed) return
+        cancelSilenceWatchdog()
         closed = true
         accepting = false
         queue.clear()
@@ -403,6 +405,7 @@ class GlassesEars(
 
     /** Listening again on a fresh pipe; [fresh] on a new recogniser too. */
     private fun relisten(fresh: Boolean) {
+        cancelSilenceWatchdog()
         if (fresh) {
             pendingPartialText = ""
             lastSpeechActivityMs = 0L
@@ -418,6 +421,42 @@ class GlassesEars(
         }
     }
 
+    private val watchdogRunnable = Runnable {
+        if (closed || !accepting) return@Runnable
+        val rescued = pendingPartialText.trim()
+        if (!utteranceStarted || rescued.length < 2) return@Runnable
+        val nowMs = System.currentTimeMillis()
+        val lastAct = maxOf(lastSpeechActivityMs, lastVoiceFrameMs)
+        val idleMs = if (lastAct > 0L) nowMs - lastAct else SPEECH_END_WATCHDOG_MS
+        if (idleMs < SPEECH_END_WATCHDOG_MS) {
+            scheduleSilenceWatchdog((SPEECH_END_WATCHDOG_MS - idleMs).coerceAtLeast(150L))
+            return@Runnable
+        }
+        if ((nowMs - lastRescuedAtMs) <= 1_200L) return@Runnable
+        lastRescuedAtMs = nowMs
+        pendingPartialText = ""
+        lastSpeechActivityMs = 0L
+        utteranceStarted = false
+        lastSegmentAtMs = nowMs
+        noMatchCount = 0
+        utterances++
+        val from = speechFrom.takeIf { it > 0 } ?: clockMs
+        val to = clockMs.coerceAtLeast(from)
+        onProblem("ears watchdog: rescued after ${idleMs}ms silence (len=${rescued.length})")
+        onUtterance(rescued, from, to)
+        if (accepting && !closed) relisten(fresh = true) else close()
+    }
+
+    private fun scheduleSilenceWatchdog(delayMs: Long = SPEECH_END_WATCHDOG_MS) {
+        if (closed || !accepting) return
+        main.removeCallbacks(watchdogRunnable)
+        main.postDelayed(watchdogRunnable, delayMs)
+    }
+
+    private fun cancelSilenceWatchdog() {
+        main.removeCallbacks(watchdogRunnable)
+    }
+
     private inner class Listener : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
             readyCount++
@@ -427,6 +466,7 @@ class GlassesEars(
             }
         }
         override fun onBeginningOfSpeech() {
+            cancelSilenceWatchdog()
             beginCount++
             speechFrom = clockMs
             lastSpeechActivityMs = System.currentTimeMillis()
@@ -449,6 +489,7 @@ class GlassesEars(
                 if (text != pendingPartialText) {
                     lastSpeechActivityMs = System.currentTimeMillis()
                     pendingPartialText = text
+                    scheduleSilenceWatchdog()
                 }
                 onPartial?.invoke(text)
             }
@@ -456,6 +497,7 @@ class GlassesEars(
         override fun onEvent(eventType: Int, params: Bundle?) = Unit
 
         override fun onError(error: Int) {
+            cancelSilenceWatchdog()
             lastErrorCode = error
             // The phone has no model for this language yet: ask it to fetch one, and hear on its usual recogniser.
             if (usingOnDevice && (error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE)) {
@@ -524,6 +566,7 @@ class GlassesEars(
         }
 
         override fun onResults(results: Bundle?) {
+            cancelSilenceWatchdog()
             pendingPartialText = ""
             lastSpeechActivityMs = 0L
             utteranceStarted = false
@@ -533,6 +576,7 @@ class GlassesEars(
         }
 
         override fun onSegmentResults(segmentResults: Bundle) {
+            cancelSilenceWatchdog()
             pendingPartialText = ""
             lastSpeechActivityMs = 0L
             utteranceStarted = false
@@ -562,6 +606,7 @@ class GlassesEars(
         @Volatile
         var defaultMaxNoMatchRestarts = 2
         const val RATE = 16_000
+        const val SPEECH_END_WATCHDOG_MS = 3_000L
         const val RESTARTS = 5
         const val RESTART_WINDOW_MS = 5_000L
         const val MIN_AUDIO_MS = 200L

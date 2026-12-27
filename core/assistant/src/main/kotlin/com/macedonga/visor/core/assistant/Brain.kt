@@ -1269,7 +1269,27 @@ class Brain(
             val code = http.responseCode
             val text = (if (code in 200..299) http.inputStream else http.errorStream)?.use { it.readBytes().decodeToString() }.orEmpty()
             if (code !in 200..299) {
-                val message = runCatching { JSONObject(text).getJSONObject("error").getString("message") }.getOrDefault(text.take(200))
+                val message = runCatching {
+                    val err = JSONObject(text).getJSONObject("error")
+                    val base = err.optString("message").ifBlank { text.take(200) }
+                    val extras = buildList {
+                        val details = err.optJSONArray("details")
+                        if (details != null) {
+                            for (i in 0 until details.length()) {
+                                val d = details.optJSONObject(i) ?: continue
+                                d.optString("retryDelay").takeIf { it.isNotBlank() }?.let { add("\"retryDelay\":\"$it\"") }
+                                val violations = d.optJSONArray("violations")
+                                if (violations != null) {
+                                    for (j in 0 until violations.length()) {
+                                        violations.optJSONObject(j)?.optString("quotaId")
+                                            ?.takeIf { it.isNotBlank() }?.let { add("quotaId=$it") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (extras.isEmpty()) base else "$base [${extras.joinToString(", ")}]"
+                }.getOrDefault(text.take(200))
                 throw ModelRefused(code, message, refusalOf(code, text))
             }
             call.resume(JSONObject(text))

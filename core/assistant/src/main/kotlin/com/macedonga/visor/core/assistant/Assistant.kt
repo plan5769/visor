@@ -6052,7 +6052,7 @@ class Assistant(
         // From the glasses' question to the phone's own words for it, in a language the glasses do not hear.
         const val HEARD_WAIT_MS = 8_000L
         // Glasses that never close their microphone time out on a longer wait (#170).
-        const val MIC_END_WAIT_MS = 4_000L
+        const val MIC_END_WAIT_MS = 2_000L
         const val SESSION_USE_CASE = 7L
         const val LIVE_AI_USE_CASE = 3L
         const val REMOTE_SUCCESS = 12L
@@ -6064,7 +6064,7 @@ class Assistant(
         const val REGISTER_AGAIN_MS = 2_500L
         // svc15's statuses for a channel its restarted assistant closed.
         val CHANNEL_GONE = setOf(0xc002, 0xc010)
-        const val QUESTION_GRACE_MS = 3_000L
+        const val QUESTION_GRACE_MS = 1_000L
         const val AUDIO_TAIL_MS = 400L
         const val UNCLAIMED_AUDIO_MS = 900L
         // How long a 3p turn waits for the rest of its question before it is answered.
