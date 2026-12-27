@@ -1044,7 +1044,7 @@ internal class LiveModelSession(
             .put("inputAudioTranscription", JSONObject())
             .apply { if (!useTextOnly) put("outputAudioTranscription", JSONObject()) }
         if (!isLiveTranslate) {
-            val (triggerTok, targetTok) = if (isTranslateSession) "800" to "300" else "16000" to "8000"
+            val (triggerTok, targetTok) = if (isTranslateSession) "800" to "300" else "6000" to "3000"
             setup.put("contextWindowCompression", JSONObject().put("triggerTokens", triggerTok).put("slidingWindow", JSONObject().put("targetTokens", targetTok)))
             setup.put("sessionResumption", JSONObject().apply { resumptionHandle?.let { put("handle", it) } })
         }

@@ -980,12 +980,12 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                                     onClick = {
                                         speedDraft = 1.0f
                                         pitchDraft = 1.0f
-                                        stepsDraft = 6f
+                                        stepsDraft = 8f
                                         model.store.update {
                                             it.copy(
                                                 localTtsSpeed = 1.0f,
                                                 localTtsPitch = 1.0f,
-                                                localTtsNumSteps = 6,
+                                                localTtsNumSteps = 8,
                                             )
                                         }
                                     },
@@ -1028,14 +1028,14 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                             Slider(
                                 value = stepsDraft,
                                 onValueChange = {
-                                    stepsDraft = Math.round(it).coerceIn(3, 10).toFloat()
+                                    stepsDraft = Math.round(it).coerceIn(3, 12).toFloat()
                                 },
                                 onValueChangeFinished = {
-                                    val st = Math.round(stepsDraft).coerceIn(3, 10)
+                                    val st = Math.round(stepsDraft).coerceIn(3, 12)
                                     model.store.update { it.copy(localTtsNumSteps = st) }
                                 },
-                                valueRange = 3f..10f,
-                                steps = 6,
+                                valueRange = 3f..12f,
+                                steps = 8,
                             )
                             Text(
                                 "음색 자체 변경은 위 보이스 선택(화자 SID 0~9)을 사용하세요.",
