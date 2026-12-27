@@ -1004,12 +1004,12 @@ class Brain(
                     ?.optJSONObject("thinkingConfig")
                     ?.optString("thinkingLevel")
                     .orEmpty()
-                val reserveMs = if (!isFallbackModel && hasModelFallbacks && rem > 4_200L) 2_800L else 0L
+                val reserveMs = if (!isFallbackModel && hasModelFallbacks && rem > 5_200L) 3_800L else 0L
                 val tierCapMs = when {
                     currentImgPresent() -> 12_500L
-                    isFallbackModel -> 6_500L
-                    isFreeKey && freeFirst -> 6_500L
-                    else -> 7_200L
+                    isFallbackModel -> 5_000L
+                    isFreeKey && freeFirst -> 3_500L
+                    else -> 4_200L
                 }
                 val attemptTimeoutMs = (rem - reserveMs).coerceIn(1_000L, minOf(rem, tierCapMs)).toInt()
                 val targetUrl = "$GEMINI_API/models/$effectiveModel:generateContent"

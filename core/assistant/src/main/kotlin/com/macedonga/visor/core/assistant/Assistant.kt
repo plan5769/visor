@@ -1876,10 +1876,10 @@ class Assistant(
                     }
                     val tier = KoreanTurnPolicy.classify(joinedSoFar, isInitialSingleWord = lone && curCount == 1)
                     val neededSilenceMs = when (tier) {
-                        TurnCompleteness.MISHEARD_WAKE -> TurnCompleteness.MISHEARD_WAKE.silenceMs
-                        TurnCompleteness.COMPLETE -> if (lastCount > 1) 280L else TurnCompleteness.COMPLETE.silenceMs
-                        TurnCompleteness.AMBIGUOUS -> TurnCompleteness.AMBIGUOUS.silenceMs
-                        TurnCompleteness.INCOMPLETE -> TurnCompleteness.INCOMPLETE.silenceMs
+                        TurnCompleteness.MISHEARD_WAKE -> 1_600L
+                        TurnCompleteness.COMPLETE -> if (lastCount > 1) 220L else 180L
+                        TurnCompleteness.AMBIGUOUS -> 450L
+                        TurnCompleteness.INCOMPLETE -> 1_000L
                     }
                     if (silenceSinceChangeMs >= neededSilenceMs) break
                     delay(JOIN_POLL_MS)

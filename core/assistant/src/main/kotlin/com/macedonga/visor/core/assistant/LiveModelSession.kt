@@ -138,7 +138,7 @@ internal class LiveModelSession(
     private var offlineEars: GlassesEars? = null
     @Volatile private var offlineEmittedPrefix: String = ""
     @Volatile private var offlinePartialJob: Job? = null
-    private val uplinkVad = VoiceActivityGate(sampleRate = 16_000, hangoverMs = 600L)
+    private val uplinkVad = VoiceActivityGate(sampleRate = 16_000, hangoverMs = 450L)
     private val vadPreroll = ArrayDeque<ShortArray>()
     private var vadPrerollSamples = 0
     @Volatile private var lastUplinkSendAtMs: Long = 0L
@@ -501,7 +501,7 @@ internal class LiveModelSession(
         if (delta.length < 6 && !hasPunct) return
         offlinePartialJob?.cancel()
         offlinePartialJob = scope.launch {
-            delay(if (hasPunct) 200L else 700L)
+            delay(if (hasPunct) 120L else 400L)
             if (closed.get()) return@launch
             offlineEmittedPrefix = text
             handleOfflineTranslateUtterance(delta, fromPartial = true)
@@ -1058,7 +1058,7 @@ internal class LiveModelSession(
                         .put("disabled", false)
                         .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
                         .put("prefixPaddingMs", 120)
-                        .put("silenceDurationMs", if (isTranslateSession) 300 else 350),
+                        .put("silenceDurationMs", if (isTranslateSession) 250 else 300),
                 ),
             )
         }
