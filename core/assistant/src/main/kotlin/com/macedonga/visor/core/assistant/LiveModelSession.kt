@@ -125,6 +125,7 @@ internal class LiveModelSession(
     private val activeLocalTts: Boolean
         get() = useOfflineSttTranslate || (useLocalTts && (protocol != LiveProtocol.GEMINI || sentTextModality))
     internal val isUsingLocalTts: Boolean get() = activeLocalTts
+    internal val activeVoiceName: String get() = voice.ifBlank { "default" }
     private var vadWasSpeech = false
     private val pendingGatePcm = ArrayDeque<Pair<ByteArray, Int>>()
     private var pendingGateBytes = 0

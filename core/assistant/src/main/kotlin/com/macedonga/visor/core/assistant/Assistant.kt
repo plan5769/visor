@@ -246,6 +246,7 @@ class Assistant(
             _translateMode.value = false
             resetLiveCameraState()
             activeLiveSession = null
+            restoreLiveCallVolume()
             activeLivePlayout = null
             val l = link
             if (l != null && store.config.value.enabled) {
@@ -1268,6 +1269,7 @@ class Assistant(
         _translateMode.value = translateLang != null
         resetLiveCameraState()
         activeLiveSession = null
+        restoreLiveCallVolume()
         activeLivePlayout = null
         val label = if (translateLang != null) "실시간 통역 시작 (자동 → 한국어)" else "Live AI 시작"
         cancelActiveTurn(l, "Live AI voice trigger: $rawWords", resetPhase = false)
@@ -1322,6 +1324,7 @@ class Assistant(
         liveCameraJob?.cancel()
         liveCameraJob = null
         activeLiveSession = null
+        restoreLiveCallVolume()
         activeLivePlayout = null
         val l = link
         ears?.stop()
@@ -1399,6 +1402,7 @@ class Assistant(
         _translateMode.value = true
         resetLiveCameraState()
         activeLiveSession = null
+        restoreLiveCallVolume()
         activeLivePlayout = null
         val l = link
         ears?.stop()
@@ -1442,6 +1446,7 @@ class Assistant(
         _liveCameraThermal.value = null
         camera.off()
         activeLiveSession = null
+        restoreLiveCallVolume()
         activeLivePlayout = null
         if (!liveAi.active && !wasSwitching) {
             _translateMode.value = false
@@ -3854,7 +3859,7 @@ class Assistant(
             else -> null
         }
         if (pcm != null && pcm.samples.isNotEmpty()) {
-            playPcmViaAudioTrack(pcm.samples, pcm.rate)
+            playPcmViaAudioTrack(pcm.samples, pcm.rate, isSpeechRef = true)
         } else {
             speakQuotaFallbackTts(text)
         }
@@ -3978,15 +3983,159 @@ class Assistant(
                 else -> null
             }
             if (pcm != null && pcm.samples.isNotEmpty()) {
-                playPcmViaAudioTrack(pcm.samples, pcm.rate)
+                playPcmViaAudioTrack(pcm.samples, pcm.rate, isSpeechRef = true)
             } else {
                 speakQuotaFallbackTts(msg)
             }
         }
     }
 
-    private suspend fun playPcmViaAudioTrack(samples: ShortArray, rate: Int) {
+    private val audioGainPrefs by lazy {
+        context.getSharedPreferences("live_audio_gain", Context.MODE_PRIVATE)
+    }
+    @Volatile private var cachedRefVoiceRms: Double = -1.0
+    @Volatile private var savedCallVol: Int? = null
+    @Volatile private var callVolBoostedThisSession: Boolean = false
+
+    private fun currentRefVoiceRms(): Double {
+        val cur = cachedRefVoiceRms
+        if (cur > 0.0) return cur
+        val saved = audioGainPrefs.getFloat("ref_rms", 0f).toDouble()
+        val resolved = if (saved in 2500.0..11000.0) saved else 5800.0
+        cachedRefVoiceRms = resolved
+        return resolved
+    }
+
+    private fun normalizeGainVoiceId(raw: String): String =
+        raw.trim().lowercase(Locale.ROOT).ifBlank { "default" }
+
+    private fun readStoredVoiceRms(voiceId: String): Double? {
+        val v = audioGainPrefs.getFloat("rms_${normalizeGainVoiceId(voiceId)}", 0f).toDouble()
+        return v.takeIf { it in 1200.0..16000.0 }
+    }
+
+    private fun measureActiveChunkEnergy(pcm: ShortArray): Pair<Double, Long> {
+        if (pcm.isEmpty()) return 0.0 to 0L
+        var sumSq = 0.0
+        for (s in pcm) {
+            val d = s.toDouble()
+            sumSq += d * d
+        }
+        val rms = kotlin.math.sqrt(sumSq / pcm.size)
+        return if (rms >= 400.0) sumSq to pcm.size.toLong() else 0.0 to 0L
+    }
+
+    private fun recordReferenceTtsRms(samples: ShortArray, rate: Int, tag: String) {
         if (samples.isEmpty() || rate <= 0) return
+        val minSamples = (rate.toLong() * 4L) / 10L
+        val chunkSize = (rate / 5).coerceAtLeast(1024)
+        var sumSq = 0.0
+        var active = 0L
+        var off = 0
+        while (off < samples.size) {
+            val end = minOf(samples.size, off + chunkSize)
+            var cSq = 0.0
+            for (i in off until end) {
+                val d = samples[i].toDouble()
+                cSq += d * d
+            }
+            val len = end - off
+            if (kotlin.math.sqrt(cSq / len) >= 400.0) {
+                sumSq += cSq
+                active += len.toLong()
+            }
+            off = end
+        }
+        if (active < minSamples) return
+        val measured = kotlin.math.sqrt(sumSq / active).coerceIn(2500.0, 11000.0)
+        val prev = audioGainPrefs.getFloat("ref_rms", 0f).toDouble()
+        val updated = if (prev in 2500.0..11000.0) prev * 0.8 + measured * 0.2 else measured
+        cachedRefVoiceRms = updated
+        audioGainPrefs.edit().putFloat("ref_rms", updated.toFloat()).apply()
+        say("Audio gain ref updated ($tag): meas=${measured.toInt()} ref=${updated.toInt()}")
+    }
+
+    private fun computeLiveVoiceGain(voiceId: String, comm: Boolean): Float {
+        val ref = currentRefVoiceRms()
+        val stored = readStoredVoiceRms(voiceId) ?: 4500.0
+        val routeBoost = if (comm) 1.35 else 1.0
+        return ((ref / stored) * routeBoost).toFloat().coerceIn(0.80f, 2.50f)
+    }
+
+    private fun updateLiveVoiceRms(voiceId: String, route: String, measuredRms: Double) {
+        val key = normalizeGainVoiceId(voiceId)
+        val clamped = measuredRms.coerceIn(1500.0, 14000.0)
+        val prev = readStoredVoiceRms(key)
+        val updated = if (prev != null) prev * 0.75 + clamped * 0.25 else clamped
+        val ref = currentRefVoiceRms()
+        val routeBoost = if (route == "COMM") 1.35 else 1.0
+        val nextGain = ((ref / updated) * routeBoost).toFloat().coerceIn(0.80f, 2.50f)
+        audioGainPrefs.edit()
+            .putFloat("rms_$key", updated.toFloat())
+            .putFloat("gain_${key}_$route", nextGain)
+            .apply()
+        say("Live AI gain learned: voice=$key route=$route meas=${clamped.toInt()} rms=${updated.toInt()} nextMult=${String.format(Locale.US, "%.2f", nextGain)}")
+    }
+
+    private fun applyGainSoftLimit(pcm: ShortArray, gain: Float): ShortArray {
+        val out = ShortArray(pcm.size)
+        val knee = 24000f
+        val headroom = 8760f
+        for (i in pcm.indices) {
+            val x = pcm[i] * gain
+            val absX = kotlin.math.abs(x)
+            val y = if (absX <= knee) {
+                x
+            } else {
+                val sign = if (x >= 0f) 1f else -1f
+                val excess = (absX - knee) / headroom
+                sign * (knee + headroom * kotlin.math.tanh(excess.toDouble()).toFloat())
+            }
+            out[i] = y.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
+        return out
+    }
+
+    private fun maybeBoostLiveCallVolume(am: android.media.AudioManager?, comm: Boolean, isCue: Boolean) {
+        if (!comm || isCue || am == null || callVolBoostedThisSession) return
+        callVolBoostedThisSession = true
+        runCatching {
+            val callVol = am.getStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL)
+            val callMax = am.getStreamMaxVolume(android.media.AudioManager.STREAM_VOICE_CALL)
+            val musicVol = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+            val musicMax = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+            if (callMax <= 0 || musicMax <= 0) return
+            val target = kotlin.math.ceil((musicVol.toDouble() / musicMax.toDouble()) * callMax).toInt().coerceIn(0, callMax)
+            if (target > callVol) {
+                savedCallVol = callVol
+                am.setStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL, target, 0)
+                say("Live AI volume sync: callVol $callVol -> $target/$callMax (music $musicVol/$musicMax)")
+            }
+        }.onFailure { err ->
+            say("Live AI volume sync skipped: ${err.javaClass.simpleName}: ${err.message}")
+        }
+    }
+
+    private fun restoreLiveCallVolume() {
+        val prev = savedCallVol
+        savedCallVol = null
+        callVolBoostedThisSession = false
+        if (prev == null) return
+        runCatching {
+            val am = context.getSystemService(android.media.AudioManager::class.java) ?: return
+            val cur = am.getStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL)
+            if (cur != prev) {
+                am.setStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL, prev, 0)
+                say("Live AI volume restored: callVol $cur -> $prev")
+            }
+        }.onFailure { err ->
+            say("Live AI volume restore skipped: ${err.javaClass.simpleName}: ${err.message}")
+        }
+    }
+
+    private suspend fun playPcmViaAudioTrack(samples: ShortArray, rate: Int, isSpeechRef: Boolean = false) {
+        if (samples.isEmpty() || rate <= 0) return
+        if (isSpeechRef) recordReferenceTtsRms(samples, rate, "cue")
         val minBuf = AudioTrack.getMinBufferSize(
             rate,
             AudioFormat.CHANNEL_OUT_MONO,
@@ -4552,6 +4701,12 @@ class Assistant(
                 var lastSpeedChangeMs = 0L
                 val l = link
                 val am = context.getSystemService(android.media.AudioManager::class.java)
+                maybeBoostLiveCallVolume(am, comm, isCue)
+                val gainVoiceId = if (isLocalTtsTurn) "local" else (activeLiveSession?.activeVoiceName ?: "default")
+                val gainRoute = if (comm) "COMM" else "MEDIA"
+                val turnGain = if (isCue) 1.0f else computeLiveVoiceGain(gainVoiceId, comm)
+                var gainSumSq = 0.0
+                var gainActiveSamples = 0L
                 if (reused) {
                     say("Live AI audio: rate=$rate usage=${if (comm) "COMM" else "MEDIA"} reused=true mode=${am?.mode}")
                 } else {
@@ -4589,6 +4744,9 @@ class Assistant(
                     val trSid = runCatching { track.audioSessionId }.getOrDefault(-1)
                     val trUnd = runCatching { track.underrunCount }.getOrDefault(-1)
                     say("Live AI audioHw: turn=${if (turnId.startsWith("cue-")) "cue" else "model"} reused=$reused sid=$trSid rate=$trRate pbRate=$trPbRate bufF=$trBuf capF=$trCap underrunAbs=$trUnd routed=[$trRouted] commDev=[$commDev]")
+                    if (!isCue) {
+                        say("Live AI gain: voice=$gainVoiceId route=$gainRoute mult=${String.format(Locale.US, "%.2f", turnGain)} refRms=${currentRefVoiceRms().toInt()} voiceRms=${readStoredVoiceRms(gainVoiceId)?.toInt() ?: -1}")
+                    }
                     l?.let { setPhase(it, AssistantPhase.SPEAKING) }
                     val slice = (rate / 20).coerceAtLeast(1024)
                     if (!useAdaptiveSpeed) {
@@ -4612,11 +4770,23 @@ class Assistant(
                                 val sentMsNow = sentSamples * 1000L / rate.coerceAtLeast(1)
                                 say("Live AI audioStat: sentMs=$sentMsNow chunks=$chunkCount chunkMs=$minChunkMs..$maxChunkMs underruns=$deltaU maxGapMs=$maxGapMs")
                             }
+                            if (!isCue) {
+                                val (sq, cnt) = measureActiveChunkEnergy(pcm)
+                                if (cnt > 0L) {
+                                    gainSumSq += sq
+                                    gainActiveSamples += cnt
+                                }
+                            }
+                            val outPcm = if (!isCue && kotlin.math.abs(turnGain - 1.0f) >= 0.02f) {
+                                applyGainSoftLimit(pcm, turnGain)
+                            } else {
+                                pcm
+                            }
                             var off = 0
-                            while (off < pcm.size && !interrupted) {
-                                val count = minOf(slice, pcm.size - off)
+                            while (off < outPcm.size && !interrupted) {
+                                val count = minOf(slice, outPcm.size - off)
                                 val written = withContext(Dispatchers.IO) {
-                                    track.write(pcm, off, count, AudioTrack.WRITE_BLOCKING)
+                                    track.write(outPcm, off, count, AudioTrack.WRITE_BLOCKING)
                                 }
                                 if (written < 0) {
                                     trackBroken = true
@@ -4627,6 +4797,9 @@ class Assistant(
                                 sentSamples += written
                             }
                             if (trackBroken) break
+                        }
+                        if (!isCue && !trackBroken && gainActiveSamples >= (rate.toLong() * 6L) / 10L) {
+                            updateLiveVoiceRms(gainVoiceId, gainRoute, kotlin.math.sqrt(gainSumSq / gainActiveSamples))
                         }
                     } else {
                         withContext(Dispatchers.IO) {
@@ -5369,6 +5542,8 @@ class Assistant(
                 mux.send(s0, header, messageType = MT_STREAM_HEADER); headerSent = true
                 setPhase(l, AssistantPhase.SPEAKING)
                 say("Speech: streaming ${text.length} characters (${chunks.size} chunks) from local ${c.localTtsModel.ifBlank { "auto" }} (sid=${c.localTtsVoice.ifBlank { "0" }}, ${firstPcm.synthStats})")
+                val localRefTag = "local-${c.localTtsModel.ifBlank { "auto" }}"
+                recordReferenceTtsRms(firstPcm.samples, firstPcm.rate, localRefTag)
                 pendingPackets.addAll(encoder.encode(firstPcm.samples)); flushPairs(false)
                 var chunkIdx = 1
                 for (res in pcmChannel) {
@@ -5378,6 +5553,7 @@ class Assistant(
                     val pcm = res.getOrThrow()
                     if (pcm.rate != firstPcm.rate) { say("Speech: rate changed (${firstPcm.rate} -> ${pcm.rate}); skipping chunk ${chunkIdx + 1}"); chunkIdx++; continue }
                     if (pcm.samples.isNotEmpty()) {
+                        recordReferenceTtsRms(pcm.samples, pcm.rate, localRefTag)
                         if (spacer.isNotEmpty()) pendingPackets.addAll(encoder.encode(spacer))
                         pendingPackets.addAll(encoder.encode(pcm.samples))
                     }
