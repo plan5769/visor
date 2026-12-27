@@ -27,10 +27,6 @@ import com.macedonga.visor.core.connection.GlassesTarget
 import com.macedonga.visor.core.design.Visor
 import com.macedonga.visor.core.identity.IdentityStore
 import com.macedonga.visor.device.DeviceScreen
-import com.macedonga.visor.display.CaptionsScreen
-import com.macedonga.visor.display.DisplayTool
-import com.macedonga.visor.display.GesturesScreen
-import com.macedonga.visor.display.PrompterScreen
 import com.macedonga.visor.features.ConversationFocusScreen
 import com.macedonga.visor.features.HearingCorrectionScreen
 import com.macedonga.visor.features.HearingTestScreen
@@ -171,13 +167,10 @@ data object PhoneAccessKey : NavKey
 data object NotifyAppsKey : NavKey
 
 @Serializable
-data object PrompterKey : NavKey
 
 @Serializable
-data object GesturesKey : NavKey
 
 @Serializable
-data object CaptionsKey : NavKey
 
 @Serializable
 data object RequestLogKey : NavKey
@@ -251,12 +244,7 @@ fun VisorNav(opens: Flow<String>, markAtLaunch: Boolean) {
                             },
                             onMetaAi = { backStack.add(MetaAiKey) },
                             onSettings = { backStack.add(SettingsKey) },
-                            onDisplayTool = { tool ->
                                 when (tool) {
-                                    DisplayTool.TELEPROMPTER -> backStack.add(PrompterKey)
-                                    DisplayTool.CAPTIONS -> backStack.add(CaptionsKey)
-                                    DisplayTool.GESTURES -> backStack.add(GesturesKey)
-                                    DisplayTool.MIRROR -> backStack.add(MirrorKey)
                                 }
                             },
                         )
@@ -305,9 +293,6 @@ fun VisorNav(opens: Flow<String>, markAtLaunch: Boolean) {
                     entry<AboutKey> { AboutScreen() }
                     entry<PhoneAccessKey> { PhoneAccessScreen() }
                     entry<NotifyAppsKey> { NotifyAppsScreen() }
-                    entry<PrompterKey> { PrompterScreen() }
-                    entry<GesturesKey> { GesturesScreen(open) }
-                    entry<CaptionsKey> { CaptionsScreen() }
                     entry<WifiNetworksKey> { WifiNetworksScreen() }
                     entry<AccountsKey> { AccountsScreen() }
                     entry<MetaAiKey> {

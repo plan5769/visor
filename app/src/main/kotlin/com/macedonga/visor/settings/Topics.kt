@@ -46,7 +46,6 @@ enum class Topic(val title: Int, val icon: ImageVector, val sections: List<Pair<
         ),
     ),
     // The Display's: the band itself, then what the glasses do with it.
-    BAND(R.string.topic_band, VisorIcons.Pulse, listOf(R.string.section_on_glasses to listOf("sg_emg_display_off"))),
     // Spatial audio is the feature row: the setting does nothing while Meta's switch is off.
     SOUND(
         R.string.topic_sound, VisorIcons.Speaker,
@@ -94,7 +93,7 @@ enum class Topic(val title: Int, val icon: ImageVector, val sections: List<Pair<
         /** The main page's cards. */
         val CARDS = listOf(
             listOf(META_AI, LANGUAGE),
-            listOf(NOTIFICATIONS, CONTROLS, BAND, SOUND, HEARING, WEAR),
+            listOf(NOTIFICATIONS, CONTROLS, SOUND, HEARING, WEAR),
             listOf(CAMERA, PHOTOS, LIVE),
             listOf(PRIVACY, PHONE),
         )
@@ -132,7 +131,6 @@ internal fun rememberProduct(settings: GlassesSettings, lastSeen: LastSeen): Int
 
 /** Whether [product] has anything on this topic: the band is the Display's, and hearing is nothing but features. */
 fun Topic.shownOn(product: Int?): Boolean = when (this) {
-    Topic.BAND -> isDisplayProduct(product)
-    Topic.HEARING -> Feature.entries.any { it.topic == Topic.HEARING && it.offeredOn(product) }
+        Topic.HEARING -> Feature.entries.any { it.topic == Topic.HEARING && it.offeredOn(product) }
     else -> true
 }

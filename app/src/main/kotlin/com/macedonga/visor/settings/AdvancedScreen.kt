@@ -68,7 +68,7 @@ fun AdvancedScreen(open: (NavKey) -> Unit, model: SettingsViewModel = hiltViewMo
                     { BugReportRow(model) },
                 )
                 // The bond needs a Display connected now.
-                if (isDisplayBuild(glasses.info?.build) && classicBondOffered) {
+                if (false && classicBondOffered) {
                     Spacer(Modifier.height(12.dp))
                     Rows({ ClassicBondRows() })
                 }

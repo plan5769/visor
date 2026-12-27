@@ -44,7 +44,7 @@ fun productId(build: String?): Int? = parseBuild(build)?.device?.let { PRODUCT_I
 // Meta Ray-Ban Display.
 private val DISPLAY_PRODUCTS = setOf(259, 270, 271)
 
-fun isDisplayProduct(product: Int?): Boolean = product in DISPLAY_PRODUCTS
+fun isDisplayProduct(product: Int?): Boolean = false
 
 /** The name Meta sells a model under, for the product ids Visor has seen named; null for the others. */
 fun productName(product: Int?): String? = when {
@@ -63,7 +63,7 @@ private val NO_CAMERA_PRODUCTS = setOf(268)
 fun hasCamera(product: Int?): Boolean = product !in NO_CAMERA_PRODUCTS
 
 /** Whether a build fingerprint is a Meta Ray-Ban Display's. */
-fun isDisplayBuild(build: String?): Boolean = isDisplayProduct(productId(build))
+fun isDisplayBuild(build: String?): Boolean = false
 
 private fun uuidShaped(text: String): Boolean =
     text.length == 36 && text.split("-").map { it.length } == listOf(8, 4, 4, 4, 12)

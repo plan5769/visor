@@ -92,8 +92,6 @@ import com.macedonga.visor.core.media.LiveStream
 import com.macedonga.visor.core.media.MediaImport
 import com.macedonga.visor.core.session.LinkState
 import com.macedonga.visor.core.transport.LeKeeper
-import com.macedonga.visor.display.DisplayShelf
-import com.macedonga.visor.display.DisplayTool
 import com.macedonga.visor.gallery.rememberImportGate
 import com.macedonga.visor.pairs.Looks
 import com.macedonga.visor.pairs.Pairs
@@ -251,7 +249,6 @@ fun HomeScreen(
     onLive: () -> Unit,
     onMetaAi: () -> Unit,
     onSettings: () -> Unit,
-    onDisplayTool: (DisplayTool) -> Unit = {},
     model: HomeViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
@@ -561,7 +558,6 @@ fun HomeScreen(
             }
             // The Display's tools, for a Display: known by its build while connected, by what it last said while away.
             if (!elsewhere && (isDisplayBuild(state.info?.build) || isDisplayProduct(selectedProduct))) {
-                item(key = "display") { DisplayShelf(onDisplayTool, Modifier.padding(top = 4.dp, bottom = 8.dp).appear(entrance, 4)) }
             }
             if (!elsewhere && paired != false) {
                 item(key = "ai_switch") {
