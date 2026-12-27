@@ -491,14 +491,15 @@ internal class LiveModelSession(
 
     private fun handleOfflinePartial(rawText: String) {
         val text = rawText.trim()
-        if (text.length < 4 || closed.get()) return
+        if (text.length < 3 || closed.get()) return
         val delta = if (offlineEmittedPrefix.isNotEmpty() && text.startsWith(offlineEmittedPrefix)) {
             text.removePrefix(offlineEmittedPrefix).trim()
         } else {
             text
         }
+        if (delta.isEmpty()) return
         val hasPunct = delta.last() in "。？！.?!"
-        if (delta.length < 6 && !hasPunct) return
+        if (delta.length < 3 && !hasPunct) return
         offlinePartialJob?.cancel()
         offlinePartialJob = scope.launch {
             delay(if (hasPunct) 120L else 400L)

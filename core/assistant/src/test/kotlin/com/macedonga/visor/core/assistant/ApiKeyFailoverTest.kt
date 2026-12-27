@@ -296,7 +296,7 @@ class ApiKeyFailoverTest {
         val now = 1_766_600_000_000L
         val ctrl = ApiKeyFailoverController { now }
         ctrl.execute("GEMINI", "free", "paid", true, 15, true) { key ->
-            if (key == "free") throw ModelRefused(429, """PerMinute limit, "retryDelay":"180s"""", Refusal.LIMIT)
+            if (key == "free") throw ModelRefused(429, "PerMinute limit, \"retryDelay\":\"180s\"", Refusal.LIMIT)
             "ok:$key"
         }
         assertTrue(ctrl.status.value.usingBackup)

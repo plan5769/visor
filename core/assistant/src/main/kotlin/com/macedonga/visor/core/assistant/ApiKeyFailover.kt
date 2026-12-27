@@ -61,7 +61,7 @@ fun isMinuteQuotaOnly(detail: String): Boolean {
         "tpm" in low
 }
 
-private val RETRY_DELAY_JSON = Regex(""""retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"""", RegexOption.IGNORE_CASE)
+private val RETRY_DELAY_JSON = Regex("\"retryDelay\"\\s*:\\s*\"(\\d+(?:\\.\\d+)?)s\"", RegexOption.IGNORE_CASE)
 private val RETRY_IN_TEXT = Regex("""retry\s+in\s+(?:(\d+)\s*h\s*)?(?:(\d+)\s*m\s*)?(?:(\d+(?:\.\d+)?)\s*s)?""", RegexOption.IGNORE_CASE)
 
 fun parseQuotaRetryDelayMs(detail: String): Long? {
