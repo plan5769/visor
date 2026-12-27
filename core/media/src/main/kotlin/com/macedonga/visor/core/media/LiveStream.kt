@@ -548,8 +548,8 @@ class LiveStream(
     fun startLiveAi() {
         if (job?.isActive == true || _running.value || lent.get()) return
         start(
-            GlassesApp.MMAI_LIVE, SessionApp.MMAI_LIVE, StreamQuality.LIVE_AI, 125_000, 1,
-            overWifi = false, liveAi = true,
+            GlassesApp.LIVE_STREAMING, SessionApp.FAIR_DEMO, StreamQuality.VERY_LOW, 120_000, 1,
+            overWifi = true, groupBand = BAND_2GHZ, liveAi = true, wifi = LiveWifi.DIRECT,
         )
     }
 

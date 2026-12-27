@@ -333,8 +333,12 @@ class PhoneGroup(private val context: Context, private val note: (String) -> Uni
                     delay(250)
                 }
             }
-            val own = attempt == ATTEMPTS - 1
-            val mhz = if (attempt == 0) last else 0
+            val own = attempt == ATTEMPTS - 1 && band == BAND_AUTO
+            val mhz = when {
+                attempt == 0 -> last
+                attempt == ATTEMPTS - 1 && band == BAND_2GHZ -> 2437
+                else -> 0
+            }
             val refused = if (own) act { m.createGroup(ch, it) } else act { m.createGroup(ch, config(band, mhz), it) }
             val which = if (own) "Android's own group" else "our group" + if (mhz > 0) " on $mhz MHz" else ""
             note("Wi-Fi Direct try ${attempt + 1}: $which ${if (refused == null) "accepted" else reason(refused)}")
