@@ -105,6 +105,7 @@ internal class LiveModelSession(
     private val failoverSlotId: String? = null,
     private val failoverPrimaryKey: String? = null,
     private val failoverBaseCreditMinutes: Int = 15,
+    private val videoIntervalMsProvider: () -> Long = { GEMINI_VIDEO_INTERVAL_MS },
 ) {
     @Volatile private var lastCommandTurn: Any? = null
     private val failoverLock = Any()
@@ -288,8 +289,9 @@ internal class LiveModelSession(
         val prev = lastUplinkLogMs.get()
         if (now - prev >= 8_000L && lastUplinkLogMs.compareAndSet(prev, now)) {
             val vFrames = sentVideoFrames.getAndSet(0)
+            val vSkip = skippedVideoFrames.getAndSet(0)
             val vAgeMs = if (lastVideoSentAtMs > 0L) now - lastVideoSentAtMs else -1L
-            playout.note("Live AI uplink: sent=${sentChunks.getAndSet(0)} muted=${mutedChunks.getAndSet(0)} vadSkip=${vadSkippedChunks.getAndSet(0)} vFrames=$vFrames vAgeMs=$vAgeMs")
+            playout.note("Live AI uplink: sent=${sentChunks.getAndSet(0)} muted=${mutedChunks.getAndSet(0)} vadSkip=${vadSkippedChunks.getAndSet(0)} vFrames=$vFrames vSkip=$vSkip vAgeMs=$vAgeMs")
         }
     }
 
@@ -348,6 +350,8 @@ internal class LiveModelSession(
     private var videoJob: Job? = null
     @Volatile private var lastVideoSentAtMs = 0L
     private val sentVideoFrames = AtomicInteger(0)
+    private val skippedVideoFrames = AtomicInteger(0)
+    @Volatile private var lastSentLuma: ByteArray? = null
     private var idleTurnJob: Job? = null
     @Volatile
     private var lastAudioDeltaMs = 0L
@@ -874,7 +878,43 @@ internal class LiveModelSession(
 
     fun clearLatestFrame() {
         latestFrame = null
+        lastSentLuma = null
         lastVideoSentAtMs = 0L
+    }
+
+    private fun computeLuma32(jpeg: ByteArray): ByteArray? = runCatching {
+        val opts = android.graphics.BitmapFactory.Options().apply {
+            inSampleSize = 4
+            inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+        }
+        val decoded = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts) ?: return@runCatching null
+        val small = try {
+            android.graphics.Bitmap.createScaledBitmap(decoded, 32, 32, true)
+        } finally {
+            decoded.recycle()
+        }
+        try {
+            val pixels = IntArray(32 * 32)
+            small.getPixels(pixels, 0, 32, 0, 0, 32, 32)
+            ByteArray(pixels.size) { i ->
+                val p = pixels[i]
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                ((77 * r + 150 * g + 29 * b) shr 8).toByte()
+            }
+        } finally {
+            small.recycle()
+        }
+    }.getOrNull()
+
+    private fun meanLumaDiff(a: ByteArray, b: ByteArray): Float {
+        if (a.size != b.size || a.isEmpty()) return 255f
+        var sum = 0
+        for (i in a.indices) {
+            sum += kotlin.math.abs((a[i].toInt() and 0xFF) - (b[i].toInt() and 0xFF))
+        }
+        return sum.toFloat() / a.size
     }
 
     suspend fun sendFrameNow(): Boolean {
@@ -888,6 +928,7 @@ internal class LiveModelSession(
             JSONObject().put("video", JSONObject().put("mimeType", "image/jpeg").put("data", b64)),
         )
         socket.send(msg.toString())
+        lastSentLuma = computeLuma32(jpeg)
         lastVideoSentAtMs = System.currentTimeMillis()
         sentVideoFrames.incrementAndGet()
         return true
@@ -896,26 +937,33 @@ internal class LiveModelSession(
     private suspend fun refreshFrames() {
         if (!vision) return
         while (scope.isActive && !closed.get()) {
-            val now = System.currentTimeMillis()
-            val recentlySpoke = lastVoiceActivityAtMs > 0L && (now - lastVoiceActivityAtMs) <= 15_000L
-            if (lastVideoSentAtMs == 0L || recentlySpoke) {
-                val jpeg = runCatching { frameProvider() }.getOrNull()
-                if (jpeg != null) {
-                    latestFrame = jpeg
-                    val socket = ws
-                    if (protocol == LiveProtocol.GEMINI && ready && socket != null) {
+            val jpeg = runCatching { frameProvider() }.getOrNull()
+            if (jpeg != null) {
+                latestFrame = jpeg
+                val socket = ws
+                if (protocol == LiveProtocol.GEMINI && ready && socket != null) {
+                    val now = System.currentTimeMillis()
+                    val luma = computeLuma32(jpeg)
+                    val prev = lastSentLuma
+                    val speechSync = lastVoiceActivityAtMs > lastVideoSentAtMs && (now - lastVoiceActivityAtMs) <= 4_000L
+                    val heartbeatDue = lastVideoSentAtMs == 0L || (now - lastVideoSentAtMs) >= SMART_FRAME_HEARTBEAT_MS
+                    val sceneChanged = prev == null || luma == null || meanLumaDiff(prev, luma) >= SMART_FRAME_DIFF_THRESHOLD
+                    if (speechSync || heartbeatDue || sceneChanged) {
                         val b64 = Base64.getEncoder().encodeToString(jpeg)
                         val msg = JSONObject().put(
                             "realtimeInput",
                             JSONObject().put("video", JSONObject().put("mimeType", "image/jpeg").put("data", b64)),
                         )
                         socket.send(msg.toString())
+                        lastSentLuma = luma
                         lastVideoSentAtMs = System.currentTimeMillis()
                         sentVideoFrames.incrementAndGet()
+                    } else {
+                        skippedVideoFrames.incrementAndGet()
                     }
                 }
             }
-            delay(GEMINI_VIDEO_INTERVAL_MS)
+            delay(videoIntervalMsProvider().coerceIn(800L, 5_000L))
         }
     }
 
@@ -2035,7 +2083,9 @@ internal class LiveModelSession(
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
         const val DEFAULT_GPT_LIVE_BACKEND = "gpt-6-luna"
         const val HANDSHAKE_TIMEOUT_MS = 12_000L
-        const val GEMINI_VIDEO_INTERVAL_MS = 2_000L
+        const val GEMINI_VIDEO_INTERVAL_MS = 1_000L
+        const val SMART_FRAME_HEARTBEAT_MS = 10_000L
+        const val SMART_FRAME_DIFF_THRESHOLD = 8.5f
         const val VAD_KEEPALIVE_MS = 85_000L
         const val VAD_PREROLL_MAX_SAMPLES = 16_000 * 400 / 1000
         const val MAX_TOOL_OUTPUT = 1_000

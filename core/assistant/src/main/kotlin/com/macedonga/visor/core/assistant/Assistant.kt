@@ -346,6 +346,18 @@ class Assistant(
     }
 
     private val cameraOpGate = kotlinx.coroutines.sync.Mutex()
+    private val _liveCameraActive = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val liveCameraActive: kotlinx.coroutines.flow.StateFlow<Boolean> get() = _liveCameraActive
+    @Volatile private var latestCameraThermal: String? = null
+
+    /** Headless toggle callable from notification quick action, tile, or Home card. */
+    fun toggleLiveCamera(reason: String = "quick action") {
+        if (!liveAi.active || _translateMode.value) {
+            startManualLiveAi("$reason vision", withVision = true)
+            return
+        }
+        if (liveCameraOn) turnOffLiveCamera(reason) else turnOnLiveCamera(reason)
+    }
 
     /** Wait for a live frame or immediate stream failure, without a blind 30s stall. */
     private suspend fun awaitCameraReadyOrFail(timeoutMs: Long, isReady: suspend () -> Boolean): String? {
@@ -406,6 +418,7 @@ class Assistant(
             }
 
             if (ready && liveCameraOn && liveAi.active && activeLiveSession === session) {
+                _liveCameraActive.value = true
                 if (!wasOn) playCameraToggleTone(on = true)
                 say("Live AI camera ON ($reason): headless 1fps Wi-Fi vision streaming (continuous until OFF or thermal SEVERE)")
                 if (explicit) {
@@ -414,6 +427,12 @@ class Assistant(
                 // Keep streaming continuously until user turns it off or glasses hit SEVERE/CRITICAL thermal state.
                 camera.thermal.collect { health ->
                     if (!liveCameraOn || !liveAi.active || activeLiveSession !== session) return@collect
+                    if (health != latestCameraThermal) {
+                        latestCameraThermal = health
+                        if (health == "MODERATE" || health == "WARNING" || health == "ELEVATED") {
+                            say("Live AI camera thermal $health -> throttling vision cadence to 0.5 fps")
+                        }
+                    }
                     if (health == "SEVERE" || health == "CRITICAL") {
                         say("Live AI camera thermal protection triggered ($health)")
                         turnOffLiveCamera("thermal protection: $health")
@@ -421,6 +440,8 @@ class Assistant(
                 }
             } else if (liveCameraOn && liveAi.active && activeLiveSession === session) {
                 liveCameraOn = false
+                _liveCameraActive.value = false
+                latestCameraThermal = null
                 camera.off()
                 say("Live AI camera ON ($reason) failed: ${failReason ?: "NO_FRAMES"}")
                 if (explicit) {
@@ -434,6 +455,8 @@ class Assistant(
     private fun turnOffLiveCamera(reason: String) {
         if (!liveCameraOn) return
         liveCameraOn = false
+        _liveCameraActive.value = false
+        latestCameraThermal = null
         liveCameraJob?.cancel()
         liveCameraJob = null
         playCameraToggleTone(on = false)
@@ -924,6 +947,8 @@ class Assistant(
         activeTranslateLang = null
         _translateMode.value = false
         liveCameraOn = false
+        _liveCameraActive.value = false
+        latestCameraThermal = null
         liveCameraJob?.cancel()
         liveCameraJob = null
         activeLiveSession = null
@@ -3273,7 +3298,7 @@ class Assistant(
         val livePlayout = LiveAudioPlayout()
         val gatedFrame: suspend () -> ByteArray? = {
             if (liveAi.active && !_translateMode.value && liveCameraOn) {
-                runCatching { liveFrame() }.getOrNull()?.let { toModelJpeg(it, maxSide = 320, quality = 55) ?: it }
+                runCatching { liveFrame() }.getOrNull()?.let { toModelJpeg(it, maxSide = 512, quality = 60) ?: it }
             } else {
                 null
             }
@@ -3313,6 +3338,12 @@ class Assistant(
             fallbackConfig = liveFallbackCfg,
             failoverController = if (liveFallbackCfg != null) ApiKeyFailover.liveController else null,
             failoverSlotId = liveFailoverSlot,
+            videoIntervalMsProvider = {
+                when (latestCameraThermal) {
+                    "MODERATE", "WARNING", "ELEVATED" -> 2_000L
+                    else -> LiveModelSession.GEMINI_VIDEO_INTERVAL_MS
+                }
+            },
             failoverPrimaryKey = liveFailoverPrimary,
             failoverBaseCreditMinutes = c.keyRetryMinutes,
         )
