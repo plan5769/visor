@@ -3673,7 +3673,7 @@ class Assistant(
             { captureLivePhoto() }
         } else null
         val note = if (hasCamera) {
-            "Single-shot photo analysis is available via look_at_view."
+            "When live video is ON, frames stream continuously; answer directly from them without calling look_at_view. When live video is OFF, single-shot analysis is available via look_at_view. Check the latest [System] Camera ON/OFF note before saying whether the camera is on."
         } else {
             "Camera is off."
         }
@@ -3733,6 +3733,7 @@ class Assistant(
                 val cfgNow = store.config.value
                 cfgNow.smartFrameGating to cfgNow.smartFrameDiff.coerceIn(3f, 25f)
             },
+            isLiveCameraOnProvider = { liveCameraOn && _liveCameraActive.value },
         )
         activeLiveSession = session
         activeLivePlayout = livePlayout

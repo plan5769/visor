@@ -107,8 +107,10 @@ internal class LiveModelSession(
     private val failoverBaseCreditMinutes: Int = 15,
     private val videoIntervalMsProvider: () -> Long = { GEMINI_VIDEO_INTERVAL_MS },
     private val smartGatingProvider: () -> Pair<Boolean, Float> = { true to SMART_FRAME_DIFF_THRESHOLD },
+    private val isLiveCameraOnProvider: () -> Boolean = { false },
 ) {
     @Volatile private var lastCommandTurn: Any? = null
+    @Volatile private var lastLookAtViewAtMs = 0L
     private val failoverLock = Any()
     @Volatile private var switchedToFallback = false
     @Volatile private var activeCfg: AssistantConfig = config
@@ -1039,7 +1041,7 @@ internal class LiveModelSession(
             .put("inputAudioTranscription", JSONObject())
             .apply { if (!useTextOnly) put("outputAudioTranscription", JSONObject()) }
         if (!isLiveTranslate) {
-            val (triggerTok, targetTok) = if (isTranslateSession) "800" to "300" else "1800" to "900"
+            val (triggerTok, targetTok) = if (isTranslateSession) "800" to "300" else "16000" to "8000"
             setup.put("contextWindowCompression", JSONObject().put("triggerTokens", triggerTok).put("slidingWindow", JSONObject().put("targetTokens", targetTok)))
             setup.put("sessionResumption", JSONObject().apply { resumptionHandle?.let { put("handle", it) } })
         }
@@ -1068,7 +1070,9 @@ internal class LiveModelSession(
         }
         val thinkCfg = genConfig.optJSONObject("thinkingConfig")?.toString() ?: "none"
         val vadMs = setup.optJSONObject("realtimeInputConfig")?.optJSONObject("automaticActivityDetection")?.optInt("silenceDurationMs", -1) ?: -1
-        playout.note("Live AI setup: voice='${config.liveVoice}' eff='$sendVoice' local=$activeLocalTts hasSynth=${localSynthesizer != null} sysChars=$sysChars fns=$fnCount toolsChars=${tools.toString().length} fnNames=[${fnNames.joinToString(",")}] think=$thinkCfg vadMs=$vadMs")
+        val cwcObj = setup.optJSONObject("contextWindowCompression")
+        val cwcLabel = if (cwcObj != null) "${cwcObj.optString("triggerTokens")}/${cwcObj.optJSONObject("slidingWindow")?.optString("targetTokens")}" else "off"
+        playout.note("Live AI setup: voice='${config.liveVoice}' eff='$sendVoice' local=$activeLocalTts hasSynth=${localSynthesizer != null} sysChars=$sysChars fns=$fnCount toolsChars=${tools.toString().length} fnNames=[${fnNames.joinToString(",")}] think=$thinkCfg vadMs=$vadMs cwc=$cwcLabel")
         socket.send(JSONObject().put("setup", setup).toString())
     }
 
@@ -1452,16 +1456,39 @@ internal class LiveModelSession(
                     try {
                         val responses = JSONArray()
                         var attachedPhoto: ByteArray? = null
+                        var skippedPhoto = false
                         for (call in calls) {
                             if (commandEpoch.get() != batchEpoch) break
                             val name = call.optString("name")
                             val id = call.optString("id")
                             if (id.isNotEmpty() && id in cancelledToolIds) continue
+                            if (name == "look_at_view") {
+                                val nowMs = System.currentTimeMillis()
+                                val liveStreaming = isLiveCameraOnProvider() && lastVideoSentAtMs > 0L && (nowMs - lastVideoSentAtMs) <= 12_000L
+                                val recentPhotoCall = lastLookAtViewAtMs > 0L && (nowMs - lastLookAtViewAtMs) < 3_500L
+                                if (liveStreaming || recentPhotoCall) {
+                                    skippedPhoto = true
+                                    val skipMsg = if (liveStreaming) {
+                                        "Live video frames are already streaming in this session. Answer the wearer's last question directly from the latest video frame in view. Do NOT call look_at_view again."
+                                    } else {
+                                        "A photo from the glasses was just provided moments ago. Answer the wearer's last question directly from that image. Do NOT call look_at_view again."
+                                    }
+                                    val res = JSONObject()
+                                        .put("name", name)
+                                        .put("response", JSONObject().put("result", skipMsg))
+                                    if (id.isNotEmpty()) res.put("id", id)
+                                    responses.put(res)
+                                    continue
+                                }
+                            }
                             val args = call.optJSONObject("args") ?: JSONObject()
                             val outcome = runToolAndRecord(name, args)
                             if (commandEpoch.get() != batchEpoch) break
                             if (id.isNotEmpty() && id in cancelledToolIds) continue
-                            if (outcome.photo != null) attachedPhoto = outcome.photo
+                            if (outcome.photo != null) {
+                                attachedPhoto = outcome.photo
+                                if (name == "look_at_view") lastLookAtViewAtMs = System.currentTimeMillis()
+                            }
                             val res = JSONObject()
                                 .put("name", name)
                                 .put("response", JSONObject().put(if (outcome.result.isError) "error" else "result", outcome.result.text.take(MAX_TOOL_OUTPUT)))
@@ -1480,6 +1507,7 @@ internal class LiveModelSession(
                             }
                             if (responses.length() > 0) {
                                 targetSocket.send(JSONObject().put("toolResponse", JSONObject().put("functionResponses", responses)).toString())
+                                playout.note("Live AI toolResp: fns=[${calls.joinToString(",") { it.optString("name") }}] photo=${attachedPhoto != null} skippedPhoto=$skippedPhoto")
                             }
                         } else if (!closed.get() && ws === targetSocket && commandEpoch.get() != batchEpoch) {
                             val cancelResponses = JSONArray()

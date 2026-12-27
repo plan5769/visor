@@ -383,9 +383,10 @@ class Brain(
         val replyLang = if (locale.language == "ko") "Korean" else locale.getDisplayLanguage(Locale.ENGLISH).ifBlank { "Korean" }
         val system = "You are Visor on smart glasses. Reply in $replyLang in 1-2 short spoken sentences unless asked for detail. " +
             "Now: ${ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ENGLISH))}. " +
-            "ALWAYS call location before answering about where the wearer is, current address, nearby places, or distance from here; NEVER say you lack location permission or access without calling location first. " +
-            (if (capturePhoto != null) "ALWAYS call look_at_view to see, read, translate, or analyze what is in front of the wearer, EVEN if asked to take a photo and analyze or explain it. Call take_photo, record_video, or record_hyperlapse ONLY to save media without analysis. " else "") +
-            (if (note.isNotBlank()) note.take(180) else "")
+            "Call location ONLY when the wearer explicitly asks where they are, their current address, nearby places, or distance from here; NEVER call location unprompted, and never say you lack location permission without calling it first. " +
+            (if (capturePhoto != null) "When live video frames are already streaming from the glasses, answer visual questions directly from those frames and do NOT call look_at_view. Call look_at_view ONLY when no live video frames are streaming and the wearer asks to see, read, translate, or analyze what is in front of them; call it at most once per question. Call take_photo, record_video, or record_hyperlapse ONLY to save media without analysis. " else "") +
+            "Never repeat generic greetings or invent unrelated topics. If a question is unclear, briefly ask the wearer to repeat. " +
+            (if (note.isNotBlank()) note.take(260) else "")
         val openAi = JSONArray()
         val gemini = JSONArray()
         for ((name, help, schema) in allSpecs) {
