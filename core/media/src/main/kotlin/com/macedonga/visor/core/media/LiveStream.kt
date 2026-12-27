@@ -90,7 +90,7 @@ enum class StreamQuality(val width: Int, val height: Int, val label: String) {
     HIGH(720, 1280, "720p"),
     FULL_HD(1080, 1920, "1080p"),
     /** What Live AI streams at, from the glasses' own MobileConfig (mmai_live_video_res_*). */
-    LIVE_AI(240, 320, "240x320"),
+    LIVE_AI(432, 576, "432x576"),
 }
 
 /**
@@ -548,8 +548,8 @@ class LiveStream(
     fun startLiveAi() {
         if (job?.isActive == true || _running.value || lent.get()) return
         start(
-            GlassesApp.MMAI_LIVE, SessionApp.MMAI_LIVE, StreamQuality.LIVE_AI, 80_000, 1,
-            overWifi = true, liveAi = true, wifi = LiveWifi.DIRECT,
+            GlassesApp.MMAI_LIVE, SessionApp.MMAI_LIVE, StreamQuality.LIVE_AI, 125_000, 1,
+            overWifi = false, liveAi = true,
         )
     }
 
@@ -779,10 +779,10 @@ class LiveStream(
     }
 
     private fun fail(problem: LiveProblem) {
-        // A start that fails outside a restart is not retried.
         if (_status.value.phase != LivePhase.RESTARTING) watchdog?.cancel()
-        // Whatever broke, glasses put in the case while it was starting will not go on.
-        _status.value = LiveStatus(LivePhase.FAILED, if (inCase()) LiveProblem.IN_CASE else problem)
+        val actual = if (inCase()) LiveProblem.IN_CASE else problem
+        say("Stream failed: $actual (phase=${_status.value.phase})")
+        _status.value = LiveStatus(LivePhase.FAILED, actual)
     }
 
     private fun phase(p: LivePhase) {

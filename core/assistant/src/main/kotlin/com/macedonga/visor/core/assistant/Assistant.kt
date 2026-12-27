@@ -382,7 +382,7 @@ class Assistant(
             } else if (liveCameraOn && liveAi.active && activeLiveSession === session) {
                 liveCameraOn = false
                 camera.off()
-                say("Live AI camera ON ($reason): Wi-Fi Direct stream did not deliver frames in 30s")
+                say("Live AI camera ON ($reason): Live AI stream did not deliver frames in 30s")
                 if (explicit) {
                     activeLivePlayout?.let { playToneCue(it, intArrayOf(440, 311), isError = true) }
                     session.sendContextNote("[System] Could not start the live video stream over Wi-Fi Direct. Do NOT call take_photo or record_video; tell the user live video could not start, and use look_at_view only when asked what is in front of them.")
@@ -463,7 +463,7 @@ class Assistant(
         }
         if (!liveAi.active) return null
         val startedHere = !liveCameraOn
-        say("Live AI photo: falling back to one-shot Wi-Fi Direct frame (oneshot=$startedHere)")
+        say("Live AI photo: falling back to one-shot Live AI stream frame (oneshot=$startedHere)")
         if (startedHere) camera.on()
         try {
             val deadline = System.currentTimeMillis() + 15_000L
@@ -474,7 +474,7 @@ class Assistant(
                 }
                 delay(250L)
             }
-            say("Live AI photo: one-shot Wi-Fi Direct capture timed out after 15s")
+            say("Live AI photo: one-shot Live AI stream capture timed out after 15s")
             return null
         } finally {
             if (startedHere && !liveCameraOn) {

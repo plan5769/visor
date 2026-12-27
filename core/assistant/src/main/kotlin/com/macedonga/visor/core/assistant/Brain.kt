@@ -911,7 +911,7 @@ class Brain(
                 low.startsWith("gemini-2.5-pro") -> JSONObject().put("thinkingBudget", 128)
                 low.startsWith("gemini-4") -> JSONObject().put(
                     "thinkingLevel",
-                    if (!preferLowOnly && ("hydrogen" in low ||
+                    if (!preferLowOnly && (
                         "helium" in low || "flash" in low ||
                         "lite" in low)) "MINIMAL" else "LOW",
                 )

@@ -1701,7 +1701,7 @@ internal class LiveModelSession(
     private fun isCommandTurnSuppressed(): Boolean = synchronized(stateLock) {
         if (suppressTurnCompletesLeft <= 0) {
             false
-        } else if (System.currentTimeMillis() - suppressCommandSetAtMs > 12_000L) {
+        } else if (System.currentTimeMillis() - suppressCommandSetAtMs > 2_500L) {
             suppressTurnCompletesLeft = 0
             suppressCommandSetAtMs = 0L
             false
@@ -1713,7 +1713,7 @@ internal class LiveModelSession(
     private fun consumeSuppressedTurnComplete(hasToolCallInFrame: Boolean): Boolean = synchronized(stateLock) {
         if (suppressTurnCompletesLeft <= 0) {
             false
-        } else if (System.currentTimeMillis() - suppressCommandSetAtMs > 12_000L) {
+        } else if (System.currentTimeMillis() - suppressCommandSetAtMs > 2_500L) {
             suppressTurnCompletesLeft = 0
             suppressCommandSetAtMs = 0L
             false
