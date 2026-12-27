@@ -348,6 +348,8 @@ class Assistant(
     private val cameraOpGate = kotlinx.coroutines.sync.Mutex()
     private val _liveCameraActive = kotlinx.coroutines.flow.MutableStateFlow(false)
     val liveCameraActive: kotlinx.coroutines.flow.StateFlow<Boolean> get() = _liveCameraActive
+    private val _liveCameraStarting = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val liveCameraStarting: kotlinx.coroutines.flow.StateFlow<Boolean> get() = _liveCameraStarting
     private val _liveCameraThrottled = kotlinx.coroutines.flow.MutableStateFlow(false)
     val liveCameraThrottled: kotlinx.coroutines.flow.StateFlow<Boolean> get() = _liveCameraThrottled
     @Volatile private var latestCameraThermal: String? = null
@@ -393,6 +395,7 @@ class Assistant(
         }
         val wasOn = liveCameraOn
         liveCameraOn = true
+        _liveCameraStarting.value = !wasOn
         liveCameraJob?.cancel()
         liveCameraJob = scope.launch {
             var ready = false
@@ -417,10 +420,14 @@ class Assistant(
                 }
             } finally {
                 cameraOpGate.unlock()
+                if (!ready && activeLiveSession === session) {
+                    _liveCameraStarting.value = false
+                }
             }
 
             if (ready && liveCameraOn && liveAi.active && activeLiveSession === session) {
                 _liveCameraActive.value = true
+                _liveCameraStarting.value = false
                 _liveCameraThrottled.value = false
                 if (!wasOn) playCameraToggleTone(on = true)
                 say("Live AI camera ON ($reason): headless 1fps Wi-Fi vision streaming (continuous until OFF or thermal SEVERE)")
@@ -447,6 +454,7 @@ class Assistant(
                 } finally {
                     if (activeLiveSession === session) {
                         _liveCameraActive.value = false
+                        _liveCameraStarting.value = false
                         _liveCameraThrottled.value = false
                         latestCameraThermal = null
                     }
@@ -454,6 +462,7 @@ class Assistant(
             } else if (liveCameraOn && liveAi.active && activeLiveSession === session) {
                 liveCameraOn = false
                 _liveCameraActive.value = false
+                _liveCameraStarting.value = false
                 _liveCameraThrottled.value = false
                 latestCameraThermal = null
                 camera.off()
@@ -470,6 +479,7 @@ class Assistant(
         if (!liveCameraOn) return
         liveCameraOn = false
         _liveCameraActive.value = false
+        _liveCameraStarting.value = false
         _liveCameraThrottled.value = false
         latestCameraThermal = null
         liveCameraJob?.cancel()
@@ -963,6 +973,7 @@ class Assistant(
         _translateMode.value = false
         liveCameraOn = false
         _liveCameraActive.value = false
+        _liveCameraStarting.value = false
         _liveCameraThrottled.value = false
         latestCameraThermal = null
         liveCameraJob?.cancel()
@@ -1073,6 +1084,12 @@ class Assistant(
         translateTargetLang = null
         activeTranslateLang = null
         liveCameraOn = false
+        liveCameraJob?.cancel()
+        liveCameraJob = null
+        _liveCameraActive.value = false
+        _liveCameraStarting.value = false
+        _liveCameraThrottled.value = false
+        latestCameraThermal = null
         camera.off()
         activeLiveSession = null
         activeLivePlayout = null

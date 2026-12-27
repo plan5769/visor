@@ -459,18 +459,31 @@ class GlassesService : Service() {
     private sealed interface Shown
 
     /** Headless Live AI / Vision session state for the shade quick controls. */
-    private data class LiveAiNow(val cameraOn: Boolean, val throttled: Boolean, val translate: Boolean, val starting: Boolean) : Shown
+    private data class LiveAiNow(
+        val cameraOn: Boolean,
+        val cameraStarting: Boolean,
+        val throttled: Boolean,
+        val translate: Boolean,
+        val starting: Boolean,
+    ) : Shown
 
     private fun liveAiNow() = combine(
         assistant.liveAiPhase,
         assistant.liveCameraActive,
+        assistant.liveCameraStarting,
         assistant.liveCameraThrottled,
         assistant.translateMode,
-    ) { phase, cam, throttled, tr ->
+    ) { phase, cam, camStarting, throttled, tr ->
         if (phase.name in setOf("OFF", "IDLE")) {
             null
         } else {
-            LiveAiNow(cameraOn = cam, throttled = throttled, translate = tr, starting = phase.name == "STARTING")
+            LiveAiNow(
+                cameraOn = cam,
+                cameraStarting = camStarting,
+                throttled = throttled,
+                translate = tr,
+                starting = phase.name == "STARTING",
+            )
         }
     }.distinctUntilChanged()
 
@@ -496,6 +509,7 @@ class GlassesService : Service() {
         val title = when {
             now.translate -> "실시간 통역 실행 중"
             now.cameraOn -> "Live AI · 시야 공유 중"
+            now.cameraStarting -> "Live AI · 시야 연결 중"
             else -> "Live AI · 음성 대화 중"
         }
         val text = when {
@@ -503,6 +517,7 @@ class GlassesService : Service() {
             now.translate -> "안경 마이크로 실시간 통역 중"
             now.cameraOn && now.throttled -> "0.5fps 발열 감속 중 · 액션 버튼으로 토글"
             now.cameraOn -> "1fps 스마트 시야 공유 ON · 액션 버튼으로 토글"
+            now.cameraStarting -> "HFP 양보 후 Wi-Fi 스트림 여는 중…"
             else -> "카메라 OFF · 필요할 때 시야 켜기"
         }
         val builder = Notification.Builder(this, LIVE_CHANNEL_ID)
@@ -513,7 +528,11 @@ class GlassesService : Service() {
             .setCategory(Notification.CATEGORY_STATUS)
             .setContentIntent(open)
         if (!now.translate) {
-            val camLabel = if (now.cameraOn) "시야 끄기" else "시야 켜기"
+            val camLabel = when {
+                now.cameraOn -> "시야 끄기"
+                now.cameraStarting -> "연결 취소"
+                else -> "시야 켜기"
+            }
             builder.addAction(Notification.Action.Builder(null, camLabel, toggleCam).build())
         }
         builder.addAction(Notification.Action.Builder(null, "라이브 종료", stopAi).build())
