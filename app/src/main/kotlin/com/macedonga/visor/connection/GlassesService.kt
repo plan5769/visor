@@ -87,10 +87,6 @@ class GlassesService : Service() {
     lateinit var contacts: PhoneContacts
 
     @Inject
-
-    @Inject
-
-    @Inject
     lateinit var kind: LinkKind
 
     @Inject
@@ -136,10 +132,6 @@ class GlassesService : Service() {
     @Inject
     lateinit var outside: Outside
 
-    // Injected so a Display's band is linked while the service runs.
-    @Inject
-
-    // Injected so the glasses get Visor's manifest again whenever they connect holding another.
     @Inject
     lateinit var manifests: ManifestSync
 

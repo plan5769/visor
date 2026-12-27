@@ -7,7 +7,6 @@ import com.macedonga.visor.core.connection.GlassesConnection
 import com.macedonga.visor.core.connection.productId
 import com.macedonga.visor.core.identity.ConstellationManifest
 import com.macedonga.visor.core.identity.IdentityStore
-import com.macedonga.visor.core.identity.rawPublicKey
 import com.macedonga.visor.core.protocol.Ecdh
 import com.macedonga.visor.core.session.LinkState
 import com.macedonga.visor.kit.KitException
@@ -41,7 +40,8 @@ class Manifests @Inject constructor(
     fun devices(serial: String, address: String, build: String): List<ConstellationManifest.Device> {
         val key = identities.load(serial)?.devicePublicKey ?: return emptyList()
         val product = productId(build) ?: throw KitException(ErrorCode.UNSUPPORTED, "Visor does not know these glasses' model.", reason = "unknown_model")
-        val glasses = ConstellationManifest.Device(key, ConstellationManifest.vendorData(product), address, address)        return listOf(glasses)
+        val glasses = ConstellationManifest.Device(key, ConstellationManifest.vendorData(product), address, address)
+        return listOf(glasses)
     }
 
     /** Reads the glasses' receipt key when Visor has none: a change of owner with the same key, about a second. */
@@ -72,8 +72,6 @@ class Manifests @Inject constructor(
         val version = installed.version + 1
         val app = ConstellationManifest.App(store.appKey().second, context.packageName)
         val manifest = ConstellationManifest.build(authority.first, authority.second, devices, listOf(app), version, group)
-            }
-        }
         val now = sync.install(authority.second, manifest)
         if (now?.version != version) throw KitException(ErrorCode.FAILED, "The glasses did not take Visor's manifest (they hold version ${now?.version}).")
         val pair = ToolkitPair(
@@ -86,9 +84,6 @@ class Manifests @Inject constructor(
     }
 
     companion object {
-        /** The [KitException] reason when a band set up with the glasses did not answer. */
-        const val BAND_AWAY = "band_away"
-        private const val BAND_PRODUCT = 1537
         private const val PROVISION_MS = 60_000L
         private const val RECONNECT_MS = 60_000L
     }

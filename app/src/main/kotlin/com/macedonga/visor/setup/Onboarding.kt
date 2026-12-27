@@ -106,10 +106,8 @@ import com.macedonga.visor.settings.Pills
 import com.macedonga.visor.settings.ProgressBar
 import com.macedonga.visor.settings.Spinner
 import com.macedonga.visor.settings.WidePill
-import com.macedonga.visor.settings.errandProblem
 import com.macedonga.visor.settings.openAppPage
 import com.macedonga.visor.settings.openListenerPage
-import com.macedonga.visor.settings.pairWords
 import com.macedonga.visor.stage.LightLook
 import com.macedonga.visor.stage.LocalStage
 import com.macedonga.visor.stage.Mood
@@ -367,7 +365,7 @@ fun OnboardingScreen(
     BackHandler {
         when {
             busy -> Unit
-            done != null && (page == Page.LINKING || page == Page.BAND) -> {
+            done != null && page == Page.LINKING -> {
                 model.provisioner.reset()
                 onDone(done.target)
             }
@@ -546,7 +544,6 @@ private fun Page.placement(heightPx: Float, topPx: Float, stagePx: Float): Place
     Page.LOGIN -> Placement(topPx + stagePx * 0.36f, 0.78f, stagePx * 0.7f)
     Page.PAIRING -> Placement(topPx + stagePx * 0.4f, 1f, stagePx * 0.8f)
     Page.LINKING -> Placement(heightPx * 0.36f, 1f, 0f)
-    Page.BAND -> Placement(heightPx * 0.3f, 0.8f, 0f)
 }
 
 /** The welcome: after [before], the pair comes up out of the dark and opens, then the words. */
@@ -839,28 +836,11 @@ private fun LinkingPage(model: OnboardingViewModel, status: Provisioner.Status, 
                 Spacer(Modifier.height(32.dp))
                 // A Display goes on to its band, which can wait; other glasses are done here.
                 LaunchedEffect(done.target) { model.connect(done.target) }
-                val display by remember(done.target.serial) { model.display(done.target.serial) }.collectAsStateWithLifecycle(null)
-                var waited by remember { mutableStateOf(false) }
-                LaunchedEffect(Unit) {
-                    delay(MODEL_WAIT_MS)
-                    waited = true
-                }
                 val open = {
                     model.provisioner.reset()
                     onDone(done.target)
                 }
-                when {
-                    display == true -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        WidePill(stringResource(R.string.onboard_band_later), open, quiet = true)
-                        Spacer(Modifier.width(12.dp))
-                        WidePill(stringResource(R.string.onboard_band_next), model::toBand, Modifier.weight(1f))
-                    }
-                    display == null && !waited -> Row(Modifier.height(52.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Spinner()
-                        Text(stringResource(R.string.onboard_band_connecting), style = Visor.type.body, color = colors.textSecondary, modifier = Modifier.padding(start = 12.dp))
-                    }
-                    else -> WidePill(stringResource(R.string.onboard_open), open, Modifier.fillMaxWidth())
-                }
+                WidePill(stringResource(R.string.onboard_open), open, Modifier.fillMaxWidth())
             }
             bondFailure != null || failure != null -> {
                 Text(stringResource(R.string.onboard_failed), style = Visor.type.title, color = colors.textPrimary, modifier = Modifier.asHeading())
