@@ -450,7 +450,7 @@ class Backups @Inject constructor(
                     translatePitch = o.optDouble("translatePitch", it.translatePitch.toDouble()).toFloat().coerceIn(0.90f, 1.10f),
                     localTtsSpeed = o.optDouble("localTtsSpeed", it.localTtsSpeed.toDouble()).toFloat().coerceIn(0.75f, 1.35f),
                     localTtsPitch = o.optDouble("localTtsPitch", it.localTtsPitch.toDouble()).toFloat().coerceIn(0.88f, 1.12f),
-                    localTtsNumSteps = o.optInt("localTtsNumSteps", it.localTtsNumSteps).coerceIn(3, 10),
+                    localTtsNumSteps = o.optInt("localTtsNumSteps", it.localTtsNumSteps).coerceIn(3, 12),
                     freeTranslateProvider = if (o.has("freeTranslateProvider")) {
                         o.optString("freeTranslateProvider").takeIf { s -> s.isNotEmpty() }
                             ?.let { s -> runCatching { Provider.valueOf(s) }.getOrNull() }

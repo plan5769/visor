@@ -49,7 +49,7 @@ data class AssistantConfig(
     val localTtsVoice: String = "0",
     val localTtsSpeed: Float = 1.0f,
     val localTtsPitch: Float = 1.0f,
-    val localTtsNumSteps: Int = 6,
+    val localTtsNumSteps: Int = 8,
     // Phone system TTS engine/voice/speed/pitch (used when tts == TtsPath.PHONE or phone fallback).
     val phoneTtsEngine: String = "",
     val phoneTtsVoice: String = "",
@@ -606,7 +606,7 @@ class AssistantConfigStore(context: Context) {
             .putString("local_tts_voice", next.localTtsVoice)
             .putFloat("local_tts_speed", next.localTtsSpeed.coerceIn(0.75f, 1.35f))
             .putFloat("local_tts_pitch", next.localTtsPitch.coerceIn(0.88f, 1.12f))
-            .putInt("local_tts_num_steps", next.localTtsNumSteps.coerceIn(3, 10))
+            .putInt("local_tts_num_steps", next.localTtsNumSteps.coerceIn(3, 12))
             .putString("phone_tts_engine", next.phoneTtsEngine)
             .putString("phone_tts_voice", next.phoneTtsVoice)
             .putFloat("phone_tts_speed", next.phoneTtsSpeed.coerceIn(0.75f, 1.35f))
@@ -700,7 +700,7 @@ class AssistantConfigStore(context: Context) {
             localTtsVoice = prefs.getString("local_tts_voice", d.localTtsVoice).orEmpty(),
             localTtsSpeed = prefs.getFloat("local_tts_speed", d.localTtsSpeed).coerceIn(0.75f, 1.35f),
             localTtsPitch = prefs.getFloat("local_tts_pitch", d.localTtsPitch).coerceIn(0.88f, 1.12f),
-            localTtsNumSteps = prefs.getInt("local_tts_num_steps", d.localTtsNumSteps).coerceIn(3, 10),
+            localTtsNumSteps = prefs.getInt("local_tts_num_steps", d.localTtsNumSteps).coerceIn(3, 12),
             phoneTtsEngine = prefs.getString("phone_tts_engine", d.phoneTtsEngine).orEmpty(),
             phoneTtsVoice = prefs.getString("phone_tts_voice", d.phoneTtsVoice).orEmpty(),
             phoneTtsSpeed = prefs.getFloat("phone_tts_speed", d.phoneTtsSpeed).coerceIn(0.75f, 1.35f),

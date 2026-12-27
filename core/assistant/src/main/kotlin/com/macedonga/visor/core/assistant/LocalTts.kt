@@ -83,8 +83,8 @@ object LocalTtsCatalog {
             ),
             defaultSpeakerCount = 10,
             defaultLang = "ko",
-            defaultSpeed = 1.00f,
-            defaultNumSteps = 6,
+            defaultSpeed = 1.05f,
+            defaultNumSteps = 8,
         ),
         LocalTtsPack(
             id = "supertonic-2-int8",
@@ -105,8 +105,8 @@ object LocalTtsCatalog {
             ),
             defaultSpeakerCount = 10,
             defaultLang = "ko",
-            defaultSpeed = 1.00f,
-            defaultNumSteps = 6,
+            defaultSpeed = 1.05f,
+            defaultNumSteps = 8,
         ),
         LocalTtsPack(
             id = "vits-mimic3-ko-kss",
@@ -152,6 +152,7 @@ internal fun sanitizeLocalTtsText(raw: String): String {
         val cp = t.codePointAt(i)
         i += Character.charCount(cp)
         val drop = cp == 0x200B || cp == 0x200C || cp == 0x200D || cp == 0xFEFF || cp == 0x00AD ||
+            cp == 0xFE0E || cp == 0xFE0F ||
             (cp in 0x1F000..0x1FAFF) || (cp in 0x2600..0x27BF) ||
             (Character.isISOControl(cp) && cp != '\n'.code && cp != '\r'.code && cp != '\t'.code)
         if (!drop) sb.appendCodePoint(cp)
@@ -159,8 +160,13 @@ internal fun sanitizeLocalTtsText(raw: String): String {
     t = sb.toString()
     t = t.replace(Regex("[`*_~]+"), "")
     t = t.replace(Regex("(?m)^\\s*(?:#{1,6}|[-•>])\\s+"), "")
-    t = t.replace(Regex("[|<>]"), " ")
+    t = t.replace(Regex("[“”„‟]"), "\"")
+    t = t.replace(Regex("[‘’‚‛]"), "'")
+    t = t.replace(Regex("[–—―]"), ", ")
+    t = t.replace(Regex("[|<>→←↔]"), " ")
     t = t.replace(Regex("(?:\\.{2,}|…+|·+|•+)"), ", ")
+    t = t.replace(Regex("(\\d)\\s*%"), "$1 퍼센트")
+    t = t.replace(Regex("(\\d)\\s*℃"), "$1도")
     t = t.replace(Regex("\\s*[\\r\\n\\t]+\\s*"), " ")
     t = t.replace(Regex("\\s+"), " ").trim()
     t = t.replace(Regex("\\s+([,.?!])"), "$1")
@@ -172,6 +178,9 @@ internal fun sanitizeLocalTtsText(raw: String): String {
     }
     return t
 }
+
+internal fun toSupertonicInput(text: String): String =
+    java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKD)
 
 internal fun applyPitchShift(samples: FloatArray, pitch: Float): FloatArray {
     if (samples.size < 4 || pitch in 0.99f..1.01f) return samples
@@ -413,7 +422,7 @@ object LocalTtsManager {
         val safePitch = pitchMultiplier.coerceIn(0.88f, 1.12f)
         val baseSpeed = (pack.defaultSpeed * speedMultiplier).coerceIn(0.75f, 1.65f)
         val effectiveSpeed = (baseSpeed / safePitch).coerceIn(0.68f, 1.75f)
-        val effectiveSteps = if (numStepsOverride in 3..10) numStepsOverride else pack.defaultNumSteps
+        val effectiveSteps = if (numStepsOverride in 3..12) numStepsOverride else pack.defaultNumSteps
         val cacheKey = "${pack.id}:${pack.defaultLang}:$baseSpeed:$safePitch:$effectiveSteps:${voiceId.trim().ifEmpty { "0" }}:$cleanText"
         if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] }?.let {
             lastSynthStats = "cache=hit len=${cleanText.length}"
@@ -443,10 +452,10 @@ object LocalTtsManager {
                                 this.extra = mapOf(
                                     "lang" to pack.defaultLang,
                                     "num_steps" to effectiveSteps.toString(),
-                                    "silence_duration" to "0.18",
+                                    "silence_duration" to "0.20",
                                 )
                             }
-                            engine.generateWithConfig(cleanText, genConfig)
+                            engine.generateWithConfig(toSupertonicInput(cleanText), genConfig)
                         }
                         LocalTtsArch.VITS_MIMIC3 -> engine.generate(cleanText, sid, effectiveSpeed)
                     }
@@ -458,7 +467,7 @@ object LocalTtsManager {
                 }
                 coroutineContext.ensureActive()
                 val genMs = System.currentTimeMillis() - genStartMs
-                lastSynthStats = "cache=miss pack=${pack.id} sid=$sid spd=${String.format(Locale.US, "%.2f", effectiveSpeed)} pitch=${String.format(Locale.US, "%.2f", safePitch)} reloaded=$reloaded lockMs=${waitDoneMs - synthEnterMs} loadMs=$loadMs genMs=$genMs steps=$effectiveSteps len=${cleanText.length}"
+                lastSynthStats = "cache=miss pack=${pack.id} sid=$sid norm=NFKD spd=${String.format(Locale.US, "%.2f", effectiveSpeed)} pitch=${String.format(Locale.US, "%.2f", safePitch)} reloaded=$reloaded lockMs=${waitDoneMs - synthEnterMs} loadMs=$loadMs genMs=$genMs steps=$effectiveSteps len=${cleanText.length}"
                 val samples = audio.samples
                 if (samples.isEmpty()) {
                     val dir = packDir(app, pack.id)
