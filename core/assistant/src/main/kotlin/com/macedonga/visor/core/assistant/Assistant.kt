@@ -3354,7 +3354,19 @@ class Assistant(
             val sameLangTurn = spoken(l).language == l.glassesLocale.language
             val ownVoiceTurn = cfgTurn.tts == TtsPath.GLASSES && !l.foreign && cfgTurn.speechLanguage.isEmpty() && sameLangTurn
             val useSpecTts = !writtenTurn && !ownVoiceTurn && (cfgTurn.tts == TtsPath.LOCAL || cfgTurn.tts == TtsPath.EDGE)
-            if (useSpecTts) specTts = SpeculativeTtsPipeline(cfgTurn, spoken(l))
+            val earlyTranscript = transcript.ifBlank { fallbackTranscript }
+            val earlyTarget = if (useSpecTts && interaction !in l.partnerTurns && l.m0 != null && l.s0 != null) {
+                EarlyStreamTarget(
+                    l = l,
+                    interaction = interaction,
+                    transcript = earlyTranscript,
+                    diaryTurnId = turn,
+                    turnToken = turnToken,
+                    turnStartedAtMs = started,
+                    complete = !l.sessionTurn,
+                )
+            } else null
+            if (useSpecTts) specTts = SpeculativeTtsPipeline(cfgTurn, spoken(l), earlyTarget = earlyTarget)
             withTimeout(left) {
                 brain.answer(
                     routedQuestion, spoken(l), pastOf(turn), image, note, glasses = glasses,
@@ -3366,7 +3378,7 @@ class Assistant(
                         specTts?.onDelta(delta)
                     } else null,
                     onStreamReset = if (useSpecTts) { ->
-                        specTtftMs = -1L
+                        if (specTts?.hasOpenedStream != true) specTtftMs = -1L
                         specTts?.reset()
                     } else null,
                 )
@@ -3377,7 +3389,7 @@ class Assistant(
             problem = "no answer in ${waited / 1000} s"
             Reply(if (spoken(l).language == "ko") "응답이 늦어지고 있어요. 다시 말씀해 주세요." else fallback(spoken(l)))
         } catch (cancel: CancellationException) {
-            specTts?.cancel()
+            withContext(NonCancellable) { specTts?.abortAndJoin(preempted = true) }
             cancelHoldOn(turnToken)
             throw cancel
         } catch (error: Exception) {
@@ -3400,7 +3412,7 @@ class Assistant(
         if (interaction in l.closed || interaction in l.preempted || turnSeq.get() != turnToken ||
             (interaction in l.partnerTurns && (link !== l || !l.partnerCanAnswer(interaction)))
         ) {
-            specTts?.cancel()
+            specTts?.abortAndJoin(preempted = true)
             cancelHoldOn(turnToken)
             say("The glasses closed or preempted this turn before the answer was ready (${modelMs / 1000} s); not sending it")
             // A turn whose every action worked and that has nothing to say lost nothing to the close.
@@ -3422,11 +3434,11 @@ class Assistant(
         }
         if (!shouldListen && problem.isEmpty()) say("The model ended the conversation: the glasses stop listening after this answer")
         // Every tool did what was asked and that is the answer, such as music that now plays: the turn ends without a word.
-        val quiet = store.config.value.quietAfterActions && problem.isEmpty() && (!l.sessionTurn || interaction in l.partnerTurns) &&
+        val quiet = store.config.value.quietAfterActions && !(specTts?.hasOpenedStream == true) && problem.isEmpty() && (!l.sessionTurn || interaction in l.partnerTurns) &&
             reply.actions.isNotEmpty() && reply.actions.all { it.ok } && !ASKS.containsMatchIn(text)
         try {
             val activeSpec = specTts?.takeIf { !quiet && problem.isEmpty() && text.isNotBlank() }
-            if (activeSpec == null) specTts?.cancel()
+            if (activeSpec == null) specTts?.abortAndJoin(preempted = false)
             val deliverStartMs = System.currentTimeMillis()
             val sentMs = if (quiet) {
                 speakOnGlasses(l, interaction, shownQuestion, "", listen = shouldListen, turnToken = turnToken)
@@ -3441,7 +3453,7 @@ class Assistant(
             if (problem.isEmpty() && text.isNotBlank()) {
                 val totalMs = System.currentTimeMillis() - started
                 val deliverMs = System.currentTimeMillis() - deliverStartMs
-                say("Turn perf: ttft=${specTtftMs}ms model=${modelMs}ms deliver=${deliverMs}ms total=${totalMs}ms specChunks=${activeSpec?.queuedChunkCount ?: 0}")
+                say("Turn perf: ttft=${specTtftMs}ms earlyOpen=${activeSpec?.openedAtElapsedMs ?: -1L}ms model=${modelMs}ms deliver=${deliverMs}ms total=${totalMs}ms specChunks=${activeSpec?.queuedChunkCount ?: 0} early=${activeSpec?.hasOpenedStream == true}")
             }
             l.answered.add(interaction)
             l.sessionOf[interaction]?.let { l.answered.add(it) }
@@ -3452,6 +3464,7 @@ class Assistant(
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
+            specTts?.abortAndJoin(preempted = false)
             if (turnSeq.get() == turnToken) l.partnerSession(interaction)?.let(l::end)
             say("The answer did not reach the glasses: ${error.message}")
             update(turn) { it.copy(problem = error.why()) }
@@ -5377,7 +5390,7 @@ class Assistant(
         val sameLanguage = answerLocale.language == l.glassesLocale.language
         val ownVoice = c.tts == TtsPath.GLASSES && !l.foreign && c.speechLanguage.isEmpty() && sameLanguage
         if ((text.isEmpty() && partner) || (!l.sessionTurn && (written || ownVoice))) {
-            speculativeTts?.cancel()
+            speculativeTts?.abortAndJoin(preempted = false)
             speakOnGlasses(l, interaction, transcript, text, listen, turnToken = turnToken)
             return 0
         }
@@ -5390,7 +5403,7 @@ class Assistant(
                 speculativeTts = speculativeTts, turnStartedAtMs = turnStartedAtMs, ttftMs = ttftMs,
             )
         }
-        speculativeTts?.cancel()
+        speculativeTts?.abortAndJoin(preempted = false)
         val packets = synthesise(text, answerLocale)
         stream(
             l, interaction, transcript, text, packets,
@@ -5617,19 +5630,70 @@ class Assistant(
     }
 
     /** Stream phone speech; partner turns with simplified forwarding send the VARM before audio. */
+    private data class EarlyStreamTarget(
+        val l: Link,
+        val interaction: String,
+        val transcript: String,
+        val diaryTurnId: String,
+        val turnToken: Long,
+        val turnStartedAtMs: Long,
+        val complete: Boolean,
+    )
+
+    private data class FinalStreamMeta(
+        val text: String,
+        val transcript: String,
+        val listen: Boolean,
+        val card: String?,
+        val complete: Boolean,
+    )
+
     private inner class SpeculativeTtsPipeline(
         private val cfg: AssistantConfig,
         private val locale: Locale,
+        private val earlyTarget: EarlyStreamTarget? = null,
     ) {
         private val lock = Any()
         private val pending = StringBuilder()
         private val queuedRaw = StringBuilder()
+        private val earlyOpened = java.util.concurrent.atomic.AtomicBoolean(false)
+        private val mdLinkRx = Regex("\\[([^\\]]+)\\]\\([^)]+\\)")
+        private val citeRx = Regex("\\[\\d+(?:\\s*[,–-]\\s*\\d+)*\\]")
+        private val urlRx = Regex("https?://\\S+")
+        private val multiSpaceRx = Regex("[ \\t]{2,}")
+        private val spacePunctRx = Regex(" +([.,;:!?])")
+        private val wsRx = Regex("\\s+")
+        private val koClauseRx = Regex("(?:지만|는데|니까|이라서|라서|아서|어서|해서|면서|며|고)\\s+")
+
+        val hasEarlyStream: Boolean get() = earlyTarget != null
+        val hasOpenedStream: Boolean get() = earlyOpened.get()
+
         @Volatile var queuedChunkCount: Int = 0
             private set
+        @Volatile var openedAtElapsedMs: Long = -1L
+            private set
+        @Volatile private var ttftMs: Long = -1L
+        @Volatile private var earlyFailed = false
+        @Volatile private var abortedMidStream = false
         @Volatile private var cancelled = false
+        @Volatile private var finishedInput = false
+        @Volatile private var finalMeta: FinalStreamMeta? = null
+
+        private var epoch: Int = 0
         private var textCh = Channel<String>(Channel.UNLIMITED)
         private var pcmCh = Channel<Pair<Int, kotlin.Result<SpeechPcm>>>(Channel.UNLIMITED)
-        private var workerJob: Job = launchWorker(textCh, pcmCh)
+        private var finalMetaDeferred = CompletableDeferred<FinalStreamMeta?>()
+        private var sentUsDeferred = CompletableDeferred<Long>()
+        private var workerJob: Job
+        private var earlyStreamJob: Job? = null
+        private var abortedJobToJoin: Job? = null
+
+        init {
+            workerJob = launchWorker(textCh, pcmCh)
+            earlyStreamJob = earlyTarget?.let {
+                launchEarlyStream(epoch, it, pcmCh, finalMetaDeferred, sentUsDeferred)
+            }
+        }
 
         private fun launchWorker(
             inCh: Channel<String>,
@@ -5643,7 +5707,9 @@ class Assistant(
                             val d = async(Dispatchers.IO) { runCatching { synthesizeChunkPcm(cfg, chunk, locale) } }
                             ordered.trySend(chunk.length to d)
                         }
-                    } finally { ordered.close() }
+                    } finally {
+                        ordered.close()
+                    }
                 }
                 try {
                     for ((len, d) in ordered) outCh.trySend(len to d.await())
@@ -5660,13 +5726,25 @@ class Assistant(
                     for (chunk in inCh) outCh.trySend(chunk.length to runCatching { synthesizeChunkPcm(cfg, chunk, locale) })
                 } catch (c: CancellationException) {
                     throw c
-                } finally { outCh.close() }
+                } finally {
+                    outCh.close()
+                }
             }
         }
 
-        private fun cleanSpeakable(s: String): String = s.replace("*", "").replace("`", "").replace("#", "")
+        private fun cleanForSpeech(s: String): String =
+            mdLinkRx.replace(s.replace(citeRx, "")) { it.groupValues[1] }
+                .replace(urlRx, "")
+                .replace("*", "")
+                .replace("`", "")
+                .replace("#", "")
+                .replace(multiSpaceRx, " ")
+                .replace(spacePunctRx, "$1")
 
         private fun findFirstClauseSplit(s: String): Int {
+            val openBr = s.lastIndexOf('[')
+            val closeBr = s.lastIndexOf(']')
+            if (openBr > closeBr && s.length < 60) return -1
             for (i in 0 until s.length) {
                 val ch = s[i]
                 if (ch == '\n' || ch == '。' || ch == '？' || ch == '！' || ch == '?' || ch == '!') {
@@ -5680,24 +5758,310 @@ class Assistant(
             if (queuedChunkCount == 0 && s.length >= 18) {
                 val comma = s.indexOf(',')
                 if (comma in 10..34) return comma + 1
-                val m = Regex("(?:지만|는데|니까|이라서|라서|아서|어서|해서|면서|며|고)\\s+").find(s)
+                val m = koClauseRx.find(s)
                 if (m != null && m.range.last + 1 in 12..34) return m.range.last + 1
+                if (s.length >= 42) {
+                    val sp = s.lastIndexOf(' ', startIndex = 40)
+                    if (sp in 22..40) return sp + 1
+                }
             }
             return -1
         }
 
+        private fun computeTail(
+            finalText: String,
+            queuedStr: String,
+            allowAnchorFallback: Boolean,
+        ): Pair<Boolean, String> {
+            val cleanFinal = cleanForSpeech(finalText).trim()
+            val nQueued = cleanForSpeech(queuedStr).replace(wsRx, "")
+            val nFinal = cleanFinal.replace(wsRx, "")
+            if (nQueued.isNotEmpty() && nFinal.startsWith(nQueued)) {
+                var matched = 0
+                var idx = 0
+                while (idx < cleanFinal.length && matched < nQueued.length) {
+                    if (!cleanFinal[idx].isWhitespace()) matched++
+                    idx++
+                }
+                return true to cleanFinal.substring(idx).trim()
+            }
+            if (!allowAnchorFallback) return false to ""
+            val anchorLen = minOf(8, nQueued.length)
+            if (anchorLen >= 4) {
+                val anchor = nQueued.takeLast(anchorLen)
+                val pos = nFinal.indexOf(anchor)
+                if (pos >= 0) {
+                    val targetNonWs = pos + anchorLen
+                    var matched = 0
+                    var idx = 0
+                    while (idx < cleanFinal.length && matched < targetNonWs) {
+                        if (!cleanFinal[idx].isWhitespace()) matched++
+                        idx++
+                    }
+                    return true to cleanFinal.substring(idx).trim()
+                }
+            }
+            return true to ""
+        }
+
+        private fun launchEarlyStream(
+            myEpoch: Int,
+            target: EarlyStreamTarget,
+            inPcm: Channel<Pair<Int, kotlin.Result<SpeechPcm>>>,
+            metaDef: CompletableDeferred<FinalStreamMeta?>,
+            outSentUs: CompletableDeferred<Long>,
+        ): Job = scope.launch(Dispatchers.Default) {
+            val l = target.l
+            val interaction = target.interaction
+            val m0 = l.m0
+            val s0 = l.s0
+            if (m0 == null || s0 == null) {
+                earlyFailed = true
+                outSentUs.complete(-1L)
+                return@launch
+            }
+            val waitT0 = System.currentTimeMillis()
+            val firstPair = inPcm.receiveCatching().getOrNull()
+            if (firstPair == null) {
+                outSentUs.complete(-1L)
+                return@launch
+            }
+            val firstRes = firstPair.second
+            val firstErr = firstRes.exceptionOrNull()
+            if (firstErr is CancellationException) {
+                outSentUs.complete(-1L)
+                throw firstErr
+            }
+            if (firstRes.isFailure) {
+                earlyFailed = true
+                outSentUs.complete(-1L)
+                return@launch
+            }
+            val firstPcm = firstRes.getOrThrow()
+            val encoder = runCatching { StreamingOpusEncoder(firstPcm.rate) }.getOrElse {
+                earlyFailed = true
+                outSentUs.complete(-1L)
+                return@launch
+            }
+            val committed = synchronized(lock) {
+                if (cancelled || epoch != myEpoch || interaction in l.closed || interaction in l.preempted || turnSeq.get() != target.turnToken) {
+                    false
+                } else {
+                    earlyOpened.set(true)
+                    openedAtElapsedMs = System.currentTimeMillis() - target.turnStartedAtMs
+                    true
+                }
+            }
+            if (!committed) {
+                runCatching { encoder.close() }
+                outSentUs.complete(-1L)
+                return@launch
+            }
+            val ttsWaitMs = System.currentTimeMillis() - waitT0
+            var startedStreaming = false
+            var headerSent = false
+            var finished = false
+            var answerSent = false
+            var start = 0L
+            var dueUs = 0L
+            var sentUs = 0L
+            var mono = 0L
+            var encodedChars = firstPair.first
+            var diagText = ""
+            try {
+                cancelHoldOn(target.turnToken)
+                val firstChunkHint = synchronized(lock) { queuedRaw.toString().ifBlank { target.transcript } }
+                preamble(l, interaction, target.transcript, firstChunkHint)
+                mono = System.nanoTime() / 1_000_000
+                mux.send(
+                    m0,
+                    netEvent(EV_TTS_START_INFO, ThriftWriter().i64(1, System.currentTimeMillis()).i64(2, mono).str(3, interaction).done()),
+                    messageType = MT_NET_EVENT,
+                )
+                delay(20)
+                val streamInteraction = if (interaction in l.partnerTurns) l.sessionOf.getValue(interaction) else interaction
+                val streamId = l.streamIds[interaction] ?: l.streamIds[streamInteraction] ?: l.latestStream
+                val header = (if (streamId.isNotEmpty()) Wire.fieldString(1, streamId) else ByteArray(0)) +
+                    Wire.fieldString(2, interaction) + Wire.fieldVarint(4, 1) + Wire.fieldVarint(7, 1) + Wire.fieldVarint(19, 1)
+                if (streamId.isEmpty()) say("No stream id from the glasses for this answer; it may not play")
+                l.isTtsStreaming = true
+                startedStreaming = true
+                var firstFrameSent = false
+                val pendingPackets = ArrayDeque<OpusPacket>()
+                val spacer = ShortArray((firstPcm.rate * 40) / 1000)
+
+                suspend fun maybeSendSimplifiedAnswer() {
+                    if (!l.simplified || answerSent) return
+                    val fm = finalMeta ?: return
+                    answerSent = true
+                    diagText = fm.text
+                    l.lastAnswerAsked = fm.listen && ASKS.containsMatchIn(fm.text)
+                    val card = fm.card
+                    sendNetEvent(l, m0, netEvent(EV_VOICE_ACTION_RESPONSE, varm(interaction, fm.transcript, fm.text, card = card != null)))
+                }
+
+                suspend fun flushPairs(flushAll: Boolean) {
+                    while (pendingPackets.size >= 2 || (flushAll && pendingPackets.isNotEmpty())) {
+                        if (interaction in l.preempted || turnSeq.get() != target.turnToken) {
+                            throw CancellationException("preempted during early playback")
+                        }
+                        val p0 = pendingPackets.removeFirst()
+                        val chunk = if (pendingPackets.isNotEmpty()) listOf(p0, pendingPackets.removeFirst()) else listOf(p0)
+                        val frame = chunk.fold(ByteArray(0)) { acc, pk ->
+                            acc + ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(pk.data.size).array() + pk.data
+                        }
+                        if (!firstFrameSent) {
+                            firstFrameSent = true
+                            start = System.nanoTime()
+                            mux.send(s0, frame, messageType = MT_STREAM_AUDIO)
+                            maybeSendSimplifiedAnswer()
+                        } else {
+                            mux.send(s0, frame)
+                            maybeSendSimplifiedAnswer()
+                        }
+                        val chunkUs = chunk.sumOf { it.durationUs }
+                        sentUs += chunkUs
+                        dueUs += chunkUs
+                        val wait = dueUs / 1000 - (System.nanoTime() - start) / 1_000_000
+                        if (wait > 0) delay(wait) else if (wait < -80L) start = System.nanoTime() - dueUs * 1000L
+                    }
+                }
+
+                if (interaction in l.preempted || turnSeq.get() != target.turnToken) {
+                    throw CancellationException("preempted before early header")
+                }
+                mux.send(s0, header, messageType = MT_STREAM_HEADER)
+                headerSent = true
+                setPhase(l, AssistantPhase.SPEAKING)
+                val engineLabel = if (cfg.tts == TtsPath.EDGE) {
+                    "edge ${cfg.edgeTtsVoice.ifBlank { DEFAULT_EDGE_KOREAN_VOICE }}"
+                } else {
+                    "local ${cfg.localTtsModel.ifBlank { "auto" }}"
+                }
+                say("Speech: early-open (ttsWait=${ttsWaitMs}ms, ttft=${ttftMs}ms, toAudio=${openedAtElapsedMs}ms) from $engineLabel (${firstPcm.synthStats}, ${firstPcm.gainStats})")
+                val refTag = if (cfg.tts == TtsPath.EDGE) "edge" else "local-${cfg.localTtsModel.ifBlank { "auto" }}"
+                recordReferenceTtsRms(firstPcm.samples, firstPcm.rate, refTag)
+                if (firstPcm.rate > 0) pendingPackets.addAll(encoder.encode(ShortArray(firstPcm.rate * 120 / 1000)))
+                pendingPackets.addAll(encoder.encode(firstPcm.samples))
+                flushPairs(false)
+
+                var chunkIdx = 1
+                for ((len, res) in inPcm) {
+                    val err = res.exceptionOrNull()
+                    if (err is CancellationException) throw err
+                    if (res.isFailure) {
+                        say("Speech: early TTS failed on chunk ${chunkIdx + 1} (${err?.message}); finishing early")
+                        break
+                    }
+                    val pcm = res.getOrThrow()
+                    if (pcm.rate != firstPcm.rate) {
+                        say("Speech: rate changed (${firstPcm.rate} -> ${pcm.rate}); skipping chunk ${chunkIdx + 1}")
+                        chunkIdx++
+                        continue
+                    }
+                    if (pcm.samples.isNotEmpty()) {
+                        recordReferenceTtsRms(pcm.samples, pcm.rate, refTag)
+                        if (spacer.isNotEmpty()) pendingPackets.addAll(encoder.encode(spacer))
+                        pendingPackets.addAll(encoder.encode(pcm.samples))
+                    }
+                    encodedChars += len
+                    chunkIdx++
+                    flushPairs(false)
+                }
+                pendingPackets.addAll(encoder.finish())
+                flushPairs(true)
+
+                val fm = metaDef.await() ?: run {
+                    abortedMidStream = true
+                    throw CancellationException("final metadata aborted")
+                }
+                diagText = fm.text
+                l.lastAnswerAsked = fm.listen && ASKS.containsMatchIn(fm.text)
+                maybeSendSimplifiedAnswer()
+                delay(150)
+                mux.send(s0, ByteArray(0), messageType = MT_STREAM_END)
+                val fmCard = fm.card
+                if (!l.simplified) {
+                    sendNetEvent(l, m0, netEvent(EV_VOICE_ACTION_RESPONSE, varm(interaction, fm.transcript, fm.text, card = fmCard != null)))
+                }
+                if (fm.complete) {
+                    sendNetEvent(l, m0, voiceComplete(interaction, fm.text, fm.listen, fmCard, streamed = true))
+                }
+                val e389 = ThriftWriter().i64(1, System.currentTimeMillis()).i64(2, mono).i64(3, 7000).str(4, interaction).done()
+                for (event in listOf(netEvent(EV_TTS_END_INFO, e389), answerAlive(mono))) {
+                    mux.send(m0, event, messageType = MT_NET_EVENT)
+                    delay(20)
+                }
+                finished = true
+                say("Answered: \"${fm.text}\"")
+                outSentUs.complete(sentUs / 1000)
+            } catch (cancel: CancellationException) {
+                withContext(NonCancellable) {
+                    val reallyPreempted = turnSeq.get() != target.turnToken || interaction in l.preempted || interaction in l.closed
+                    if (reallyPreempted && diagText.isNotEmpty()) {
+                        val elapsedUs = if (start > 0L) (System.nanoTime() - start) / 1_000L else 0L
+                        val actualUs = minOf(sentUs, elapsedUs)
+                        val estTotal = if (encodedChars > 0 && sentUs > 0L) sentUs.toDouble() * diagText.length / encodedChars else 0.0
+                        update(target.diaryTurnId) {
+                            it.copy(
+                                answer = truncateHeard(diagText, if (estTotal > 0.0) (actualUs / estTotal).coerceIn(0.0, 1.0) else 0.0),
+                                playedMs = actualUs / 1000L,
+                                problem = PREEMPTED_NOTE,
+                            )
+                        }
+                    }
+                    if (headerSent) {
+                        runCatching { mux.send(s0, ByteArray(0), messageType = MT_STREAM_END) }
+                        runCatching {
+                            mux.send(
+                                m0,
+                                netEvent(EV_TTS_END_INFO, ThriftWriter().i64(1, System.currentTimeMillis()).i64(2, mono).i64(3, 0).str(4, interaction).done()),
+                                messageType = MT_NET_EVENT,
+                            )
+                        }
+                    }
+                    if (!outSentUs.isCompleted) outSentUs.complete(-1L)
+                }
+                throw cancel
+            } catch (error: Exception) {
+                withContext(NonCancellable) {
+                    if (headerSent) {
+                        runCatching { mux.send(s0, ByteArray(0), messageType = MT_STREAM_END) }
+                        runCatching {
+                            mux.send(
+                                m0,
+                                netEvent(EV_TTS_END_INFO, ThriftWriter().i64(1, System.currentTimeMillis()).i64(2, mono).i64(3, 0).str(4, interaction).done()),
+                                messageType = MT_NET_EVENT,
+                            )
+                        }
+                    }
+                    if (!outSentUs.isCompleted) outSentUs.completeExceptionally(error)
+                }
+            } finally {
+                runCatching { encoder.close() }
+                withContext(NonCancellable) {
+                    if (startedStreaming) l.isTtsStreaming = false
+                    if (finished && turnSeq.get() == target.turnToken) l.ttsFinishedAtMs = System.currentTimeMillis()
+                }
+            }
+        }
+
         fun onDelta(delta: String) {
-            if (cancelled || delta.isEmpty()) return
+            if (cancelled || finishedInput || abortedMidStream || delta.isEmpty()) return
             val toSend = ArrayList<String>(2)
             synchronized(lock) {
-                if (cancelled) return
-                pending.append(cleanSpeakable(delta))
+                if (cancelled || finishedInput || abortedMidStream) return
+                if (ttftMs < 0L && earlyTarget != null) {
+                    ttftMs = System.currentTimeMillis() - earlyTarget.turnStartedAtMs
+                }
+                pending.append(delta)
                 while (true) {
                     val cur = pending.toString()
                     val cut = findFirstClauseSplit(cur)
                     if (cut <= 0) break
-                    val piece = cur.substring(0, cut).trim()
+                    val rawPiece = cur.substring(0, cut)
                     pending.delete(0, cut)
+                    val piece = cleanForSpeech(rawPiece).trim()
                     if (piece.isNotEmpty()) {
                         queuedRaw.append(piece)
                         queuedChunkCount++
@@ -5710,25 +6074,97 @@ class Assistant(
 
         fun reset() {
             synchronized(lock) {
+                if (cancelled || finishedInput) return
                 pending.setLength(0)
                 queuedRaw.setLength(0)
                 queuedChunkCount = 0
+                epoch++
                 textCh.close()
                 workerJob.cancel()
+                if (earlyOpened.get()) {
+                    abortedMidStream = true
+                    finalMetaDeferred.complete(null)
+                    abortedJobToJoin = earlyStreamJob
+                    earlyStreamJob?.cancel()
+                    earlyStreamJob = null
+                    return
+                }
+                earlyStreamJob?.cancel()
+                earlyFailed = false
+                ttftMs = -1L
                 textCh = Channel(Channel.UNLIMITED)
                 pcmCh = Channel(Channel.UNLIMITED)
+                finalMetaDeferred = CompletableDeferred()
+                sentUsDeferred = CompletableDeferred()
                 workerJob = launchWorker(textCh, pcmCh)
+                earlyStreamJob = earlyTarget?.let {
+                    launchEarlyStream(epoch, it, pcmCh, finalMetaDeferred, sentUsDeferred)
+                }
             }
+        }
+
+        suspend fun finishEarlyAndAwait(meta: FinalStreamMeta): Long? {
+            if (earlyTarget == null) return null
+            val joinAbort: Job?
+            val curIn: Channel<String>
+            val curMetaDef: CompletableDeferred<FinalStreamMeta?>
+            val curSentDef: CompletableDeferred<Long>
+            val curEarlyJob: Job?
+            val queuedStr: String
+            val count: Int
+            val openedNow: Boolean
+            val failedNow: Boolean
+            val abortedNow: Boolean
+            synchronized(lock) {
+                if (cancelled) return null
+                finishedInput = true
+                queuedStr = queuedRaw.toString()
+                count = queuedChunkCount
+                openedNow = earlyOpened.get()
+                failedNow = earlyFailed
+                abortedNow = abortedMidStream
+                joinAbort = abortedJobToJoin
+                abortedJobToJoin = null
+                curIn = textCh
+                curMetaDef = finalMetaDeferred
+                curSentDef = sentUsDeferred
+                curEarlyJob = earlyStreamJob
+            }
+            if (abortedNow) {
+                withTimeoutOrNull(1_500L) { joinAbort?.join() }
+                return null
+            }
+            if (failedNow || (!openedNow && count <= 0) || curEarlyJob == null) {
+                abortAndJoin(preempted = false)
+                return null
+            }
+            val (okToContinue, tail) = computeTail(meta.text, queuedStr, allowAnchorFallback = openedNow)
+            if (!okToContinue) {
+                abortAndJoin(preempted = false)
+                return null
+            }
+            if (tail.isNotEmpty()) {
+                for (tc in splitSpeechChunks(tail, maxLen = 40, splitFirst = false)) {
+                    curIn.trySend(tc)
+                }
+            }
+            curIn.close()
+            finalMeta = meta
+            curMetaDef.complete(meta)
+            val result = curSentDef.await()
+            curEarlyJob.join()
+            return if (result >= 0L) result else null
         }
 
         fun finishAndConsume(finalText: String): Pair<Channel<Pair<Int, kotlin.Result<SpeechPcm>>>, Job>? {
             if (cancelled) return null
-            var queuedStr = ""
-            var count = 0
-            lateinit var inCh: Channel<String>
-            lateinit var outCh: Channel<Pair<Int, kotlin.Result<SpeechPcm>>>
-            lateinit var job: Job
+            val queuedStr: String
+            val count: Int
+            val inCh: Channel<String>
+            val outCh: Channel<Pair<Int, kotlin.Result<SpeechPcm>>>
+            val job: Job
             synchronized(lock) {
+                finishedInput = true
                 queuedStr = queuedRaw.toString()
                 count = queuedChunkCount
                 inCh = textCh
@@ -5736,18 +6172,8 @@ class Assistant(
                 job = workerJob
             }
             if (count <= 0) { cancel(); return null }
-            val norm = { s: String -> s.replace(Regex("\\s+"), "").replace("*", "").replace("`", "").replace("#", "") }
-            val nQueued = norm(queuedStr)
-            val nFinal = norm(finalText)
-            if (nQueued.isEmpty() || !nFinal.startsWith(nQueued)) { cancel(); return null }
-            var matched = 0
-            var idx = 0
-            while (idx < finalText.length && matched < nQueued.length) {
-                val ch = finalText[idx]
-                if (!ch.isWhitespace() && ch != '*' && ch != '`' && ch != '#') matched++
-                idx++
-            }
-            val tail = finalText.substring(idx).trim()
+            val (ok, tail) = computeTail(finalText, queuedStr, allowAnchorFallback = false)
+            if (!ok) { cancel(); return null }
             if (tail.isNotEmpty()) {
                 for (tc in splitSpeechChunks(tail, maxLen = 40, splitFirst = false)) inCh.trySend(tc)
             }
@@ -5755,11 +6181,43 @@ class Assistant(
             return outCh to job
         }
 
-        fun cancel() {
-            cancelled = true
+        suspend fun abortAndJoin(preempted: Boolean) {
+            val jobToJoin: Job?
+            val abortedJoin: Job?
             synchronized(lock) {
+                cancelled = true
                 textCh.close()
                 workerJob.cancel()
+                finalMetaDeferred.complete(null)
+                jobToJoin = earlyStreamJob
+                earlyStreamJob = null
+                abortedJoin = abortedJobToJoin
+                abortedJobToJoin = null
+            }
+            if (preempted) {
+                jobToJoin?.cancel()
+                abortedJoin?.cancel()
+            } else {
+                jobToJoin?.cancel()
+            }
+            withContext(NonCancellable) {
+                withTimeoutOrNull(1_500L) {
+                    jobToJoin?.join()
+                    abortedJoin?.join()
+                }
+            }
+        }
+
+        fun cancel() {
+            synchronized(lock) {
+                cancelled = true
+                textCh.close()
+                workerJob.cancel()
+                finalMetaDeferred.complete(null)
+                earlyStreamJob?.cancel()
+                earlyStreamJob = null
+                abortedJobToJoin?.cancel()
+                abortedJobToJoin = null
             }
         }
     }
@@ -5785,7 +6243,13 @@ class Assistant(
         speculativeTts: SpeculativeTtsPipeline? = null, turnStartedAtMs: Long = 0L, ttftMs: Long = -1L,
     ): Long {
         val c = store.config.value
-        val specReady = speculativeTts?.finishAndConsume(text)
+        if (speculativeTts != null && speculativeTts.hasEarlyStream) {
+            val earlySentMs = speculativeTts.finishEarlyAndAwait(
+                FinalStreamMeta(text = text, transcript = transcript, listen = listen, card = card, complete = complete),
+            )
+            if (earlySentMs != null) return earlySentMs
+        }
+        val specReady = if (speculativeTts != null && !speculativeTts.hasEarlyStream) speculativeTts.finishAndConsume(text) else null
         val pcmChannel: Channel<Pair<Int, kotlin.Result<SpeechPcm>>>
         val producer: Job
         val usedSpec = specReady != null
