@@ -106,6 +106,7 @@ internal class LiveModelSession(
     private val failoverPrimaryKey: String? = null,
     private val failoverBaseCreditMinutes: Int = 15,
     private val videoIntervalMsProvider: () -> Long = { GEMINI_VIDEO_INTERVAL_MS },
+    private val smartGatingProvider: () -> Pair<Boolean, Float> = { true to SMART_FRAME_DIFF_THRESHOLD },
 ) {
     @Volatile private var lastCommandTurn: Any? = null
     private val failoverLock = Any()
@@ -930,7 +931,8 @@ internal class LiveModelSession(
             JSONObject().put("video", JSONObject().put("mimeType", "image/jpeg").put("data", b64)),
         )
         socket.send(msg.toString())
-        lastSentLuma = computeLuma32(jpeg)
+        val (gatingOn, _) = smartGatingProvider()
+        lastSentLuma = if (gatingOn) computeLuma32(jpeg) else null
         lastVideoSentAtMs = System.currentTimeMillis()
         sentVideoFrames.incrementAndGet()
         return true
@@ -945,11 +947,12 @@ internal class LiveModelSession(
                 val socket = ws
                 if (protocol == LiveProtocol.GEMINI && ready && socket != null) {
                     val now = System.currentTimeMillis()
-                    val luma = computeLuma32(jpeg)
+                    val (gatingOn, diffThreshold) = smartGatingProvider()
+                    val luma = if (gatingOn) computeLuma32(jpeg) else null
                     val prev = lastSentLuma
                     val speechSync = lastVoiceActivityAtMs > lastVideoSentAtMs && (now - lastVoiceActivityAtMs) <= 4_000L
                     val heartbeatDue = lastVideoSentAtMs == 0L || (now - lastVideoSentAtMs) >= SMART_FRAME_HEARTBEAT_MS
-                    val sceneChanged = prev == null || luma == null || meanLumaDiff(prev, luma) >= SMART_FRAME_DIFF_THRESHOLD
+                    val sceneChanged = !gatingOn || prev == null || luma == null || meanLumaDiff(prev, luma) >= diffThreshold
                     if (speechSync || heartbeatDue || sceneChanged) {
                         val b64 = Base64.getEncoder().encodeToString(jpeg)
                         val msg = JSONObject().put(

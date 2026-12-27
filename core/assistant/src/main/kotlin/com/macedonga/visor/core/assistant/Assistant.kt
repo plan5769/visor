@@ -350,6 +350,8 @@ class Assistant(
     val liveCameraStarting: kotlinx.coroutines.flow.StateFlow<Boolean> get() = _liveCameraStarting
     private val _liveCameraThrottled = kotlinx.coroutines.flow.MutableStateFlow(false)
     val liveCameraThrottled: kotlinx.coroutines.flow.StateFlow<Boolean> get() = _liveCameraThrottled
+    private val _liveCameraThermal = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    val liveCameraThermal: kotlinx.coroutines.flow.StateFlow<String?> get() = _liveCameraThermal
     @Volatile private var latestCameraThermal: String? = null
 
     /** Headless toggle callable from notification quick action, tile, or Home card. */
@@ -438,6 +440,7 @@ class Assistant(
                         if (!liveCameraOn || !liveAi.active || activeLiveSession !== session) return@collect
                         if (health != latestCameraThermal) {
                             latestCameraThermal = health
+                            _liveCameraThermal.value = health
                             val throttle = health == "MODERATE" || health == "WARNING" || health == "ELEVATED"
                             _liveCameraThrottled.value = throttle
                             if (throttle) {
@@ -455,6 +458,7 @@ class Assistant(
                         _liveCameraStarting.value = false
                         _liveCameraThrottled.value = false
                         latestCameraThermal = null
+                        _liveCameraThermal.value = null
                     }
                 }
             } else if (liveCameraOn && liveAi.active && activeLiveSession === session) {
@@ -463,6 +467,7 @@ class Assistant(
                 _liveCameraStarting.value = false
                 _liveCameraThrottled.value = false
                 latestCameraThermal = null
+                _liveCameraThermal.value = null
                 camera.off()
                 say("Live AI camera ON ($reason) failed: ${failReason ?: "NO_FRAMES"}")
                 if (explicit) {
@@ -481,6 +486,7 @@ class Assistant(
         _liveCameraStarting.value = false
         _liveCameraThrottled.value = false
         latestCameraThermal = null
+        _liveCameraThermal.value = null
     }
 
     private fun turnOffLiveCamera(reason: String) {
@@ -490,6 +496,7 @@ class Assistant(
         _liveCameraStarting.value = false
         _liveCameraThrottled.value = false
         latestCameraThermal = null
+        _liveCameraThermal.value = null
         liveCameraJob?.cancel()
         liveCameraJob = null
         playCameraToggleTone(on = false)
@@ -984,6 +991,7 @@ class Assistant(
         _liveCameraStarting.value = false
         _liveCameraThrottled.value = false
         latestCameraThermal = null
+        _liveCameraThermal.value = null
         liveCameraJob?.cancel()
         liveCameraJob = null
         activeLiveSession = null
@@ -1098,6 +1106,7 @@ class Assistant(
         _liveCameraStarting.value = false
         _liveCameraThrottled.value = false
         latestCameraThermal = null
+        _liveCameraThermal.value = null
         camera.off()
         activeLiveSession = null
         activeLivePlayout = null
@@ -3387,6 +3396,10 @@ class Assistant(
             },
             failoverPrimaryKey = liveFailoverPrimary,
             failoverBaseCreditMinutes = c.keyRetryMinutes,
+            smartGatingProvider = {
+                val cfgNow = store.config.value
+                cfgNow.smartFrameGating to cfgNow.smartFrameDiff.coerceIn(3f, 25f)
+            },
         )
         activeLiveSession = session
         activeLivePlayout = livePlayout

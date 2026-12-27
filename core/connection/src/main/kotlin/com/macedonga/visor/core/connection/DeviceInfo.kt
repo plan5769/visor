@@ -41,9 +41,6 @@ private val PRODUCT_IDS = mapOf(
 
 fun productId(build: String?): Int? = parseBuild(build)?.device?.let { PRODUCT_IDS[it] }
 
-// Meta Ray-Ban Display.
-private val DISPLAY_PRODUCTS = setOf(259, 270, 271)
-
 fun isDisplayProduct(product: Int?): Boolean = false
 
 /** The name Meta sells a model under, for the product ids Visor has seen named; null for the others. */

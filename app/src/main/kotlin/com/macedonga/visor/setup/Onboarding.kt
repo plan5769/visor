@@ -91,7 +91,6 @@ import com.macedonga.visor.R
 import com.macedonga.visor.connection.GlassesService
 import com.macedonga.visor.core.connection.GlassesConnection
 import com.macedonga.visor.core.connection.GlassesTarget
-import com.macedonga.visor.core.connection.isDisplayBuild
 import com.macedonga.visor.core.design.Visor
 import com.macedonga.visor.core.design.VisorColors
 import com.macedonga.visor.core.identity.IdentityStore
@@ -301,12 +300,6 @@ class OnboardingViewModel @Inject constructor(
 
     /** The pair just set up, connected at once so a Display can be told apart and its band paired. */
     fun connect(target: GlassesTarget) = GlassesService.start(context, target)
-
-    /** True for a Display, false for other glasses, null until the session with [serial] is up. */
-    fun display(serial: String): Flow<Boolean?> = connection.state.map { s ->
-        val build = s.info?.build
-        if (s.target?.serial == serial && s.link == LinkState.READY && build != null) isDisplayBuild(build) else null
-    }.distinctUntilChanged()
 
     /** Bond the chosen pair if it is not, then make this phone its owner. */
     fun link() {
@@ -1024,5 +1017,3 @@ private const val FOLLOW_SECONDS = 0.18f
 private const val CAMERA_SECONDS = 0.5f
 private const val HELP_AFTER_MS = 25_000L
 
-// How long the done page waits for the new pair to say whether it is a Display.
-private const val MODEL_WAIT_MS = 20_000L

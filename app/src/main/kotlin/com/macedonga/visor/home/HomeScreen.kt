@@ -274,6 +274,10 @@ fun HomeScreen(
     val aiPhase by model.assistant.phase.collectAsStateWithLifecycle()
     val liveAiPhase by model.assistant.liveAiPhase.collectAsStateWithLifecycle()
     val translateMode by model.assistant.translateMode.collectAsStateWithLifecycle()
+    val liveCameraActive by model.assistant.liveCameraActive.collectAsStateWithLifecycle()
+    val liveCameraStarting by model.assistant.liveCameraStarting.collectAsStateWithLifecycle()
+    val liveCameraThrottled by model.assistant.liveCameraThrottled.collectAsStateWithLifecycle()
+    val liveCameraThermal by model.assistant.liveCameraThermal.collectAsStateWithLifecycle()
     var modelReport by remember { mutableStateOf<String?>(null) }
     var checkingModel by remember { mutableStateOf(false) }
     var pendingLiveConfirm by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
@@ -556,6 +560,14 @@ fun HomeScreen(
                         phase = aiPhase,
                         liveActive = liveAiPhase.name !in setOf("OFF", "IDLE") && !translateMode,
                         translateActive = liveAiPhase.name !in setOf("OFF", "IDLE") && translateMode,
+                        liveCameraActive = liveCameraActive,
+                        liveCameraStarting = liveCameraStarting,
+                        liveCameraThrottled = liveCameraThrottled,
+                        liveCameraThermal = liveCameraThermal,
+                        onToggleLiveCamera = {
+                            haptics.toggle()
+                            model.assistant.toggleLiveCamera("home card")
+                        },
                         modelReport = modelReport,
                         checkingModel = checkingModel,
                         onSelectMode = { mode ->

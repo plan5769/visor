@@ -1329,6 +1329,20 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                     } else null,
                     { VisorToggleRow(model.toggles.byId("vision")!!) },
                     if (config.vision) row { VisorToggleRow(model.toggles.byId("always_photo")!!) } else null,
+                    if (config.vision) row { VisorToggleRow(model.toggles.byId("smart_frame_gating")!!) } else null,
+                    if (config.vision && config.smartFrameGating) row {
+                        val selectedDiff = listOf(5.0f, 8.5f, 14.0f).minByOrNull { kotlin.math.abs(it - config.smartFrameDiff) } ?: 8.5f
+                        PillsRow(
+                            stringResource(R.string.ai_smart_gating_sensitivity),
+                            listOf(
+                                5.0f to stringResource(R.string.ai_gating_sensitive),
+                                8.5f to stringResource(R.string.ai_gating_balanced),
+                                14.0f to stringResource(R.string.ai_gating_saving),
+                            ),
+                            selectedDiff,
+                            onPick = { thr -> model.store.update { it.copy(smartFrameDiff = thr) } },
+                        )
+                    } else null,
                     if (partner || config.voicePhotos) row { VisorToggleRow(model.toggles.byId("voice_photos")!!) } else null,
                     if (config.provider.search != null) row {
                         val refused = config.webSearch && "${config.provider.name} ${config.answerModel}" in noSearch
@@ -1338,8 +1352,6 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                         VisorToggleRow(model.toggles.byId("live_web")!!)
                     } else null,
                     { VisorToggleRow(model.toggles.byId("quiet_actions")!!) },
-                    { VisorToggleRow(model.toggles.byId("confirm_on_display")!!) },
-                    { VisorToggleRow(model.toggles.byId("cards_on_display")!!) },
                     {
                         PillsRow(
                             stringResource(R.string.ai_memory_window),

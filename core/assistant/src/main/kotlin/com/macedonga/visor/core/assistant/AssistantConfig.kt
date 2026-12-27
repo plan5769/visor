@@ -31,6 +31,10 @@ data class AssistantConfig(
     val vision: Boolean = true,
     // Include a photo from the glasses' camera with every question while vision is on.
     val alwaysPhoto: Boolean = false,
+    // Skip unchanged frames via 32x32 luma diff during 1 fps Live AI vision streaming.
+    val smartFrameGating: Boolean = true,
+    // Mean luma difference threshold (0..255) for smart frame gating.
+    val smartFrameDiff: Float = 8.5f,
     // Let a partner-language voice command take a photo; it turns on the glasses' Robusta switch, not Developer mode.
     val voicePhotos: Boolean = false,
     // Who says the answers: the glasses' own voice, the phone's engine streamed to them, or a cloud service.
@@ -590,6 +594,8 @@ class AssistantConfigStore(context: Context) {
             .putBoolean("audio_input", next.audioInput)
             .putBoolean("vision", next.vision)
             .putBoolean("always_photo", next.alwaysPhoto)
+            .putBoolean("smart_frame_gating", next.smartFrameGating)
+            .putFloat("smart_frame_diff", next.smartFrameDiff)
             .putBoolean("voice_photos", next.voicePhotos)
             .putString("tts", next.tts.name)
             .putString("tts_base_url", next.ttsBaseUrl)
@@ -680,6 +686,8 @@ class AssistantConfigStore(context: Context) {
             audioInput = prefs.getBoolean("audio_input", d.audioInput),
             vision = prefs.getBoolean("vision", d.vision),
             alwaysPhoto = prefs.getBoolean("always_photo", d.alwaysPhoto),
+            smartFrameGating = prefs.getBoolean("smart_frame_gating", d.smartFrameGating),
+            smartFrameDiff = prefs.getFloat("smart_frame_diff", d.smartFrameDiff).coerceIn(3f, 25f),
             voicePhotos = prefs.getBoolean("voice_photos", d.voicePhotos),
             // Before "tts", a boolean chose the glasses' voice or the phone's.
             tts = prefs.getString("tts", null)?.let { runCatching { TtsPath.valueOf(it) }.getOrNull() }

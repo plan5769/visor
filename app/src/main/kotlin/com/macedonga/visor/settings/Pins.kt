@@ -195,6 +195,10 @@ class VisorToggles @Inject constructor(
             assistant.config.on { it.alwaysPhoto }, { on -> assistant.update { it.copy(alwaysPhoto = on) } },
         ),
         VisorToggle(
+            "smart_frame_gating", R.string.ai_smart_gating, R.string.ai_smart_gating_sub, Topic.META_AI,
+            assistant.config.on { it.smartFrameGating }, { on -> assistant.update { it.copy(smartFrameGating = on) } },
+        ),
+        VisorToggle(
             "voice_photos", R.string.ai_voice_photos, null, Topic.META_AI,
             assistant.config.on { it.voicePhotos }, { on -> assistant.update { it.copy(voicePhotos = on) } },
         ),
@@ -221,8 +225,6 @@ class VisorToggles @Inject constructor(
         ),
         VisorToggle("phone_steady", R.string.phone_steady, null, Topic.CAMERA, steady.on, steady::set),
         VisorToggle("keep_on_glasses", R.string.keep_on_glasses, null, Topic.PHOTOS, keep.on, keep::set),
-        VisorToggle("confirm_on_display", R.string.confirm_on_display, R.string.confirm_on_display_sub, Topic.META_AI, confirm.on, confirm::set),
-        VisorToggle("cards_on_display", R.string.cards_on_display, R.string.cards_on_display_sub, Topic.META_AI, cards.on, cards::set),
     )
 
     /** The switches the chosen provider or camera setting has no use for. */
@@ -231,7 +233,10 @@ class VisorToggles @Inject constructor(
     private fun unofferedOf(c: AssistantConfig): Set<String> = buildSet {
         if (c.provider.search == null) add("web")
         if (!c.provider.audio) add("audio_input")
-        if (!c.vision) add("always_photo")
+        if (!c.vision) {
+            add("always_photo")
+            add("smart_frame_gating")
+        }
     }
 
     fun byId(id: String): VisorToggle? = all.firstOrNull { it.id == id }
