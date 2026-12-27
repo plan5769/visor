@@ -5843,7 +5843,7 @@ class Assistant(
                 return fb.sumOf { it.durationUs } / 1000
             }
             var startedStreaming = false; var headerSent = false; var finished = false
-            var start = 0L; var dueUs = 0L; var sentUs = 0L; var mono = 0L; var encodedChars = firstPair.first
+            var start = 0L; var dueUs = 0L; var sentUs = 0L; var mono = 0L; var encodedChars = firstPair?.first ?: 0
             try {
                 if (interaction !in l.partnerTurns) preamble(l, interaction, transcript, text)
                 val answer = netEvent(EV_VOICE_ACTION_RESPONSE, varm(interaction, transcript, text, card = card != null))
@@ -5909,7 +5909,7 @@ class Assistant(
                 if (complete) sendNetEvent(l, m0, voiceComplete(interaction, text, listen, card, streamed = true))
                 val e389 = ThriftWriter().i64(1, System.currentTimeMillis()).i64(2, mono).i64(3, 7000).str(4, interaction).done()
                 for (event in listOf(netEvent(EV_TTS_END_INFO, e389), answerAlive(mono))) { mux.send(m0, event, messageType = MT_NET_EVENT); delay(20) }
-                finished = true; say("Answered: "$text"")
+                finished = true; say("Answered: \"$text\"")
             } catch (cancel: CancellationException) {
                 withContext(NonCancellable) {
                     val elapsedUs = if (start > 0L) (System.nanoTime() - start) / 1_000L else 0L
