@@ -176,7 +176,21 @@ class GlassesService : Service() {
         createNotificationChannel(this)
         running = true
         if (intent?.action == ACTION_STOP_LIVE) {
-            live.stop()
+            if (assistant.liveAiPhase.value.name !in setOf("OFF", "IDLE")) {
+                assistant.stopLiveAi("notification stop", returnToConversation = false)
+            } else {
+                live.stop()
+            }
+            return START_STICKY
+        }
+        if (intent?.action == ACTION_STOP_LIVE_AI) {
+            assistant.stopLiveAi("notification stop live ai", returnToConversation = false)
+            return START_STICKY
+        }
+        if (intent?.action == ACTION_TOGGLE_LIVE_VISION) {
+            if (started) {
+                assistant.toggleLiveCamera("notification quick action")
+            }
             return START_STICKY
         }
 
@@ -254,7 +268,7 @@ class GlassesService : Service() {
             media.keepOnGlasses = { keepOnGlasses.on.value }
             notifications = scope.launch {
                 var shown: Shown? = null
-                combine(connection.state, liveNow(), outside.glimpse, modeController.isMetaMode) { state, now, glimpse, meta ->
+                combine(connection.state, liveAiNow(), liveNow(), outside.glimpse, modeController.isMetaMode) { state, aiNow, now, glimpse, meta ->
                     val shows: Shown = if (meta) {
                         Status(
                             title = "Meta AI 모드",
@@ -265,7 +279,7 @@ class GlassesService : Service() {
                             metaMode = true,
                         )
                     } else {
-                        now ?: status(state, glimpse)
+                        aiNow ?: now ?: status(state, glimpse)
                     }
                     shows to (!meta && state.noGlasses)
                 }.collect { (shows, shouldStop) ->
@@ -273,6 +287,7 @@ class GlassesService : Service() {
                         shown = shows
                         val n = when (shows) {
                             is Status -> notification(shows)
+                            is LiveAiNow -> liveAiNotification(shows)
                             is LiveNow -> liveNotification(shows)
                         }
                         posted = n
@@ -455,6 +470,66 @@ class GlassesService : Service() {
     /** What the ongoing notification shows: the connection, or the Live while it runs. */
     private sealed interface Shown
 
+    /** Headless Live AI / Vision session state for the shade quick controls. */
+    private data class LiveAiNow(val cameraOn: Boolean, val translate: Boolean, val starting: Boolean) : Shown
+
+    private fun liveAiNow() = combine(
+        assistant.liveAiPhase,
+        assistant.liveCameraActive,
+        assistant.translateMode,
+    ) { phase, cam, tr ->
+        if (phase.name in setOf("OFF", "IDLE")) {
+            null
+        } else {
+            LiveAiNow(cameraOn = cam, translate = tr, starting = phase.name == "STARTING")
+        }
+    }.distinctUntilChanged()
+
+    private fun liveAiNotification(now: LiveAiNow): Notification {
+        val open = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val stopAi = PendingIntent.getService(
+            this,
+            14,
+            Intent(this, GlassesService::class.java).setAction(ACTION_STOP_LIVE_AI),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val toggleCam = PendingIntent.getService(
+            this,
+            15,
+            Intent(this, GlassesService::class.java).setAction(ACTION_TOGGLE_LIVE_VISION),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val title = when {
+            now.translate -> "실시간 통역 실행 중"
+            now.cameraOn -> "Live AI · 시야 공유 중"
+            else -> "Live AI · 음성 대화 중"
+        }
+        val text = when {
+            now.starting -> "연결 준비 중…"
+            now.translate -> "안경 마이크로 실시간 통역 중"
+            now.cameraOn -> "1fps 스마트 시야 공유 ON · 액션 버튼으로 토글"
+            else -> "카메라 OFF · 필요할 때 시야 켜기"
+        }
+        val builder = Notification.Builder(this, LIVE_CHANNEL_ID)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setSmallIcon(R.drawable.ic_stat_visor)
+            .setOngoing(true)
+            .setCategory(Notification.CATEGORY_STATUS)
+            .setContentIntent(open)
+        if (!now.translate) {
+            val camLabel = if (now.cameraOn) "시야 끄기" else "시야 켜기"
+            builder.addAction(Notification.Action.Builder(null, camLabel, toggleCam).build())
+        }
+        builder.addAction(Notification.Action.Builder(null, "라이브 종료", stopAi).build())
+        return builder.build()
+    }
+
     /** What the Live is doing, for the notification. */
     private data class LiveNow(@StringRes val label: Int, val since: Long, val badge: String) : Shown
 
@@ -540,6 +615,17 @@ class GlassesService : Service() {
                     PendingIntent.FLAG_IMMUTABLE,
                 ),
             )
+            .apply {
+                if (!status.metaMode) {
+                    val startVision = PendingIntent.getService(
+                        this@GlassesService,
+                        15,
+                        Intent(this@GlassesService, GlassesService::class.java).setAction(ACTION_TOGGLE_LIVE_VISION),
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                    )
+                    addAction(Notification.Action.Builder(null, "시야 Live", startVision).build())
+                }
+            }
             .addAction(Notification.Action.Builder(null, switchLabel, switchIntent).build())
             .addAction(Notification.Action.Builder(null, "모드 설정", settingsIntent).build())
             .build()
@@ -575,6 +661,8 @@ class GlassesService : Service() {
         const val LIVE_CHANNEL_ID = "live"
         const val NOTIFICATION_ID = 1
         const val ACTION_STOP_LIVE = "com.macedonga.visor.action.STOP_LIVE"
+        const val ACTION_STOP_LIVE_AI = "com.macedonga.visor.action.STOP_LIVE_AI"
+        const val ACTION_TOGGLE_LIVE_VISION = "com.macedonga.visor.action.TOGGLE_LIVE_VISION"
         const val ACTION_RECONNECT = "com.macedonga.visor.action.RECONNECT"
         const val ACTION_RELOAD = "com.macedonga.visor.action.RELOAD"
         /** Only takes the foreground service's microphone type, now that Visor is in front. */
