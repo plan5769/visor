@@ -24,7 +24,7 @@ data class AssistantConfig(
     val linesModel: String = "",
     val baseUrl: String = "https://api.openai.com/v1",
     val webSearch: Boolean = false,
-    val liveWebSearch: Boolean = false,
+    val liveWebSearch: Boolean = true,
     // Send the glasses' microphone audio straight to the model instead of a transcript.
     val audioInput: Boolean = false,
     // Let a visual question use the glasses' camera.
@@ -721,7 +721,14 @@ class AssistantConfigStore(context: Context) {
             linesModel = migrateGeminiChatModel(prefs.getString("lines_model", d.linesModel).orEmpty()),
             baseUrl = baseUrl,
             webSearch = prefs.getBoolean("web_search", d.webSearch),
-            liveWebSearch = prefs.getBoolean("live_web_search", d.liveWebSearch),
+            liveWebSearch = prefs.getBoolean("live_web_search", d.liveWebSearch).let { saved ->
+                if (!prefs.getBoolean("live_search_v1", false)) {
+                    prefs.edit().putBoolean("live_web_search", true).putBoolean("live_search_v1", true).apply()
+                    true
+                } else {
+                    saved
+                }
+            },
             audioInput = prefs.getBoolean("audio_input", d.audioInput),
             vision = prefs.getBoolean("vision", d.vision),
             alwaysPhoto = prefs.getBoolean("always_photo", d.alwaysPhoto),

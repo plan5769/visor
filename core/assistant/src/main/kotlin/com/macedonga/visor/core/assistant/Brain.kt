@@ -1008,6 +1008,7 @@ class Brain(
                 val tierCapMs = when {
                     currentImgPresent() -> 12_500L
                     isFallbackModel -> 5_000L
+                    baseBody.has("tools") && !currentImgPresent() -> if (isFreeKey && freeFirst) 7_500L else 9_000L
                     isFreeKey && freeFirst -> 3_500L
                     else -> 4_200L
                 }

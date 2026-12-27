@@ -3758,7 +3758,13 @@ class Assistant(
         val livePlayout = LiveAudioPlayout()
         val gatedFrame: suspend () -> ByteArray? = {
             if (liveAi.active && !_translateMode.value && liveCameraOn) {
-                runCatching { liveFrame() }.getOrNull()?.let { toModelJpeg(it, maxSide = 512, quality = 60) ?: it }
+                runCatching { liveFrame() }.getOrNull()?.let { raw ->
+                    val thermalHigh = latestCameraThermal in setOf("MODERATE", "WARNING", "ELEVATED", "SEVERE", "CRITICAL")
+                    val boost = !thermalHigh && (activeLiveSession?.isLowLightBoostActive == true)
+                    val side = if (boost) 896 else 512
+                    val qual = if (boost) 82 else 60
+                    toModelJpeg(raw, maxSide = side, quality = qual) ?: raw
+                }
             } else {
                 null
             }

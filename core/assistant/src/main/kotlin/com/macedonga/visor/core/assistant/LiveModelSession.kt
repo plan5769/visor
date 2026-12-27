@@ -152,7 +152,7 @@ internal class LiveModelSession(
     @Volatile private var key = config.effectiveLiveKey
     @Volatile private var api = config.effectiveLiveApi
     private val vision = config.vision && provider != Provider.GROK
-    private val webSearch = config.liveWebSearch && (provider == Provider.GEMINI || provider == Provider.OPENAI || provider == Provider.GROK)
+    private val webSearch = !isTranslateSession && (config.liveWebSearch || provider == Provider.GEMINI) && (provider == Provider.GEMINI || provider == Provider.OPENAI || provider == Provider.GROK)
     @Volatile private var isFreeGeminiKey: Boolean =
         provider == Provider.GEMINI && (
             config.isManualFree ||
@@ -882,6 +882,33 @@ internal class LiveModelSession(
         }
     }
 
+
+    @Volatile private var lowLightBoostActive: Boolean = false
+    private var lowLightStreak = 0
+    private var brightStreak = 0
+    private fun updateLowLightState(meanLuma: Float?, nowMs: Long) {
+        if (meanLuma == null) return
+        if (meanLuma < 55f) {
+            lowLightStreak++
+            brightStreak = 0
+            if (lowLightStreak >= 2 && !lowLightBoostActive) {
+                lowLightBoostActive = true
+                playout.note("Live AI vision: low-light boost ON (luma=${meanLuma.toInt()} at $nowMs)")
+            }
+        } else if (meanLuma > 85f) {
+            brightStreak++
+            lowLightStreak = 0
+            if (brightStreak >= 5 && lowLightBoostActive) {
+                lowLightBoostActive = false
+                playout.note("Live AI vision: low-light boost OFF (luma=${meanLuma.toInt()} at $nowMs)")
+            }
+        } else {
+            lowLightStreak = 0
+            brightStreak = 0
+        }
+    }
+    internal val isLowLightBoostActive: Boolean get() = lowLightBoostActive
+
     fun clearLatestFrame() {
         latestFrame = null
         lastSentLuma = null
@@ -953,7 +980,13 @@ internal class LiveModelSession(
                 if (protocol == LiveProtocol.GEMINI && ready && socket != null) {
                     val now = System.currentTimeMillis()
                     val (gatingOn, diffThreshold) = smartGatingProvider()
-                    val luma = if (gatingOn) computeLuma32(jpeg) else null
+                    val luma = computeLuma32(jpeg)
+                    val meanLuma = luma?.let { arr ->
+                        var s = 0
+                        for (b in arr) s += (b.toInt() and 0xFF)
+                        s.toFloat() / arr.size
+                    }
+                    updateLowLightState(meanLuma, now)
                     val prev = lastSentLuma
                     val speechSync = lastVoiceActivityAtMs > lastVideoSentAtMs && (now - lastVoiceActivityAtMs) <= 4_000L
                     val heartbeatDue = lastVideoSentAtMs == 0L || (now - lastVideoSentAtMs) >= SMART_FRAME_HEARTBEAT_MS

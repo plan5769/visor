@@ -569,7 +569,7 @@ class LiveStream(
         }
         start(
             GlassesApp.LIVE_STREAMING, SessionApp.FAIR_DEMO, StreamQuality.VERY_LOW, 250_000, 2,
-            overWifi = true, groupBand = BAND_2GHZ, liveAi = true, wifi = LiveWifi.DIRECT,
+            overWifi = true, groupBand = BAND_AUTO, liveAi = true, wifi = LiveWifi.DIRECT,
         )
     }
 
