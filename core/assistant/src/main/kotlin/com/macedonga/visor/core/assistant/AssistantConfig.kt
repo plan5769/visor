@@ -255,7 +255,46 @@ val ANSWER_WAITS = listOf(20, 30, 45, 55)
 
 class AssistantConfigStore(context: Context) {
 
-    private val prefs = context.getSharedPreferences("assistant", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences("assistant", Context.MODE_PRIVATE).also { p ->
+        ApiKeyFailover.attachPersistence(
+            load = { slot ->
+                runCatching {
+                    val raw = p.getString("key_failover_$slot", null) ?: return@runCatching null
+                    val o = org.json.JSONObject(raw)
+                    KeyFailoverStatus(
+                        activeSlot = o.optString("slot"),
+                        primaryKeyFingerprint = o.optString("fp"),
+                        usingBackup = o.optBoolean("backup"),
+                        reason = o.optString("reason").takeIf { it.isNotEmpty() }?.let { FailoverReason.valueOf(it) },
+                        nextRetryAtMs = o.optLong("nextRetryAtMs"),
+                        limitRetryCount = o.optInt("limitRetryCount"),
+                        lastPrimaryError = o.optString("lastErr"),
+                        probing = false,
+                        manualLock = o.optString("manualLock").takeIf { it.isNotEmpty() },
+                        dailyExhausted = o.optBoolean("daily"),
+                    )
+                }.getOrNull()
+            },
+            save = { slot, s ->
+                if (!s.usingBackup && s.manualLock == null) {
+                    p.edit().remove("key_failover_$slot").apply()
+                } else {
+                    val raw = org.json.JSONObject()
+                        .put("slot", s.activeSlot)
+                        .put("fp", s.primaryKeyFingerprint)
+                        .put("backup", s.usingBackup)
+                        .put("reason", s.reason?.name.orEmpty())
+                        .put("nextRetryAtMs", s.nextRetryAtMs)
+                        .put("limitRetryCount", s.limitRetryCount)
+                        .put("lastErr", s.lastPrimaryError)
+                        .put("manualLock", s.manualLock.orEmpty())
+                        .put("daily", s.dailyExhausted)
+                        .toString()
+                    p.edit().putString("key_failover_$slot", raw).apply()
+                }
+            },
+        )
+    }
 
     private val _config = MutableStateFlow(load())
     val config: StateFlow<AssistantConfig> = _config.asStateFlow()

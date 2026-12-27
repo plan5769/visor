@@ -1035,9 +1035,10 @@ class Brain(
                     res
                 } catch (e: ModelRefused) {
                     val failMs = System.currentTimeMillis() - callT0
-                    onUsage?.invoke("Brain attempt err ($tier/$effectiveModel ${failMs}ms/${attemptTimeoutMs}ms): HTTP ${e.code} ${e.message?.take(90)}")
+                    val fullErr = e.detail.ifBlank { e.message.orEmpty() }
+                    onUsage?.invoke("Brain attempt err ($tier/$effectiveModel ${failMs}ms/${attemptTimeoutMs}ms): HTTP ${e.code} ${fullErr.take(240)}")
                     if (isFreeKey && panelBase.isNotEmpty() && (e.code == 429 || e.why == Refusal.LIMIT)) {
-                        val qScope = FreeUsageReporter.inferExhaustedScope(e.message)
+                        val qScope = FreeUsageReporter.inferExhaustedScope(fullErr)
                         FreeUsageReporter.report(
                             panelBase,
                             tokens = 0,

@@ -50,6 +50,35 @@ fun isDailyQuotaExhausted(detail: String): Boolean {
         "limit: 0" in low
 }
 
+fun isMinuteQuotaOnly(detail: String): Boolean {
+    val low = detail.lowercase(Locale.US)
+    return "perminute" in low ||
+        "per_minute" in low ||
+        "per minute" in low ||
+        "requestsperminute" in low ||
+        "tokensperminute" in low ||
+        "rpm" in low ||
+        "tpm" in low
+}
+
+private val RETRY_DELAY_JSON = Regex(""""retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"""", RegexOption.IGNORE_CASE)
+private val RETRY_IN_TEXT = Regex("""retry\s+in\s+(?:(\d+)\s*h\s*)?(?:(\d+)\s*m\s*)?(?:(\d+(?:\.\d+)?)\s*s)?""", RegexOption.IGNORE_CASE)
+
+fun parseQuotaRetryDelayMs(detail: String): Long? {
+    val maxMs = 48L * 3_600_000L
+    RETRY_DELAY_JSON.find(detail)?.groupValues?.get(1)?.toDoubleOrNull()?.let { sec ->
+        if (sec > 0.0) return kotlin.math.ceil(sec * 1_000.0).toLong().coerceIn(1_000L, maxMs)
+    }
+    RETRY_IN_TEXT.find(detail)?.let { m ->
+        val h = m.groupValues[1].toLongOrNull() ?: 0L
+        val min = m.groupValues[2].toLongOrNull() ?: 0L
+        val sec = m.groupValues[3].toDoubleOrNull() ?: 0.0
+        val totalMs = h * 3_600_000L + min * 60_000L + kotlin.math.ceil(sec * 1_000.0).toLong()
+        if (totalMs > 0L) return totalMs.coerceIn(1_000L, maxMs)
+    }
+    return null
+}
+
 fun nextPacificMidnightEpochMs(nowMs: Long): Long {
     val zone = java.time.ZoneId.of("America/Los_Angeles")
     val nextDate = java.time.Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate().plusDays(1)
@@ -114,6 +143,31 @@ class ApiKeyFailoverController(
     private val lock = Any()
     private val _status = MutableStateFlow(KeyFailoverStatus())
     val status: StateFlow<KeyFailoverStatus> = _status.asStateFlow()
+    @Volatile private var onChange: ((KeyFailoverStatus) -> Unit)? = null
+
+    private fun updateStatus(next: KeyFailoverStatus) {
+        _status.value = next
+        onChange?.invoke(next)
+    }
+
+    internal fun attachPersistence(
+        initial: KeyFailoverStatus?,
+        onUpdate: (KeyFailoverStatus) -> Unit,
+    ) {
+        synchronized(lock) {
+            onChange = onUpdate
+            if (initial != null) {
+                val now = clock()
+                val stillValid = initial.manualLock != null ||
+                    (initial.usingBackup && initial.nextRetryAtMs > now)
+                if (stillValid) {
+                    _status.value = initial.copy(probing = false)
+                } else if (initial.usingBackup) {
+                    onUpdate(KeyFailoverStatus())
+                }
+            }
+        }
+    }
 
     private fun canFailover(primaryKey: String, backupKey: String, enabled: Boolean): Boolean {
         val primary = primaryKey.trim()
@@ -129,9 +183,11 @@ class ApiKeyFailoverController(
                 cur.primaryKeyFingerprint != fp ||
                 !canFailover(primaryKey, backupKey, enabled)
             ) {
-                _status.value = KeyFailoverStatus(
-                    activeSlot = slotId,
-                    primaryKeyFingerprint = fp,
+                updateStatus(
+                    KeyFailoverStatus(
+                        activeSlot = slotId,
+                        primaryKeyFingerprint = fp,
+                    ),
                 )
             }
         }
@@ -140,9 +196,11 @@ class ApiKeyFailoverController(
     fun resetToPrimary(slotId: String = _status.value.activeSlot, primaryKey: String? = null) {
         synchronized(lock) {
             val fp = primaryKey?.let(::keyFingerprint) ?: _status.value.primaryKeyFingerprint
-            _status.value = KeyFailoverStatus(
-                activeSlot = slotId,
-                primaryKeyFingerprint = fp,
+            updateStatus(
+                KeyFailoverStatus(
+                    activeSlot = slotId,
+                    primaryKeyFingerprint = fp,
+                ),
             )
         }
     }
@@ -150,12 +208,14 @@ class ApiKeyFailoverController(
     fun setManualLock(slotId: String, primaryKey: String, mode: String?) {
         synchronized(lock) {
             val fp = keyFingerprint(primaryKey)
-            _status.value = KeyFailoverStatus(
-                activeSlot = slotId,
-                primaryKeyFingerprint = fp,
-                usingBackup = mode == "FREE",
-                manualLock = mode,
-                probing = false,
+            updateStatus(
+                KeyFailoverStatus(
+                    activeSlot = slotId,
+                    primaryKeyFingerprint = fp,
+                    usingBackup = mode == "FREE",
+                    manualLock = mode,
+                    probing = false,
+                ),
             )
         }
     }
@@ -177,7 +237,7 @@ class ApiKeyFailoverController(
             val fp = keyFingerprint(primary)
             val cur = _status.value
             if (cur.activeSlot != slotId || cur.primaryKeyFingerprint != fp) {
-                _status.value = KeyFailoverStatus(activeSlot = slotId, primaryKeyFingerprint = fp)
+                updateStatus(KeyFailoverStatus(activeSlot = slotId, primaryKeyFingerprint = fp))
                 return KeyAttempt(primary, KeyAttemptKind.PRIMARY)
             }
             if (cur.manualLock == "FREE") {
@@ -202,8 +262,11 @@ class ApiKeyFailoverController(
             val fp = keyFingerprint(primaryKey)
             val cur = _status.value
             if (cur.activeSlot == slotId && cur.primaryKeyFingerprint == fp) {
+                if (cur.usingBackup && cur.dailyExhausted && clock() < cur.nextRetryAtMs && !cur.probing) {
+                    return
+                }
                 if (cur.usingBackup || cur.probing || cur.limitRetryCount > 0 || cur.lastPrimaryError.isNotEmpty()) {
-                    _status.value = KeyFailoverStatus(activeSlot = slotId, primaryKeyFingerprint = fp)
+                    updateStatus(KeyFailoverStatus(activeSlot = slotId, primaryKeyFingerprint = fp))
                 }
             }
         }
@@ -230,16 +293,18 @@ class ApiKeyFailoverController(
             val sameKey = cur.activeSlot == slotId && cur.primaryKeyFingerprint == fp
             val nextLimit = if (sameKey) (cur.limitRetryCount + 1).coerceAtLeast(1) else 1
             val waitMs = limitCooldownMs(nextLimit)
-            _status.value = KeyFailoverStatus(
-                activeSlot = slotId,
-                primaryKeyFingerprint = fp,
-                usingBackup = true,
-                reason = (if (sameKey) cur.reason else null) ?: FailoverReason.LIMIT,
-                nextRetryAtMs = maxOf(if (sameKey) cur.nextRetryAtMs else 0L, now + waitMs),
-                limitRetryCount = nextLimit,
-                lastPrimaryError = detail.take(120),
-                probing = false,
-                dailyExhausted = sameKey && cur.dailyExhausted,
+            updateStatus(
+                KeyFailoverStatus(
+                    activeSlot = slotId,
+                    primaryKeyFingerprint = fp,
+                    usingBackup = true,
+                    reason = (if (sameKey) cur.reason else null) ?: FailoverReason.LIMIT,
+                    nextRetryAtMs = maxOf(if (sameKey) cur.nextRetryAtMs else 0L, now + waitMs),
+                    limitRetryCount = nextLimit,
+                    lastPrimaryError = detail.take(120),
+                    probing = false,
+                    dailyExhausted = sameKey && cur.dailyExhausted && now < cur.nextRetryAtMs,
+                ),
             )
         }
     }
@@ -250,7 +315,11 @@ class ApiKeyFailoverController(
             val cur = _status.value
             if (cur.activeSlot == slotId && cur.primaryKeyFingerprint == fp && cur.probing) {
                 val nextAt = if (retryDelayMs > 0L) maxOf(cur.nextRetryAtMs, clock() + retryDelayMs) else cur.nextRetryAtMs
-                _status.value = cur.copy(probing = false, nextRetryAtMs = nextAt)
+                if (nextAt != cur.nextRetryAtMs) {
+                    updateStatus(cur.copy(probing = false, nextRetryAtMs = nextAt))
+                } else {
+                    _status.value = cur.copy(probing = false)
+                }
             }
         }
     }
@@ -268,31 +337,44 @@ class ApiKeyFailoverController(
             val fp = keyFingerprint(primaryKey)
             val cur = _status.value
             val sameKey = cur.activeSlot == slotId && cur.primaryKeyFingerprint == fp
-            val daily = freeFirst && (reason == FailoverReason.CREDIT || isDailyQuotaExhausted(detail))
+            val alreadyDailyLocked = sameKey && cur.dailyExhausted && now < cur.nextRetryAtMs
+            val parsedRetryMs = parseQuotaRetryDelayMs(detail)
+            val daily = alreadyDailyLocked || (
+                freeFirst && (
+                    reason == FailoverReason.CREDIT ||
+                        isDailyQuotaExhausted(detail) ||
+                        (!isMinuteQuotaOnly(detail) && "current quota" in detail.lowercase(Locale.US))
+                    )
+                )
             val nextLimit = when {
                 reason == FailoverReason.LIMIT && !daily && sameKey -> cur.limitRetryCount + 1
                 reason == FailoverReason.LIMIT && !daily -> 1
                 else -> 0
             }
-            val nextRetryAt = if (daily) {
-                nextPacificMidnightEpochMs(now)
+            val baseRetryAt = if (daily) {
+                val pacificReset = nextPacificMidnightEpochMs(now)
+                if (parsedRetryMs != null) maxOf(pacificReset, now + parsedRetryMs) else pacificReset
             } else {
                 val waitMs = when (reason) {
                     FailoverReason.CREDIT -> creditCooldownMs(baseCreditMinutes)
                     FailoverReason.LIMIT -> limitCooldownMs(nextLimit)
                 }
-                now + waitMs
+                val effectiveWait = if (parsedRetryMs != null) maxOf(waitMs, parsedRetryMs) else waitMs
+                now + effectiveWait
             }
-            _status.value = KeyFailoverStatus(
-                activeSlot = slotId,
-                primaryKeyFingerprint = fp,
-                usingBackup = true,
-                reason = reason,
-                nextRetryAtMs = nextRetryAt,
-                limitRetryCount = nextLimit,
-                lastPrimaryError = detail.take(120),
-                probing = false,
-                dailyExhausted = daily,
+            val nextRetryAt = if (alreadyDailyLocked) maxOf(cur.nextRetryAtMs, baseRetryAt) else baseRetryAt
+            updateStatus(
+                KeyFailoverStatus(
+                    activeSlot = slotId,
+                    primaryKeyFingerprint = fp,
+                    usingBackup = true,
+                    reason = if (alreadyDailyLocked) cur.reason ?: reason else reason,
+                    nextRetryAtMs = nextRetryAt,
+                    limitRetryCount = nextLimit,
+                    lastPrimaryError = detail.take(120),
+                    probing = false,
+                    dailyExhausted = daily,
+                ),
             )
         }
     }
@@ -384,6 +466,15 @@ object ApiKeyFailover {
     val status: StateFlow<KeyFailoverStatus> = controller.status
     val liveStatus: StateFlow<KeyFailoverStatus> = liveController.status
     val translateStatus: StateFlow<KeyFailoverStatus> = translateController.status
+
+    fun attachPersistence(
+        load: (name: String) -> KeyFailoverStatus?,
+        save: (name: String, status: KeyFailoverStatus) -> Unit,
+    ) {
+        controller.attachPersistence(load("chat")) { save("chat", it) }
+        liveController.attachPersistence(load("live")) { save("live", it) }
+        translateController.attachPersistence(load("translate")) { save("translate", it) }
+    }
 
     fun syncConfig(config: AssistantConfig) {
         val freeFirst = isFreeFirstConfig(config)

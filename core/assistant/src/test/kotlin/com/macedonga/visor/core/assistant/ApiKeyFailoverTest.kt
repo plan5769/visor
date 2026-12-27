@@ -228,4 +228,79 @@ class ApiKeyFailoverTest {
         assertFalse(ctrl.status.value.dailyExhausted)
         assertEquals(now + 60_000L, ctrl.status.value.nextRetryAtMs)
     }
+
+    @Test
+    fun inFlightPrimarySuccessDoesNotClearDailyLock() = runBlocking {
+        val now = 1_766_600_000_000L
+        val ctrl = ApiKeyFailoverController { now }
+        ctrl.onPrimaryFailoverRefusal(
+            slotId = "GEMINI",
+            primaryKey = "free",
+            reason = FailoverReason.LIMIT,
+            baseCreditMinutes = 15,
+            detail = "GenerateRequestsPerDayPerProjectPerModel",
+            freeFirst = true,
+        )
+        val resetAt = ctrl.status.value.nextRetryAtMs
+        ctrl.onPrimarySuccess("GEMINI", "free")
+        assertTrue(ctrl.status.value.usingBackup)
+        assertTrue(ctrl.status.value.dailyExhausted)
+        assertEquals(resetAt, ctrl.status.value.nextRetryAtMs)
+
+        ctrl.onPrimaryFailoverRefusal(
+            slotId = "GEMINI",
+            primaryKey = "free",
+            reason = FailoverReason.LIMIT,
+            baseCreditMinutes = 15,
+            detail = "Too many requests per minute",
+            freeFirst = true,
+        )
+        assertTrue(ctrl.status.value.dailyExhausted)
+        assertEquals(resetAt, ctrl.status.value.nextRetryAtMs)
+    }
+
+    @Test
+    fun genericCurrentQuotaAndPersistenceHoldPaidUntilReset() = runBlocking {
+        var now = 1_766_600_000_000L
+        var saved: KeyFailoverStatus? = null
+        val ctrl1 = ApiKeyFailoverController { now }
+        ctrl1.attachPersistence(null) { saved = it }
+        ctrl1.execute("GEMINI", "free", "paid", true, 15, true) { key ->
+            if (key == "free") throw ModelRefused(429, "You exceeded your current quota, please check your plan and billing details.", Refusal.LIMIT)
+            "ok:$key"
+        }
+        assertTrue(ctrl1.status.value.dailyExhausted)
+        assertEquals(nextPacificMidnightEpochMs(now), ctrl1.status.value.nextRetryAtMs)
+        assertTrue(saved?.dailyExhausted == true)
+
+        val ctrl2 = ApiKeyFailoverController { now + 3_600_000L }
+        ctrl2.attachPersistence(saved) { saved = it }
+        val used = mutableListOf<String>()
+        val res = ctrl2.execute("GEMINI", "free", "paid", true, 15, true) { key ->
+            used += key
+            "ok:$key"
+        }
+        assertEquals("ok:paid", res)
+        assertEquals(listOf("paid"), used)
+
+        val ctrl3 = ApiKeyFailoverController { nextPacificMidnightEpochMs(now) }
+        ctrl3.attachPersistence(saved) { saved = it }
+        assertFalse(ctrl3.status.value.usingBackup)
+        assertNull(saved?.takeIf { it.usingBackup })
+    }
+
+    @Test
+    fun parsesRetryDelayAndAppliesMinuteDelayWithoutDailyLock() = runBlocking {
+        assertEquals(120_000L, parseQuotaRetryDelayMs("""{"error":{"details":[{"retryDelay":"120s"}]}}"""))
+        assertEquals(9_015_000L, parseQuotaRetryDelayMs("Please retry in 2h30m15s."))
+        val now = 1_766_600_000_000L
+        val ctrl = ApiKeyFailoverController { now }
+        ctrl.execute("GEMINI", "free", "paid", true, 15, true) { key ->
+            if (key == "free") throw ModelRefused(429, """PerMinute limit, "retryDelay":"180s"""", Refusal.LIMIT)
+            "ok:$key"
+        }
+        assertTrue(ctrl.status.value.usingBackup)
+        assertFalse(ctrl.status.value.dailyExhausted)
+        assertEquals(now + 180_000L, ctrl.status.value.nextRetryAtMs)
+    }
 }

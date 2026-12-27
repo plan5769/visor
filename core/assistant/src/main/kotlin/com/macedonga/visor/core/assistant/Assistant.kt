@@ -4476,7 +4476,7 @@ class Assistant(
                 return null
             }
             val usage = if (comm) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA
-            val bufBytes = maxOf(minBuf * 3, rate * 4 / 5) and 1.inv()
+            val bufBytes = maxOf(minBuf * 2, rate * 2 / 5) and 1.inv()
             synchronized(sharedTrackLock) {
                 if (trackReleased) return null
                 val existing = sharedTrack
