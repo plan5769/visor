@@ -2135,7 +2135,7 @@ internal class LiveModelSession(
                 if (comma in 10..34) {
                     cutLen = comma + 1
                 } else {
-                    val m = Regex("(?:지만|는데|니까|이라서|라서|아서|어서|해서|면서|며|고)\s+").find(curText)
+                    val m = Regex("(?:지만|는데|니까|이라서|라서|아서|어서|해서|면서|며|고)\\s+").find(curText)
                     if (m != null && m.range.last + 1 in 12..34) cutLen = m.range.last + 1
                 }
             }

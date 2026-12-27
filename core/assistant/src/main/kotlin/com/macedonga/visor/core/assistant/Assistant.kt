@@ -5680,7 +5680,7 @@ class Assistant(
             if (queuedChunkCount == 0 && s.length >= 18) {
                 val comma = s.indexOf(',')
                 if (comma in 10..34) return comma + 1
-                val m = Regex("(?:지만|는데|니까|이라서|라서|아서|어서|해서|면서|며|고)\s+").find(s)
+                val m = Regex("(?:지만|는데|니까|이라서|라서|아서|어서|해서|면서|며|고)\\s+").find(s)
                 if (m != null && m.range.last + 1 in 12..34) return m.range.last + 1
             }
             return -1
@@ -5736,7 +5736,7 @@ class Assistant(
                 job = workerJob
             }
             if (count <= 0) { cancel(); return null }
-            val norm = { s: String -> s.replace(Regex("\s+"), "").replace("*", "").replace("`", "").replace("#", "") }
+            val norm = { s: String -> s.replace(Regex("\\s+"), "").replace("*", "").replace("`", "").replace("#", "") }
             val nQueued = norm(queuedStr)
             val nFinal = norm(finalText)
             if (nQueued.isEmpty() || !nFinal.startsWith(nQueued)) { cancel(); return null }
