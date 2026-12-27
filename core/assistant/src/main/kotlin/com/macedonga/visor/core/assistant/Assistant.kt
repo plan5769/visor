@@ -325,7 +325,13 @@ class Assistant(
             return
         }
         val now = System.currentTimeMillis()
-        if (now - lastActionToggleMs < 600L) return
+        if (now - lastActionToggleMs < 800L) return
+        if (gesture == "LONG_PRESS_UP" && !_translateMode.value && liveAi.active) {
+            lastActionToggleMs = now
+            say("Action button LONG_PRESS_UP inside Live AI -> stopping Live AI")
+            stopLiveAi("action button long press")
+            return
+        }
         val session = activeLiveSession
         if (!liveAi.active || _translateMode.value || session == null) {
             if (gesture == "LONG_PRESS_UP" && !_translateMode.value && !liveAi.active) {
@@ -335,6 +341,10 @@ class Assistant(
             } else {
                 say("Action button ignored outside Live AI (gesture=$gesture, active=${liveAi.active}, translate=${_translateMode.value}, session=${session != null})")
             }
+            return
+        }
+        if (camera.isBusy && !liveCameraOn) {
+            say("Action button SHORT_PRESS_UP skipped (camera stream busy)")
             return
         }
         lastActionToggleMs = now
@@ -836,12 +846,15 @@ class Assistant(
         liveCameraJob?.cancel()
         liveCameraJob = null
         announceCameraCue(CameraFeedback("OFF_USER", "카메라가 꺼졌습니다.", null), delayBeforeSpeakMs = 0L, cooldownMs = 1_500L, updateNotice = true, toneFreqs = intArrayOf(660, 440))
-        camera.off()
+        val keepWarm = liveAi.active && !_translateMode.value &&
+            !reason.contains("thermal", ignoreCase = true) &&
+            !reason.contains("severe", ignoreCase = true)
+        camera.off(keepWarm = keepWarm)
         activeLiveSession?.let {
             it.clearLatestFrame()
             it.sendContextNote("[System] Camera is now OFF. No video frames are being sent; do not describe any visual scene.")
         }
-        say("Live AI camera OFF ($reason) -> camera.off() requested")
+        say("Live AI camera OFF ($reason) -> camera.off(keepWarm=$keepWarm) requested")
     }
 
     private suspend fun captureLivePhoto(): ByteArray? {
@@ -2557,7 +2570,33 @@ class Assistant(
         val fields = runCatching { Thrift.loads(blob) }.getOrDefault(emptyMap())
         // Keep manual Live AI / Translate isolated from glasses-initiated 3p sessions.
         if ((liveAi.active && liveAi.manual) || liveModeSwitching) {
-            say("Ignoring StartInteraction (${fields[1].asText()}, useCase=${fields[5]}) while manual Live AI/Translate is active")
+            val sid = fields[1].asText()
+            val asrCtx = fields[18].asStruct()
+            val initId = asrCtx[40].asText()
+            val is3p = asrCtx[30].asText().startsWith("3p_")
+            say("Ignoring StartInteraction ($sid, useCase=${fields[5]}, m=${fields[3]}, inv=${asrCtx[25]}, 3p=$is3p) while manual Live AI/Translate is active: ${deep(fields)}")
+            if (is3p && sid.isNotBlank() && initId.isNotBlank() && initId != sid) {
+                l.drop(sid)
+                l.drop(initId)
+                try {
+                    val initBody = ThriftWriter().str(1, initId).done()
+                    l.mux.send(m0, netEvent(EV_START_REMOTE_INTERACTION, initBody), messageType = MT_NET_EVENT)
+                    l.mux.send(m0, netEvent(EV_START_OF_USER_SPEECH, initBody), messageType = MT_NET_EVENT)
+                    delay(40L)
+                    val ack = netEvent(EV_VOICE_ACTION_RESPONSE, varm(initId, "", "", onGlasses = true, voiceId = glassesVoice(), card = false))
+                    sendNetEvent(l, m0, ack)
+                    delay(40L)
+                    sendNetEvent(l, m0, voiceComplete(sid, "", listen = false, card = null))
+                    val drop = ThriftWriter().str(1, "TurnEnded").i32(2, 0).i32(3, 1)
+                    if (display()) drop.str(4, sid)
+                    l.mux.send(m0, netEvent(EV_KEEP_AIR_SESSION_ALIVE, drop.done()), messageType = MT_NET_EVENT)
+                    say("3p: silently closed ignored StartInteraction session=$sid init=$initId")
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    say("3p: silent close failed for session=$sid (${t.message})")
+                }
+            }
             return
         }
         // After a switch to LIVE_AI the next interaction is the session's.

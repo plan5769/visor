@@ -33,7 +33,15 @@ class AssistantCamera @Inject constructor(
     override fun on() = live.startLiveAi()
 
     override fun off() {
-        if (live.forLiveAi) live.stop()
+        if (live.forLiveAi) live.stop() else if (live.hasWarmWifi) live.releaseWarmWifi()
+    }
+
+    override fun off(keepWarm: Boolean) {
+        if (!keepWarm) {
+            off()
+        } else if (live.forLiveAi) {
+            live.stopKeepingWifiWarm()
+        }
     }
 
     override val frames: Flow<Boolean> = live.status.map { it.phase == LivePhase.RUNNING }.distinctUntilChanged()

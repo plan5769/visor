@@ -60,6 +60,7 @@ internal interface LiveAiHost {
 interface LiveAiCamera {
     fun on()
     fun off()
+    fun off(keepWarm: Boolean) = off()
 
     /** True once frames come. */
     val frames: Flow<Boolean>

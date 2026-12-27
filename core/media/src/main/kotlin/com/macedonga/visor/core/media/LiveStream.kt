@@ -428,6 +428,10 @@ class LiveStream(
     private val restartLock = Mutex()
     // Held by one overWifi at a time.
     private val lent = AtomicBoolean(false)
+    private val warmWifiIdleMs = 90_000L
+    private val warmAllowed = AtomicBoolean(false)
+    private var warmIdleJob: Job? = null
+    val hasWarmWifi: Boolean get() = wifi != null && !_wifiLost.value && !_running.value
     private var lastConfig: VideoConfig? = null
     private var keyframeAskedAt = 0L
 
@@ -595,6 +599,9 @@ class LiveStream(
             _status.value = LiveStatus(LivePhase.FAILED, LiveProblem.WIFI_BUSY)
             return
         }
+        warmAllowed.set(false)
+        warmIdleJob?.cancel()
+        warmIdleJob = null
         val p = Params(app, session, quality, bitrate, frameRate, overWifi, groupBand, auto, liveAi, wifi, wifiSsid, wifiPassword, wifiOpen)
         params = p
         stoppedReason = null
@@ -868,9 +875,35 @@ class LiveStream(
         }
     }
 
-    fun stop() {
+    fun stop() = stopInternal(keepWifiWarm = false)
+
+    fun stopKeepingWifiWarm() = stopInternal(keepWifiWarm = true)
+
+    fun releaseWarmWifi() {
+        warmAllowed.set(false)
+        warmIdleJob?.cancel()
+        warmIdleJob = null
+        if (wanted) return
+        scope.launch {
+            stopping?.join()
+            if (!wanted && !warmAllowed.get() && !_running.value && job?.isActive != true && wifi != null) {
+                say("Releasing warm Wi-Fi Direct session")
+                tearDownWifi()
+            }
+        }
+    }
+
+    private fun stopInternal(keepWifiWarm: Boolean) {
         // Once is enough: a second call while the first tears down, or after, does nothing.
-        if (stopping?.isActive == true || (!wanted && !_running.value)) return
+        if (stopping?.isActive == true || (!wanted && !_running.value)) {
+            if (!keepWifiWarm && wifi != null && job?.isActive != true) {
+                releaseWarmWifi()
+            }
+            return
+        }
+        warmAllowed.set(keepWifiWarm)
+        warmIdleJob?.cancel()
+        warmIdleJob = null
         wanted = false
         watchdog?.cancel()
         _status.value = LiveStatus()
@@ -881,12 +914,34 @@ class LiveStream(
                 val answer = ask(StreamType.CONTROL_STREAM_REQUEST) { controlStream(it, StreamAction.STOP) }
                 say("Stop: ${answer.words()}")
             }
-            finish()
+            finish(keepWifiWarm = keepWifiWarm)
         }
     }
 
-    /** Wi-Fi goes at once, so the Bluetooth session is back as soon as the Live ends. */
-    private suspend fun finish() {
+    /** Wi-Fi goes at once unless kept warm for quick Live AI camera reopen (90 s idle timeout). */
+    private suspend fun finish(keepWifiWarm: Boolean = false) {
+        val canKeepWarm = keepWifiWarm &&
+            warmAllowed.get() &&
+            params?.liveAi == true &&
+            wifi != null &&
+            !_wifiLost.value &&
+            stoppedReason == null &&
+            !tearingDown
+        if (canKeepWarm) {
+            _running.value = false
+            val stats = receiver.stats.value
+            say("Stopped after ${stats.frames} frames, ${sizeWords(stats.bytes)} (keeping Wi-Fi warm for ${warmWifiIdleMs / 1000}s)")
+            warmIdleJob?.cancel()
+            warmIdleJob = scope.launch {
+                delay(warmWifiIdleMs)
+                if (!wanted && !_running.value && job?.isActive != true && stopping?.isActive != true && wifi != null) {
+                    warmIdleJob = null
+                    say("Warm Wi-Fi idle timeout (${warmWifiIdleMs / 1000}s); returning to Bluetooth")
+                    tearDownWifi()
+                }
+            }
+            return
+        }
         tearDownWifi()
         _running.value = false
         val stats = receiver.stats.value
@@ -1194,6 +1249,9 @@ class LiveStream(
 
     // Not cancellable: stopped halfway, it would leave Bluetooth paused.
     private suspend fun tearDownWifi() = withContext(NonCancellable) {
+        warmAllowed.set(false)
+        warmIdleJob?.cancel()
+        warmIdleJob = null
         keepalive?.cancel()
         keepalive = null
         tearingDown = true
