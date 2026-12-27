@@ -738,54 +738,119 @@ fun AiQuickSwitchCard(
         }
 
         if (!translateActive) {
+            val camMenuExpanded = androidx.compose.runtime.remember {
+                androidx.compose.runtime.mutableStateOf(false)
+            }
+            val canControlCamera = liveActive && config.vision
+            androidx.compose.runtime.LaunchedEffect(canControlCamera) {
+                if (!canControlCamera) camMenuExpanded.value = false
+            }
+            val isMenuOpen = canControlCamera && camMenuExpanded.value
+
             val sensLabel = when {
                 config.smartFrameDiff <= 6.5f -> "민감"
                 config.smartFrameDiff >= 11.5f -> "절약"
                 else -> "표준"
             }
+            val gatingShort = if (config.smartFrameGating) "게이팅 $sensLabel" else "연속 전송"
             val thermalNote = liveCameraThermal
                 ?.takeIf { it.isNotBlank() && it != "UNKNOWN" && it != "NORMAL" }
                 ?.let { " · 발열 $it" }
                 .orEmpty()
-            val visionStatus = when {
-                liveActive && liveCameraActive && liveCameraThrottled -> "● 0.5fps 발열 감속 중$thermalNote"
-                liveActive && liveCameraActive -> "● 1fps 스마트 시야 공유 중$thermalNote"
-                liveActive && liveCameraStarting -> "◌ ${liveCameraNotice ?: "HFP 양보 후 Wi-Fi 시야 연결 중…"}"
-                liveActive && !liveCameraNotice.isNullOrBlank() -> "○ $liveCameraNotice"
-                liveActive && !config.vision -> "○ 비전 비활성 (설정에서 Vision 켜기)"
-                liveActive -> "○ 음성 전용 · 시야 대기 중"
-                !config.vision -> "시야 비전 꺼짐 (설정에서 켜기)"
-                config.smartFrameGating -> "시야 게이팅 ON ($sensLabel · ${"%.1f".format(config.smartFrameDiff)})"
-                else -> "시야 게이팅 OFF (연속 전송)"
+            val headerTitle = when {
+                !config.vision -> "라이브 카메라 · 비전 꺼짐"
+                !liveActive -> "라이브 카메라 · 대기"
+                liveCameraActive && liveCameraThrottled -> "● 라이브 카메라 · 0.5fps 감속$thermalNote"
+                liveCameraActive -> "● 라이브 카메라 · 1fps 공유 중$thermalNote"
+                liveCameraStarting -> "◌ 라이브 카메라 · 연결 중…"
+                else -> "○ 라이브 카메라 · 대기 중"
             }
-            Row(
+            val headerSub = when {
+                !config.vision -> "설정에서 Vision 켜기"
+                !liveActive -> "라이브 진입 후 사용 가능 · $gatingShort"
+                liveCameraActive -> "$gatingShort · 탭하여 끄기"
+                liveCameraStarting -> liveCameraNotice ?: "Wi-Fi 연결 중…"
+                !liveCameraNotice.isNullOrBlank() -> liveCameraNotice
+                else -> "음성 전용 · $gatingShort"
+            }
+            val actionLabel = when {
+                liveCameraActive -> "카메라 끄기"
+                liveCameraStarting -> "연결 취소"
+                else -> "카메라 켜기"
+            }
+
+            Column(
                 Modifier
                     .fillMaxWidth()
+                    .alpha(if (canControlCamera) 1f else 0.55f)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(colors.control)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .background(colors.control),
             ) {
-                Text(
-                    visionStatus,
-                    style = Visor.type.label,
-                    color = if (liveActive && (liveCameraActive || liveCameraStarting)) colors.textPrimary else colors.textSecondary,
-                    maxLines = 1,
-                    modifier = Modifier.weight(1f),
-                )
-                if (config.vision) {
-                    SmallSwitchPill(
-                        label = when {
-                            liveActive && liveCameraActive -> "시야 끄기"
-                            liveActive && liveCameraStarting -> "연결 취소"
-                            liveActive -> "시야 켜기"
-                            else -> "시야 Live"
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = canControlCamera) {
+                            camMenuExpanded.value = !camMenuExpanded.value
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(
+                        Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            headerTitle,
+                            style = Visor.type.label,
+                            color = if (canControlCamera && (liveCameraActive || liveCameraStarting)) colors.textPrimary else colors.textSecondary,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            headerSub,
+                            style = Visor.type.label,
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        when {
+                            !config.vision -> "꺼짐"
+                            !liveActive -> "잠김"
+                            isMenuOpen -> "▲"
+                            else -> "▼"
                         },
-                        active = liveActive && (liveCameraActive || liveCameraStarting),
-                        accentDot = liveActive && (liveCameraActive || liveCameraStarting),
-                        onClick = onToggleLiveCamera,
+                        style = Visor.type.label,
+                        color = if (canControlCamera) colors.textPrimary else colors.textSecondary,
+                        maxLines = 1,
                     )
+                }
+
+                if (isMenuOpen) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 10.dp, bottom = 10.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (liveCameraActive || liveCameraStarting) colors.textPrimary else colors.raised)
+                            .clickable {
+                                if (canControlCamera) {
+                                    camMenuExpanded.value = false
+                                    onToggleLiveCamera()
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            actionLabel,
+                            style = Visor.type.label,
+                            color = if (liveCameraActive || liveCameraStarting) colors.canvas else colors.textPrimary,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }

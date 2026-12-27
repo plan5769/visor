@@ -567,6 +567,9 @@ fun HomeScreen(
                         liveCameraThermal = liveCameraThermal,
                         liveCameraNotice = liveCameraNotice,
                         onToggleLiveCamera = {
+                            val isLiveOn = model.assistant.liveAiPhase.value.name !in setOf("OFF", "IDLE")
+                            val isTrans = model.assistant.translateMode.value
+                            if (!isLiveOn || isTrans) return@AiQuickSwitchCard
                             haptics.toggle()
                             model.assistant.toggleLiveCamera("home card")
                         },
