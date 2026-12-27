@@ -244,9 +244,6 @@ fun VisorNav(opens: Flow<String>, markAtLaunch: Boolean) {
                             },
                             onMetaAi = { backStack.add(MetaAiKey) },
                             onSettings = { backStack.add(SettingsKey) },
-                                when (tool) {
-                                }
-                            },
                         )
                     }
                     entry<DeviceKey> { DeviceScreen() }

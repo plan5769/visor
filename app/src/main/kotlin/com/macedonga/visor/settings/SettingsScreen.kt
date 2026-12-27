@@ -632,16 +632,6 @@ private fun summary(topic: Topic, model: SettingsViewModel, state: SettingsState
             shown("capture_mode")?.let { stringResource(R.string.sum_controls_press, it) },
             shown("tap_and_hold_mapping")?.let { stringResource(R.string.sum_controls_hold, it) },
         ).joinToString(" · ")
-        Topic.BAND -> {
-            // The Display reports the band it holds.
-            val glasses by model.connection.state.collectAsStateWithLifecycle()
-            val paired by model.bandPeers.bands.collectAsStateWithLifecycle()
-            val ready = glasses.link == LinkState.READY
-            LaunchedEffect(ready) { if (ready) model.bandPeers.refresh() }
-            val device = glasses.device
-            device?.bandBattery?.let { batteryWords(it, device.bandCharging) }
-                ?: if (paired?.isEmpty() == true) stringResource(R.string.band_not_paired) else ""
-        }
         Topic.SOUND -> listOfNotNull(
             shown("notification_volume")?.let { stringResource(R.string.sum_sound_volume, it) },
             stringResource(R.string.sum_headphone).takeIf { isOn("sg_headphone_mode_enabled") == true },

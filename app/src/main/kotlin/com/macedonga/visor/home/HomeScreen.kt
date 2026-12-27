@@ -556,9 +556,6 @@ fun HomeScreen(
                     Spacer(Modifier.height(FOOT))
                 }
             }
-            // The Display's tools, for a Display: known by its build while connected, by what it last said while away.
-            if (!elsewhere && (isDisplayBuild(state.info?.build) || isDisplayProduct(selectedProduct))) {
-            }
             if (!elsewhere && paired != false) {
                 item(key = "ai_switch") {
                     AiQuickSwitchCard(

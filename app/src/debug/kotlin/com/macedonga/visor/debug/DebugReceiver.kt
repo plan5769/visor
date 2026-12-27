@@ -75,7 +75,6 @@ import com.macedonga.visor.core.settings.permissionObject
 import com.macedonga.visor.dat.BriefingCards
 import com.macedonga.visor.dat.DatLayout
 import com.macedonga.visor.dat.ToolkitStore
-import com.macedonga.visor.display.CaptionPacks
 import com.macedonga.visor.gallery.PhoneLibrary
 import com.macedonga.visor.home.PairSeen
 import com.macedonga.visor.kit.protocol.Layout
@@ -155,7 +154,6 @@ class DebugReceiver : BroadcastReceiver() {
     @Inject lateinit var prompter: Teleprompter
     @Inject lateinit var captions: Captions
     @Inject lateinit var languages: LanguageInstaller
-    @Inject lateinit var captionPacks: CaptionPacks
     @Inject lateinit var screencast: Screencast
     @Inject lateinit var requests: RequestLog
     @Inject lateinit var login: MetaLogin
@@ -656,11 +654,6 @@ class DebugReceiver : BroadcastReceiver() {
                 delay(500)
                 withTimeoutOrNull(40_000) { screencast.state.first { it.phase != ScreencastPhase.STARTING } }
                 screencast.state.value.toString()
-            }
-            // --es feature live_captions_en: Meta's pack installed through the glasses' OTA service.
-            "CAPTION_PACK" -> {
-                captionPacks.install(intent.getStringExtra("feature") ?: "live_captions_en")
-                resultData = "installing; LOG for the result"
             }
             "CAPTIONS" -> answerLater {
                 val self = intent.getStringExtra("lang") ?: "en"

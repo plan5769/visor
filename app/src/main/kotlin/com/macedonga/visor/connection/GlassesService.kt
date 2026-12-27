@@ -42,7 +42,6 @@ import com.macedonga.visor.core.media.MediaImport
 import com.macedonga.visor.core.session.LinkState
 import com.macedonga.visor.core.settings.GlassesSettings
 import com.macedonga.visor.core.transport.LeKeeper
-import com.macedonga.visor.display.CaptionTranscripts
 import com.macedonga.visor.gallery.ImportChoice
 import com.macedonga.visor.gallery.importOnItsOwn
 import com.macedonga.visor.gallery.notePlaces
@@ -148,9 +147,6 @@ class GlassesService : Service() {
     @Inject
     lateinit var manifests: ManifestSync
 
-    // Injected so captions started from the glasses are kept while no screen is open.
-    @Inject
-    lateinit var captionTranscripts: CaptionTranscripts
 
     @Inject
     lateinit var features: Features
@@ -242,8 +238,6 @@ class GlassesService : Service() {
                 connection.start(scope, targetFrom(intent))
             }
             contacts.start(scope)
-            sharing.start(scope)
-            navigation.start(scope)
             moveToLe()
             holdLe()
             notePlaces(this, scope, connection, media.places)
