@@ -980,12 +980,12 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                                     onClick = {
                                         speedDraft = 1.0f
                                         pitchDraft = 1.0f
-                                        stepsDraft = 5f
+                                        stepsDraft = 4f
                                         model.store.update {
                                             it.copy(
                                                 localTtsSpeed = 1.0f,
                                                 localTtsPitch = 1.0f,
-                                                localTtsNumSteps = 5,
+                                                localTtsNumSteps = 4,
                                             )
                                         }
                                     },

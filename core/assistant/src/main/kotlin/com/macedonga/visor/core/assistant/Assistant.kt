@@ -5572,7 +5572,7 @@ class Assistant(
         complete: Boolean, listen: Boolean, card: String?, diaryTurnId: String, turnToken: Long, isLive: Boolean,
     ): Long {
         val c = store.config.value
-        val chunks = splitSpeechChunks(text, maxLen = 65, splitFirst = false)
+        val chunks = splitSpeechChunks(text, maxLen = 40, splitFirst = true)
         if (chunks.isEmpty()) return 0L
         val pcmChannel = Channel<kotlin.Result<SpeechPcm>>(Channel.UNLIMITED)
         val producer = scope.launch(Dispatchers.Default) {

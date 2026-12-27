@@ -48,7 +48,7 @@ data class LocalTtsPack(
     val defaultSpeakerCount: Int,
     val defaultLang: String = "ko",
     val defaultSpeed: Float = 1.0f,
-    val defaultNumSteps: Int = 5,
+    val defaultNumSteps: Int = 4,
 )
 
 sealed interface LocalTtsPackState {
@@ -84,7 +84,7 @@ object LocalTtsCatalog {
             defaultSpeakerCount = 10,
             defaultLang = "ko",
             defaultSpeed = 1.05f,
-            defaultNumSteps = 5,
+            defaultNumSteps = 4,
         ),
         LocalTtsPack(
             id = "supertonic-2-int8",
@@ -106,7 +106,7 @@ object LocalTtsCatalog {
             defaultSpeakerCount = 10,
             defaultLang = "ko",
             defaultSpeed = 1.05f,
-            defaultNumSteps = 5,
+            defaultNumSteps = 4,
         ),
         LocalTtsPack(
             id = "vits-mimic3-ko-kss",
@@ -486,7 +486,11 @@ object LocalTtsManager {
                     )
                 }
                 val rate = audio.sampleRate.takeIf { it > 0 } ?: 44_100
-                SpeechPcm(applySoftTail(floatToPcm16(normalizeForGlasses(applyPitchShift(samples, safePitch))), rate), rate, gainStats = lastGainStats, synthStats = lastSynthStats).also { pcm ->
+                val durMs = (samples.size * 1000L) / rate
+                val rtf = if (durMs > 0L) genMs.toFloat() / durMs.toFloat() else 0f
+                val statsWithRtf = "$lastSynthStats durMs=$durMs rtf=${String.format(Locale.US, "%.2f", rtf)}"
+                lastSynthStats = statsWithRtf
+                SpeechPcm(applySoftTail(floatToPcm16(normalizeForGlasses(applyPitchShift(samples, safePitch))), rate), rate, gainStats = lastGainStats, synthStats = statsWithRtf).also { pcm ->
                     if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] = pcm }
                 }
             }

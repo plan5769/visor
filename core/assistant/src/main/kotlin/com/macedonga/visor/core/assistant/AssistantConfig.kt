@@ -49,7 +49,7 @@ data class AssistantConfig(
     val localTtsVoice: String = "0",
     val localTtsSpeed: Float = 1.0f,
     val localTtsPitch: Float = 1.0f,
-    val localTtsNumSteps: Int = 5,
+    val localTtsNumSteps: Int = 4,
     // Phone system TTS engine/voice/speed/pitch (used when tts == TtsPath.PHONE or phone fallback).
     val phoneTtsEngine: String = "",
     val phoneTtsVoice: String = "",
@@ -738,8 +738,26 @@ class AssistantConfigStore(context: Context) {
             localTtsModel = prefs.getString("local_tts_model", d.localTtsModel).orEmpty(),
             localTtsVoice = prefs.getString("local_tts_voice", d.localTtsVoice).orEmpty(),
             localTtsSpeed = prefs.getFloat("local_tts_speed", d.localTtsSpeed).coerceIn(0.75f, 1.35f),
-            localTtsPitch = prefs.getFloat("local_tts_pitch", d.localTtsPitch).coerceIn(0.88f, 1.12f),
-            localTtsNumSteps = prefs.getInt("local_tts_num_steps", d.localTtsNumSteps).coerceIn(3, 12),
+            localTtsPitch = prefs.getFloat("local_tts_pitch", d.localTtsPitch).coerceIn(0.88f, 1.12f).let { rawPitch ->
+                if (!prefs.getBoolean("local_tts_perf_v1", false) && rawPitch in 0.98f..1.03f && rawPitch != 1.0f) {
+                    prefs.edit().putFloat("local_tts_pitch", 1.0f).apply()
+                    1.0f
+                } else {
+                    rawPitch
+                }
+            },
+            localTtsNumSteps = prefs.getInt("local_tts_num_steps", d.localTtsNumSteps).coerceIn(3, 12).let { rawSteps ->
+                if (!prefs.getBoolean("local_tts_perf_v1", false)) {
+                    val nextSteps = if (rawSteps > 5) 4 else rawSteps
+                    prefs.edit()
+                        .putInt("local_tts_num_steps", nextSteps)
+                        .putBoolean("local_tts_perf_v1", true)
+                        .apply()
+                    nextSteps
+                } else {
+                    rawSteps
+                }
+            },
             phoneTtsEngine = prefs.getString("phone_tts_engine", d.phoneTtsEngine).orEmpty(),
             phoneTtsVoice = prefs.getString("phone_tts_voice", d.phoneTtsVoice).orEmpty(),
             phoneTtsSpeed = prefs.getFloat("phone_tts_speed", d.phoneTtsSpeed).coerceIn(0.75f, 1.35f),
