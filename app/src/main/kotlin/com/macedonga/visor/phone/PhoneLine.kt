@@ -249,8 +249,6 @@ class PhoneLine @Inject constructor(
         val start = first.atStartOfDay(zone).toInstant().toEpochMilli()
         val end = first.plusDays(days.toLong()).atStartOfDay(zone).toInstant().toEpochMilli()
         val uri = Instances.CONTENT_URI.buildUpon().also { ContentUris.appendId(it, start); ContentUris.appendId(it, end) }.build()
-        val clock = DateFormat.getTimeFormat(context)
-        val shown = mutableListOf<CardEvent>()
         val events = runCatching {
             context.contentResolver.query(
                 uri,
@@ -270,11 +268,6 @@ class PhoneLine @Inject constructor(
                         val time = if (allDay) "all day" else at.format(HOUR) + "-" + until.format(HOUR)
                         val where = c.getString(4)?.takeIf { it.isNotBlank() }
                         add("$day, $time: $title${where?.let { " at $it" }.orEmpty()}")
-                        // The card's line, in the wearer's language: the day only when it covers several.
-                        val dayMs = at.toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli()
-                        val hours = if (allDay) context.getString(R.string.card_all_day) else clock.format(Date(c.getLong(1))) + " - " + clock.format(Date(c.getLong(2)))
-                        val cardDay = if (days > 1) DateUtils.formatDateTime(context, dayMs, CARD_DAY) + ", " else ""
-                        shown += CardEvent(title, cardDay + hours, where)
                     }
                 }
             }.orEmpty()

@@ -167,12 +167,6 @@ data object PhoneAccessKey : NavKey
 data object NotifyAppsKey : NavKey
 
 @Serializable
-
-@Serializable
-
-@Serializable
-
-@Serializable
 data object RequestLogKey : NavKey
 
 @Serializable
