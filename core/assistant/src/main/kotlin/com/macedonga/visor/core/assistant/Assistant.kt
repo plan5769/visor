@@ -3750,7 +3750,7 @@ class Assistant(
             { captureLivePhoto() }
         } else null
         val note = if (hasCamera) {
-            "When live video is ON, frames stream continuously; answer directly from them without calling look_at_view. When live video is OFF, single-shot analysis is available via look_at_view. Check the latest [System] Camera ON/OFF note before saying whether the camera is on."
+            "Check the latest [System] Camera ON/OFF note before saying whether the camera is on."
         } else {
             "Camera is off."
         }

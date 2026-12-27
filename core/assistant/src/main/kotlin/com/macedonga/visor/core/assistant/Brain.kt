@@ -308,7 +308,25 @@ class Brain(
             "${locale.getDisplayLanguage(Locale.ENGLISH)}, in the second person (\"You asked about...\"), dry and precise, " +
             "naming the actual subjects, places and things looked at, in the order they came. No times, no greeting, no " +
             "judgement, no markdown. Answer with the entry only."
-        write(c, c.linesModel.ifBlank { c.answerModel }, system, exchanges, 300)
+        write(c, c.linesModel.ifBlank { c.answerModel }, system, compactDayLinesInput(exchanges), 300)
+    }
+
+    private fun compactDayLinesInput(raw: String, maxChars: Int = 4_000): String {
+        val trimmed = raw.trim()
+        if (trimmed.length <= maxChars) return trimmed
+        val lines = trimmed.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { if (it.length > 160) it.take(157) + "..." else it }
+            .joinToString("\n")
+        if (lines.length <= maxChars) return lines
+        val headBudget = (maxChars * 0.4).toInt()
+        val tailBudget = maxChars - headBudget - 5
+        val headRaw = lines.take(headBudget)
+        val tailRaw = lines.takeLast(tailBudget)
+        val head = headRaw.substringBeforeLast('\n', headRaw)
+        val tail = tailRaw.substringAfter('\n', tailRaw)
+        return "$head\n...\n$tail"
     }
 
     /** Lightweight text-only translation for fixed-language offline-STT translate mode (zero audio tokens). */

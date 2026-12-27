@@ -1467,8 +1467,8 @@ internal class LiveModelSession(
                             if (id.isNotEmpty() && id in cancelledToolIds) continue
                             if (name == "look_at_view") {
                                 val nowMs = System.currentTimeMillis()
-                                val liveStreaming = isLiveCameraOnProvider() && lastVideoSentAtMs > 0L && (nowMs - lastVideoSentAtMs) <= 12_000L
-                                val recentPhotoCall = lastLookAtViewAtMs > 0L && (nowMs - lastLookAtViewAtMs) < 3_500L
+                                val liveStreaming = isLiveCameraOnProvider() && lastVideoSentAtMs > 0L && (nowMs - lastVideoSentAtMs) <= SMART_FRAME_HEARTBEAT_MS + 5_000L
+                                val recentPhotoCall = lastLookAtViewAtMs > 0L && (nowMs - lastLookAtViewAtMs) < 6_000L
                                 if (liveStreaming || recentPhotoCall) {
                                     skippedPhoto = true
                                     val skipMsg = if (liveStreaming) {
@@ -2125,7 +2125,7 @@ internal class LiveModelSession(
         const val DEFAULT_GPT_LIVE_BACKEND = "gpt-6-luna"
         const val HANDSHAKE_TIMEOUT_MS = 12_000L
         const val GEMINI_VIDEO_INTERVAL_MS = 1_000L
-        const val SMART_FRAME_HEARTBEAT_MS = 10_000L
+        const val SMART_FRAME_HEARTBEAT_MS = 25_000L
         const val SMART_FRAME_DIFF_THRESHOLD = 8.5f
         const val VAD_KEEPALIVE_MS = 85_000L
         const val VAD_PREROLL_MAX_SAMPLES = 16_000 * 400 / 1000
