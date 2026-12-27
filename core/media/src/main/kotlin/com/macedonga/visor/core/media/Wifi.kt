@@ -342,10 +342,20 @@ class PhoneGroup(private val context: Context, private val note: (String) -> Uni
                 }
             }
             val own = attempt == ATTEMPTS - 1 && band == BAND_AUTO
+            val dbs = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                context.getSystemService(WifiManager::class.java)?.isDualBandSimultaneousSupported == true
+            val prefer5g = band == BAND_AUTO && (ownMhz == 0 || ownMhz in 4900..5900 || dbs)
+            val safe5g = ownMhz.takeIf { it in 4900..5900 }
+                ?: savedMhz.takeIf { it in 5180..5240 || it in 5745..5825 }
+                ?: SAFE_5GHZ_DEFAULT_MHZ
             val mhz = when {
                 band == BAND_2GHZ && attempt == 0 -> if (last > 0) last else SAFE_2GHZ_DEFAULT_MHZ
                 band == BAND_2GHZ && attempt == 1 -> if (last > 0 && last != SAFE_2GHZ_DEFAULT_MHZ) SAFE_2GHZ_DEFAULT_MHZ else SAFE_2GHZ_ALT_MHZ
                 band == BAND_2GHZ -> 0
+                prefer5g && attempt == 0 -> safe5g
+                prefer5g && attempt == 1 -> SAFE_2GHZ_DEFAULT_MHZ
+                band == BAND_AUTO && attempt == 0 -> ownMhz.takeIf { it in 2412..2462 } ?: SAFE_2GHZ_DEFAULT_MHZ
+                band == BAND_AUTO && attempt == 1 -> SAFE_2GHZ_DEFAULT_MHZ
                 attempt == 0 -> last
                 else -> 0
             }
@@ -437,6 +447,7 @@ class PhoneGroup(private val context: Context, private val note: (String) -> Uni
         const val LAST_MHZ = "last_mhz"
         const val SAFE_2GHZ_DEFAULT_MHZ = 2437
         const val SAFE_2GHZ_ALT_MHZ = 2412
+        const val SAFE_5GHZ_DEFAULT_MHZ = 5180
 
         fun reason(code: Int) = when (code) {
             NO_ANSWER -> "Android did not answer"

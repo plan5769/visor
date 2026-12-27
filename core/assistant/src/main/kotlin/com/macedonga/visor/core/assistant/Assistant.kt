@@ -3760,7 +3760,9 @@ class Assistant(
             if (liveAi.active && !_translateMode.value && liveCameraOn) {
                 runCatching { liveFrame() }.getOrNull()?.let { raw ->
                     val thermalHigh = latestCameraThermal in setOf("MODERATE", "WARNING", "ELEVATED", "SEVERE", "CRITICAL")
-                    val boost = !thermalHigh && (activeLiveSession?.isLowLightBoostActive == true)
+                    val lowLight = activeLiveSession?.isLowLightBoostActive == true
+                    if (thermalHigh && lowLight) camera.setLowLightBoost(false)
+                    val boost = !thermalHigh && lowLight
                     val side = if (boost) 896 else 512
                     val qual = if (boost) 82 else 60
                     toModelJpeg(raw, maxSide = side, quality = qual) ?: raw
@@ -3815,6 +3817,10 @@ class Assistant(
             smartGatingProvider = {
                 val cfgNow = store.config.value
                 cfgNow.smartFrameGating to cfgNow.smartFrameDiff.coerceIn(3f, 25f)
+            },
+            onLowLightChanged = { low ->
+                val thermalHigh = latestCameraThermal in setOf("MODERATE", "WARNING", "ELEVATED", "SEVERE", "CRITICAL")
+                camera.setLowLightBoost(low && !thermalHigh)
             },
             isLiveCameraOnProvider = { liveCameraOn && _liveCameraActive.value },
         )

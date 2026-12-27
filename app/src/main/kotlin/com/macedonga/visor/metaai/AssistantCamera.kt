@@ -31,6 +31,7 @@ class AssistantCamera @Inject constructor(
 
     // A Live view already running is the camera; only a stream Live AI opened is Live AI's to close.
     override fun on() = live.startLiveAi()
+    override fun setLowLightBoost(enabled: Boolean) = live.setLiveAiLowLight(enabled)
 
     override fun off() {
         if (live.forLiveAi) live.stop() else if (live.hasWarmWifi) live.releaseWarmWifi()

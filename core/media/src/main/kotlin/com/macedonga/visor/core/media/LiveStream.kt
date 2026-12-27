@@ -567,10 +567,39 @@ class LiveStream(
             say("Live AI camera start skipped (busy: job=${job?.isActive == true} stopping=${stopping?.isActive == true} running=${_running.value})")
             return
         }
+        liveAiLowLight = false
+        _rung.value = null
         start(
             GlassesApp.LIVE_STREAMING, SessionApp.FAIR_DEMO, StreamQuality.VERY_LOW, 250_000, 2,
             overWifi = true, groupBand = BAND_AUTO, liveAi = true, wifi = LiveWifi.DIRECT,
         )
+    }
+
+    @Volatile
+    private var liveAiLowLight = false
+
+    /** Dynamically raise/restore glasses video resolution for Live AI in low-light scenes. */
+    fun setLiveAiLowLight(enabled: Boolean) {
+        if (liveAiLowLight == enabled) return
+        liveAiLowLight = enabled
+        if (!forLiveAi || noSession) return
+        val target = if (enabled) Rung(StreamQuality.HIGH, 900_000, 2) else Rung(StreamQuality.VERY_LOW, 250_000, 2)
+        _rung.value = target
+        requested = target.quality
+        _generation.value += 1
+        scope.launch {
+            if (!forLiveAi || noSession) return@launch
+            val answer = configure(target, iFrameInterval = 0)
+            say("Live AI low-light ${if (enabled) "ON" else "OFF"} -> ${target.words}: ${answer.words()}")
+            if (enabled && answer != null && answer.code != 0L) {
+                val mid = Rung(StreamQuality.MEDIUM, 650_000, 2)
+                _rung.value = mid
+                requested = mid.quality
+                _generation.value += 1
+                val fb = configure(mid, iFrameInterval = 0)
+                say("Live AI low-light fallback -> ${mid.words}: ${fb.words()}")
+            }
+        }
     }
 
     /** Whether the stream running now is Live AI's, and not the Live view's. */
@@ -630,7 +659,7 @@ class LiveStream(
         controlAbortCode.set(0)
         stoppedReason = null
         val reuse = p.overWifi && wifi != null && !_wifiLost.value && activeWifi == p.wifi && when (p.wifi) {
-            LiveWifi.DIRECT -> groupBand == p.groupBand
+            LiveWifi.DIRECT -> groupBand == p.groupBand || (p.groupBand == BAND_AUTO && groupBand == BAND_2GHZ)
             LiveWifi.GLASSES -> true
             LiveWifi.NETWORK -> activeSsid.isNotEmpty() && (p.wifiSsid.isBlank() || activeSsid == p.wifiSsid.trim())
         }
@@ -965,7 +994,8 @@ class LiveStream(
             if (radioTakesTurns(context, own, mhz)) say("The phone's own Wi-Fi is on $own MHz: its radio takes turns between that and the group")
             var result: JoinResult? = null
             // Fresh out of a group, or of a Wi-Fi firmware restart, they answer INTERNAL_ERROR for up to half a minute.
-            for (attempt in 1..JOIN_TRIES) {
+            val joinTries = if (band == BAND_AUTO && mhz >= 4900) 1 else JOIN_TRIES
+            for (attempt in 1..joinTries) {
                 if (attempt > 1) delay(4_000)
                 say("Asking the glasses to join ${g.ssid}" + if (attempt > 1) " (try $attempt)" else "")
                 val r = joinGlasses(connection, g.ssid, g.passphrase, BW_20MHZ, 45_000)
@@ -978,6 +1008,12 @@ class LiveStream(
                     break
                 }
                 say("The glasses could not join Wi-Fi Direct (${r.statusName})")
+            }
+            if (result == null && band == BAND_AUTO && mhz >= 4900) {
+                say("Glasses could not join 5 GHz ($mhz MHz); falling back to 2.4 GHz")
+                runCatching { g.remove() }
+                group = null
+                return bringUpWifi(BAND_2GHZ, live)
             }
             if (result == null) {
                 if (live) failUnlessRestarting(LiveProblem.JOIN_FAILED)

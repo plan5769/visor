@@ -59,6 +59,7 @@ internal interface LiveAiHost {
 /** The camera stream Live AI sees through, on 51350 as the glasses' MMAI_LIVE app. */
 interface LiveAiCamera {
     fun on()
+    fun setLowLightBoost(enabled: Boolean) = Unit
     fun off()
     fun off(keepWarm: Boolean) = off()
 

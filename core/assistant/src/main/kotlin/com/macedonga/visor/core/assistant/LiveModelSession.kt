@@ -108,6 +108,7 @@ internal class LiveModelSession(
     private val videoIntervalMsProvider: () -> Long = { GEMINI_VIDEO_INTERVAL_MS },
     private val smartGatingProvider: () -> Pair<Boolean, Float> = { true to SMART_FRAME_DIFF_THRESHOLD },
     private val isLiveCameraOnProvider: () -> Boolean = { false },
+    private val onLowLightChanged: (Boolean) -> Unit = {},
 ) {
     @Volatile private var lastCommandTurn: Any? = null
     @Volatile private var lastLookAtViewAtMs = 0L
@@ -893,6 +894,7 @@ internal class LiveModelSession(
             brightStreak = 0
             if (lowLightStreak >= 2 && !lowLightBoostActive) {
                 lowLightBoostActive = true
+                onLowLightChanged(true)
                 playout.note("Live AI vision: low-light boost ON (luma=${meanLuma.toInt()} at $nowMs)")
             }
         } else if (meanLuma > 85f) {
@@ -900,6 +902,7 @@ internal class LiveModelSession(
             lowLightStreak = 0
             if (brightStreak >= 5 && lowLightBoostActive) {
                 lowLightBoostActive = false
+                onLowLightChanged(false)
                 playout.note("Live AI vision: low-light boost OFF (luma=${meanLuma.toInt()} at $nowMs)")
             }
         } else {
@@ -913,6 +916,12 @@ internal class LiveModelSession(
         latestFrame = null
         lastSentLuma = null
         lastVideoSentAtMs = 0L
+        lowLightStreak = 0
+        brightStreak = 0
+        if (lowLightBoostActive) {
+            lowLightBoostActive = false
+            onLowLightChanged(false)
+        }
     }
 
     private fun computeLuma32(jpeg: ByteArray): ByteArray? = runCatching {
@@ -1064,13 +1073,18 @@ internal class LiveModelSession(
                 tools.put(JSONObject().put("functionDeclarations", decls))
             }
         }
-        val instructions = systemPromptOverride?.takeIf { it.isNotBlank() }
+        val baseInstructions = systemPromptOverride?.takeIf { it.isNotBlank() }
             ?: if (isLiveTranslate) {
                 "Translate spoken speech naturally and accurately into Korean. " +
                     "Preserve the speaker's tone and meaning without commentary, greetings, or standalone fillers/interjections (such as 음, 아, 오, 에, 응, あの, うん)."
             } else {
                 toolset.instructions
             }
+        val instructions = if (!isLiveTranslate && !isTranslateSession && webSearch) {
+            baseInstructions + " When asked for prices, stores, directions, or up-to-date facts, run googleSearch immediately in the same turn and speak the answer directly; never say you will check later and end the turn. Keep recent visual and location context when interpreting ambiguous words."
+        } else {
+            baseInstructions
+        }
         val setup = JSONObject()
             .put("model", modelId)
             .put("generationConfig", genConfig)
@@ -1109,7 +1123,7 @@ internal class LiveModelSession(
         val vadMs = setup.optJSONObject("realtimeInputConfig")?.optJSONObject("automaticActivityDetection")?.optInt("silenceDurationMs", -1) ?: -1
         val cwcObj = setup.optJSONObject("contextWindowCompression")
         val cwcLabel = if (cwcObj != null) "${cwcObj.optString("triggerTokens")}/${cwcObj.optJSONObject("slidingWindow")?.optString("targetTokens")}" else "off"
-        playout.note("Live AI setup: voice='${config.liveVoice}' eff='$sendVoice' local=$activeLocalTts hasSynth=${localSynthesizer != null} sysChars=$sysChars fns=$fnCount toolsChars=${tools.toString().length} fnNames=[${fnNames.joinToString(",")}] think=$thinkCfg vadMs=$vadMs cwc=$cwcLabel")
+        playout.note("Live AI setup: voice='${config.liveVoice}' eff='$sendVoice' local=$activeLocalTts hasSynth=${localSynthesizer != null} gSearch=$webSearch sysChars=$sysChars fns=$fnCount toolsChars=${tools.toString().length} fnNames=[${fnNames.joinToString(",")}] think=$thinkCfg vadMs=$vadMs cwc=$cwcLabel")
         socket.send(JSONObject().put("setup", setup).toString())
     }
 

@@ -1008,7 +1008,7 @@ class Brain(
                 val tierCapMs = when {
                     currentImgPresent() -> 12_500L
                     isFallbackModel -> 5_000L
-                    baseBody.has("tools") && !currentImgPresent() -> if (isFreeKey && freeFirst) 7_500L else 9_000L
+                    baseBody.optJSONArray("tools")?.toString()?.contains("googleSearch") == true -> if (isFreeKey && freeFirst) 8_500L else 10_000L
                     isFreeKey && freeFirst -> 3_500L
                     else -> 4_200L
                 }
