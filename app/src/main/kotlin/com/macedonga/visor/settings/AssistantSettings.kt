@@ -2335,11 +2335,11 @@ private fun VoiceSheet(config: AssistantConfig, onPick: (String) -> Unit, onDism
     }
 }
 
-@Composable
 private fun readAudioOnlyLiveModels(context: android.content.Context): Set<String> =
     context.getSharedPreferences("live_ai", android.content.Context.MODE_PRIVATE)
         .getStringSet("audio_only_models", null).orEmpty().toSet()
 
+@Composable
 private fun LiveVoiceSheet(
     config: AssistantConfig,
     provider: Provider,
