@@ -475,6 +475,7 @@ class Assistant(
         delayBeforeSpeakMs: Long = 0L,
         cooldownMs: Long = 1_500L,
         updateNotice: Boolean = false,
+        toneFreqs: IntArray? = null,
     ) {
         val now = System.currentTimeMillis()
         if (updateNotice || fb.notice != null) {
@@ -493,20 +494,55 @@ class Assistant(
             lastTerminalCameraCueAtMs = now
         }
         say("Camera cue [${fb.key}]: ${fb.spoken}")
-        if (!speak || fb.spoken.isBlank()) return
+        val wantSpeak = speak && fb.spoken.isNotBlank()
+        if (!wantSpeak && toneFreqs == null) return
         val session = activeLiveSession
-        if (session != null) {
+        if (wantSpeak && session != null) {
             val muteMs = (2_400L + fb.spoken.length * 85L).coerceIn(2_500L, 5_500L)
             val until = now + muteMs
             if (until > session.muteInputUntilMs) session.muteInputUntilMs = until
         }
         val queuedAt = now
         scope.launch(Dispatchers.IO) {
-            if (delayBeforeSpeakMs > 0L) delay(delayBeforeSpeakMs)
+            val waitMs = if (liveAi.active && activeLivePlayout != null) maxOf(delayBeforeSpeakMs, 45L) else delayBeforeSpeakMs
+            if (waitMs > 0L) delay(waitMs)
             cameraCueMutex.lock()
             try {
                 if (System.currentTimeMillis() - queuedAt > 4_000L) return@launch
-                speakCueMessage(fb.spoken)
+                val playout = activeLivePlayout
+                if (playout != null && liveAi.active) {
+                    val outRate = 24_000
+                    val preRoll = ShortArray(outRate * 220 / 1000)
+                    val chime = toneFreqs?.let { generateChime24k(it) } ?: ShortArray(0)
+                    val gap = if (chime.isNotEmpty() && wantSpeak) ShortArray(outRate * 180 / 1000) else ShortArray(0)
+                    val ttsOut = if (wantSpeak) {
+                        val c = store.config.value
+                        val pcm = when (c.tts) {
+                            TtsPath.EDGE -> synthesizeEdgeOrLocalFallback(fb.spoken, speed = c.edgeTtsSpeed, pitch = c.edgeTtsPitch)
+                            TtsPath.LOCAL -> runCatching { LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, fb.spoken, speedMultiplier = c.localTtsSpeed, numStepsOverride = c.localTtsNumSteps, pitchMultiplier = c.localTtsPitch) }.getOrNull()
+                            else -> null
+                        }
+                        if (pcm != null && pcm.samples.isNotEmpty()) {
+                            recordReferenceTtsRms(pcm.samples, pcm.rate, "cue")
+                            if (pcm.rate == outRate) pcm.samples else resampleMonoPcm(pcm.samples, pcm.rate, outRate)
+                        } else null
+                    } else null
+                    if (ttsOut != null || (chime.isNotEmpty() && !wantSpeak)) {
+                        val bodyLen = ttsOut?.size ?: 0
+                        val combined = ShortArray(preRoll.size + chime.size + gap.size + bodyLen)
+                        if (chime.isNotEmpty()) System.arraycopy(chime, 0, combined, preRoll.size, chime.size)
+                        if (ttsOut != null) System.arraycopy(ttsOut, 0, combined, preRoll.size + chime.size + gap.size, ttsOut.size)
+                        val cueId = "cue-cam-${UUID.randomUUID()}"
+                        playout.pushAudio(cueId, combined, outRate, "", "")
+                        playout.finishAudio(cueId)
+                        return@launch
+                    }
+                    if (toneFreqs != null) playToneCue(playout, toneFreqs, isError = fb.isError)
+                    if (wantSpeak) speakQuotaFallbackTts(fb.spoken)
+                    return@launch
+                }
+                if (toneFreqs != null) playPcmViaAudioTrack(generateChime24k(toneFreqs), 24_000, isSpeechRef = false)
+                if (wantSpeak) speakCueMessage(fb.spoken)
             } finally {
                 cameraCueMutex.unlock()
             }
@@ -626,8 +662,7 @@ class Assistant(
                         camera.off()
                         say("Live AI camera ON ($reason) failed: $rawErr")
                         val failFb = cameraFailFeedback(rawErr)
-                        activeLivePlayout?.let { playToneCue(it, intArrayOf(440, 311), isError = true) }
-                        announceCameraCue(failFb, delayBeforeSpeakMs = 220L, cooldownMs = 1_500L, updateNotice = true)
+                        announceCameraCue(failFb, delayBeforeSpeakMs = 0L, cooldownMs = 1_500L, updateNotice = true, toneFreqs = intArrayOf(440, 311))
                         session.sendContextNote("[System] Could not start the live video stream over Wi-Fi Direct ($rawErr). Do NOT call take_photo or record_video; tell the user live video could not start.")
                         break
                     }
@@ -639,12 +674,11 @@ class Assistant(
                     _liveCameraActive.value = true
                     _liveCameraStarting.value = false
                     _liveCameraThrottled.value = false
-                    playCameraToggleTone(on = true)
                     if (attempt > 0) {
-                        announceCameraCue(CameraFeedback("RECOVERED", "카메라가 다시 연결됐습니다.", null), delayBeforeSpeakMs = 220L, cooldownMs = 1_500L, updateNotice = true)
+                        announceCameraCue(CameraFeedback("RECOVERED", "카메라가 다시 연결됐습니다.", null), delayBeforeSpeakMs = 0L, cooldownMs = 1_500L, updateNotice = true, toneFreqs = intArrayOf(587, 880))
                         session.sendContextNote("[System] Live video stream recovered. Frames are arriving again from the glasses.")
                     } else {
-                        announceCameraCue(CameraFeedback("ON", "카메라가 켜졌습니다.", null), delayBeforeSpeakMs = 220L, cooldownMs = 1_500L, updateNotice = true)
+                        announceCameraCue(CameraFeedback("ON", "카메라가 켜졌습니다.", null), delayBeforeSpeakMs = 0L, cooldownMs = 1_500L, updateNotice = true, toneFreqs = intArrayOf(587, 880))
                         if (explicit) {
                             session.sendContextNote("[System] Camera is now ON. Live video frames are arriving from the glasses.")
                         }
@@ -801,8 +835,7 @@ class Assistant(
         lastThermalWasThrottled = false
         liveCameraJob?.cancel()
         liveCameraJob = null
-        playCameraToggleTone(on = false)
-        announceCameraCue(CameraFeedback("OFF_USER", "카메라가 꺼졌습니다.", null), delayBeforeSpeakMs = 220L, cooldownMs = 1_500L, updateNotice = true)
+        announceCameraCue(CameraFeedback("OFF_USER", "카메라가 꺼졌습니다.", null), delayBeforeSpeakMs = 0L, cooldownMs = 1_500L, updateNotice = true, toneFreqs = intArrayOf(660, 440))
         camera.off()
         activeLiveSession?.let {
             it.clearLatestFrame()
@@ -3931,7 +3964,7 @@ class Assistant(
             }
             if (pcm != null && pcm.samples.isNotEmpty()) {
                 val outRate = if (session.isUsingLocalTts && pcm.rate > 0) pcm.rate else 24_000
-                val preRoll = ShortArray(outRate * 180 / 1000)
+                val preRoll = ShortArray(outRate * 220 / 1000)
                 val chimeRaw = generateChime24k(intArrayOf(784, 1047))
                 val chime = if (outRate == 24_000) chimeRaw else resampleMonoPcm(chimeRaw, 24_000, outRate)
                 val gap = ShortArray(outRate * 240 / 1000)
@@ -3996,6 +4029,7 @@ class Assistant(
     @Volatile private var cachedRefVoiceRms: Double = -1.0
     @Volatile private var savedCallVol: Int? = null
     @Volatile private var callVolBoostedThisSession: Boolean = false
+    @Volatile private var lastNormalMusicVolRatio: Double = -1.0
 
     private fun currentRefVoiceRms(): Double {
         val cur = cachedRefVoiceRms
@@ -4055,20 +4089,20 @@ class Assistant(
         say("Audio gain ref updated ($tag): meas=${measured.toInt()} ref=${updated.toInt()}")
     }
 
-    private fun computeLiveVoiceGain(voiceId: String, comm: Boolean): Float {
+    private fun computeLiveVoiceGain(voiceId: String, comm: Boolean, callVolHigh: Boolean = false): Float {
         val ref = currentRefVoiceRms()
         val stored = readStoredVoiceRms(voiceId) ?: 4500.0
-        val routeBoost = if (comm) 1.35 else 1.0
+        val routeBoost = if (comm) (if (callVolHigh) 1.15 else 1.35) else 1.0
         return ((ref / stored) * routeBoost).toFloat().coerceIn(0.80f, 2.50f)
     }
 
-    private fun updateLiveVoiceRms(voiceId: String, route: String, measuredRms: Double) {
+    private fun updateLiveVoiceRms(voiceId: String, route: String, measuredRms: Double, callVolHigh: Boolean = false) {
         val key = normalizeGainVoiceId(voiceId)
         val clamped = measuredRms.coerceIn(1500.0, 14000.0)
         val prev = readStoredVoiceRms(key)
         val updated = if (prev != null) prev * 0.75 + clamped * 0.25 else clamped
         val ref = currentRefVoiceRms()
-        val routeBoost = if (route == "COMM") 1.35 else 1.0
+        val routeBoost = if (route == "COMM") (if (callVolHigh) 1.15 else 1.35) else 1.0
         val nextGain = ((ref / updated) * routeBoost).toFloat().coerceIn(0.80f, 2.50f)
         audioGainPrefs.edit()
             .putFloat("rms_$key", updated.toFloat())
@@ -4105,7 +4139,10 @@ class Assistant(
             val musicVol = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
             val musicMax = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
             if (callMax <= 0 || musicMax <= 0) return
-            val target = kotlin.math.ceil((musicVol.toDouble() / musicMax.toDouble()) * callMax).toInt().coerceIn(0, callMax)
+            val curRatio = musicVol.toDouble() / musicMax.toDouble()
+            val cachedRatio = lastNormalMusicVolRatio
+            val targetRatio = if (cachedRatio > 0.0) maxOf(curRatio, cachedRatio) else curRatio
+            val target = kotlin.math.ceil(targetRatio * callMax).toInt().coerceIn(0, callMax)
             if (target > callVol) {
                 savedCallVol = callVol
                 am.setStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL, target, 0)
@@ -4135,6 +4172,14 @@ class Assistant(
 
     private suspend fun playPcmViaAudioTrack(samples: ShortArray, rate: Int, isSpeechRef: Boolean = false) {
         if (samples.isEmpty() || rate <= 0) return
+        runCatching {
+            val am = context.getSystemService(android.media.AudioManager::class.java)
+            if (am != null && am.mode == android.media.AudioManager.MODE_NORMAL) {
+                val mVol = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+                val mMax = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+                if (mMax > 0) lastNormalMusicVolRatio = mVol.toDouble() / mMax.toDouble()
+            }
+        }
         if (isSpeechRef) recordReferenceTtsRms(samples, rate, "cue")
         val minBuf = AudioTrack.getMinBufferSize(
             rate,
@@ -4163,10 +4208,12 @@ class Assistant(
         }.getOrNull() ?: return
         try {
             track.play()
+            val wakePad = ShortArray(rate * 200 / 1000)
             withContext(Dispatchers.IO) {
+                track.write(wakePad, 0, wakePad.size, AudioTrack.WRITE_BLOCKING)
                 track.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
             }
-            kotlinx.coroutines.delay(180L)
+            kotlinx.coroutines.delay(260L)
         } finally {
             runCatching { track.stop() }
             runCatching { track.release() }
@@ -4239,6 +4286,7 @@ class Assistant(
         private var sharedComm: Boolean = false
         private var trackReleased: Boolean = false
         private var trackInUse: Int = 0
+        @Volatile private var lastAudioWriteEndedAtMs: Long = 0L
 
         override val isSpeaking: Boolean
             get() = synchronized(lock) { activeBurst?.done?.isCompleted == false }
@@ -4701,10 +4749,19 @@ class Assistant(
                 var lastSpeedChangeMs = 0L
                 val l = link
                 val am = context.getSystemService(android.media.AudioManager::class.java)
+                if (!comm && am != null && am.mode == android.media.AudioManager.MODE_NORMAL) {
+                    val mVol = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+                    val mMax = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+                    if (mMax > 0) lastNormalMusicVolRatio = mVol.toDouble() / mMax.toDouble()
+                }
                 maybeBoostLiveCallVolume(am, comm, isCue)
+                val callVolHigh = comm && am != null && run {
+                    val mx = am.getStreamMaxVolume(android.media.AudioManager.STREAM_VOICE_CALL)
+                    mx > 0 && am.getStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL) * 5 >= mx * 4
+                }
                 val gainVoiceId = if (isLocalTtsTurn) "local" else (activeLiveSession?.activeVoiceName ?: "default")
                 val gainRoute = if (comm) "COMM" else "MEDIA"
-                val turnGain = if (isCue) 1.0f else computeLiveVoiceGain(gainVoiceId, comm)
+                val turnGain = if (isCue) 1.0f else computeLiveVoiceGain(gainVoiceId, comm, callVolHigh)
                 var gainSumSq = 0.0
                 var gainActiveSamples = 0L
                 if (reused) {
@@ -4750,7 +4807,21 @@ class Assistant(
                     l?.let { setPhase(it, AssistantPhase.SPEAKING) }
                     val slice = (rate / 20).coerceAtLeast(1024)
                     if (!useAdaptiveSpeed) {
-                        for (pcm in chunks) {
+                        val alreadyPaddedCue = turnId.startsWith("cue-tts-") || turnId.startsWith("cue-cam-")
+                        val idleMs = if (lastAudioWriteEndedAtMs > 0L) System.currentTimeMillis() - lastAudioWriteEndedAtMs else Long.MAX_VALUE
+                        val preRollMs = if (alreadyPaddedCue) 0 else when {
+                            !reused -> 220
+                            idleMs >= 650L -> 140
+                            else -> 0
+                        }
+                        if (preRollMs > 0 && !interrupted) {
+                            val wakePad = ShortArray(rate * preRollMs / 1000)
+                            val padWritten = withContext(Dispatchers.IO) {
+                                track.write(wakePad, 0, wakePad.size, AudioTrack.WRITE_BLOCKING)
+                            }
+                            if (padWritten < 0) trackBroken = true
+                        }
+                        if (!trackBroken) for (pcm in chunks) {
                             if (interrupted) break
                             if (pcm.isEmpty()) continue
                             val chunkNow = System.currentTimeMillis()
@@ -4798,8 +4869,9 @@ class Assistant(
                             }
                             if (trackBroken) break
                         }
+                        if (sentSamples > 0L) lastAudioWriteEndedAtMs = System.currentTimeMillis()
                         if (!isCue && !trackBroken && gainActiveSamples >= (rate.toLong() * 6L) / 10L) {
-                            updateLiveVoiceRms(gainVoiceId, gainRoute, kotlin.math.sqrt(gainSumSq / gainActiveSamples))
+                            updateLiveVoiceRms(gainVoiceId, gainRoute, kotlin.math.sqrt(gainSumSq / gainActiveSamples), callVolHigh)
                         }
                     } else {
                         withContext(Dispatchers.IO) {
@@ -5544,6 +5616,7 @@ class Assistant(
                 say("Speech: streaming ${text.length} characters (${chunks.size} chunks) from local ${c.localTtsModel.ifBlank { "auto" }} (sid=${c.localTtsVoice.ifBlank { "0" }}, ${firstPcm.synthStats})")
                 val localRefTag = "local-${c.localTtsModel.ifBlank { "auto" }}"
                 recordReferenceTtsRms(firstPcm.samples, firstPcm.rate, localRefTag)
+                if (firstPcm.rate > 0) pendingPackets.addAll(encoder.encode(ShortArray(firstPcm.rate * 120 / 1000)))
                 pendingPackets.addAll(encoder.encode(firstPcm.samples)); flushPairs(false)
                 var chunkIdx = 1
                 for (res in pcmChannel) {
