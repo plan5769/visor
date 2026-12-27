@@ -598,7 +598,7 @@ class Assistant(
                             liveAi.pauseHfpForCamera(reason)
                             try {
                                 camera.on()
-                                failReason = awaitCameraReadyOrFail(20_000L) {
+                                failReason = awaitCameraReadyOrFail(32_000L) {
                                     !liveCameraOn || !liveAi.active || _translateMode.value ||
                                         activeLiveSession !== session || liveCameraEpoch.get() != myCamEpoch ||
                                         session.sendFrameNow()

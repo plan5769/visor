@@ -308,7 +308,15 @@ class PhoneGroup(private val context: Context, private val note: (String) -> Uni
     @SuppressLint("MissingPermission")
     suspend fun create(band: Int = BAND_AUTO): Int {
         val m = manager ?: throw WifiUnavailable("this phone has no Wi-Fi Direct")
-        val last = phoneWifiMhz(context).takeIf { inBand(it, band) } ?: prefs.getInt(LAST_MHZ, 0).takeIf { inBand(it, band) } ?: 0
+        val ownMhz = phoneWifiMhz(context)
+        val savedMhz = prefs.getInt(LAST_MHZ, 0)
+        if (band == BAND_2GHZ && savedMhz > 0 && !preferredInBand(savedMhz, band)) {
+            prefs.edit().remove(LAST_MHZ).apply()
+        }
+        val last = ownMhz.takeIf { preferredInBand(it, band) } ?: savedMhz.takeIf { preferredInBand(it, band) } ?: 0
+        if (band == BAND_2GHZ && (ownMhz > 2462 && ownMhz in 2400..2500 || savedMhz > 2462 && savedMhz in 2400..2500)) {
+            note("Wi-Fi Direct: ignoring non-ch1-11 2.4 GHz channel (own=${ownMhz} MHz, saved=${savedMhz} MHz); pinning ch 6 (2437 MHz)")
+        }
         var why = ""
         var answered = false
         for (attempt in 0 until ATTEMPTS) {
@@ -335,8 +343,10 @@ class PhoneGroup(private val context: Context, private val note: (String) -> Uni
             }
             val own = attempt == ATTEMPTS - 1 && band == BAND_AUTO
             val mhz = when {
+                band == BAND_2GHZ && attempt == 0 -> if (last > 0) last else SAFE_2GHZ_DEFAULT_MHZ
+                band == BAND_2GHZ && attempt == 1 -> if (last > 0 && last != SAFE_2GHZ_DEFAULT_MHZ) SAFE_2GHZ_DEFAULT_MHZ else SAFE_2GHZ_ALT_MHZ
+                band == BAND_2GHZ -> 0
                 attempt == 0 -> last
-                attempt == ATTEMPTS - 1 && band == BAND_2GHZ -> 2437
                 else -> 0
             }
             val refused = if (own) act { m.createGroup(ch, it) } else act { m.createGroup(ch, config(band, mhz), it) }
@@ -354,12 +364,18 @@ class PhoneGroup(private val context: Context, private val note: (String) -> Uni
                     up == null -> why = "the group never came up"
                     // Android's own group takes no band, and a Live at 5 GHz crashes the glasses' Wi-Fi in seconds.
                     !inBand(up.frequency, band) -> why = "the group came up on ${up.frequency} MHz"
+                    attempt < ATTEMPTS - 1 && !preferredInBand(up.frequency, band) ->
+                        why = "the group came up on ${up.frequency} MHz (outside ch 1-11)"
                     else -> {
                         if (own) {
                             ssid = up.networkName
                             passphrase = up.passphrase
                         }
-                        prefs.edit().putInt(LAST_MHZ, up.frequency).apply()
+                        if (preferredInBand(up.frequency, band)) {
+                            prefs.edit().putInt(LAST_MHZ, up.frequency).apply()
+                        } else {
+                            note("Wi-Fi Direct: warning - fell back to ${up.frequency} MHz (outside ch 1-11); not caching")
+                        }
                         return up.frequency
                     }
                 }
@@ -400,6 +416,13 @@ class PhoneGroup(private val context: Context, private val note: (String) -> Uni
         else -> mhz > 0
     }
 
+    // Restrict auto-selection and caching to ch 1-11 (2412..2462 MHz) so KR ch 12-14 (e.g. 2472 MHz) is never pinned.
+    private fun preferredInBand(mhz: Int, band: Int) = when (band) {
+        BAND_2GHZ -> mhz in 2412..2462
+        BAND_5GHZ -> mhz in 4900..5900
+        else -> mhz > 0
+    }
+
     suspend fun remove() {
         val m = manager ?: return
         val ch = channel ?: return
@@ -412,6 +435,8 @@ class PhoneGroup(private val context: Context, private val note: (String) -> Uni
         const val ATTEMPTS = 3
         const val RETRY_MILLIS = 1_000L
         const val LAST_MHZ = "last_mhz"
+        const val SAFE_2GHZ_DEFAULT_MHZ = 2437
+        const val SAFE_2GHZ_ALT_MHZ = 2412
 
         fun reason(code: Int) = when (code) {
             NO_ANSWER -> "Android did not answer"

@@ -901,7 +901,7 @@ class LiveStream(
         }
         val (target, bundle) = keyed(live) ?: return false
         return try {
-            val g = PhoneGroup(context).also { group = it }
+            val g = PhoneGroup(context) { say(it) }.also { group = it }
             say("Starting Wi-Fi Direct")
             val mhz = g.create(band)
             groupBand = band
