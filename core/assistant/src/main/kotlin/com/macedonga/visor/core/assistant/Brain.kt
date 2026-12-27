@@ -9,8 +9,16 @@ import com.macedonga.visor.core.assistant.mcp.ToolAction
 import com.macedonga.visor.core.assistant.mcp.ToolResult
 import com.macedonga.visor.core.assistant.mcp.Toolbox
 import com.macedonga.visor.core.connection.objects
+import java.io.BufferedReader
+import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.TimeUnit
+import okhttp3.ConnectionPool
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.text.Normalizer
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -183,6 +191,8 @@ class Brain(
         fallbackQuestion: String = "",
         byPhrase: Boolean = false,
         budgetMs: Long = 0L,
+        onTextDelta: ((String) -> Unit)? = null,
+        onStreamReset: (() -> Unit)? = null,
     ): Reply = withContext(Dispatchers.IO) {
         // With the camera off only a stop goes without the model; the model answers the rest, its camera tools withheld.
         val localQuestion = question.ifBlank { fallbackQuestion }
@@ -253,14 +263,15 @@ class Brain(
         }
         onUsage?.invoke("Brain start: ${c.provider.name}/${c.answerModel} img=${image != null} cap=${capturePhoto != null} srch=$search tools=${turn.box.tools.size} free=${c.isManualFree} budget=${effectiveBudgetMs}ms")
         suspend fun tryAsk(sys: String, q: String, wav: ByteArray?, withSearch: Boolean): String = try {
-            ask(c, sys, recent, q, image, wav, tokens, withSearch, turn, turnDeadlineMs)
+            ask(c, sys, recent, q, image, wav, tokens, withSearch, turn, turnDeadlineMs, onTextDelta = onTextDelta, onStreamReset = onStreamReset)
         } catch (error: IllegalStateException) {
             // A model that refuses the search still answers without it, and the settings say so. Not after a tool ran:
             // asking again would run it twice.
             val refused = error as? ModelRefused
             if (!withSearch || turn.toolsRan || refused?.why != null || !SEARCH_REFUSED.containsMatchIn(error.message.orEmpty())) throw error
             val failedCfg = attemptedConfigForCapability()
-            ask(c, sys, recent, q, image, wav, tokens, false, turn, turnDeadlineMs).also { store.markCannotSearch(failedCfg) }
+            onStreamReset?.invoke()
+            ask(c, sys, recent, q, image, wav, tokens, false, turn, turnDeadlineMs, onTextDelta = onTextDelta, onStreamReset = onStreamReset).also { store.markCannotSearch(failedCfg) }
         }
         val said = try {
             tryAsk(systemFor(usedAudio), prompt, sentAudio, search)
@@ -439,6 +450,8 @@ class Brain(
     private suspend fun ask(
         c: AssistantConfig, system: String, past: List<Exchange>, question: String, image: ByteArray?, audio: ByteArray?,
         tokens: Int, search: Boolean, turn: Turn, deadlineMs: Long = 0L,
+        onTextDelta: ((String) -> Unit)? = null,
+        onStreamReset: (() -> Unit)? = null,
     ): String {
         val model = c.answerModel
         lastAttemptedModel = model
@@ -446,7 +459,7 @@ class Brain(
         return when {
             c.provider == Provider.CLAUDE -> claude(c, model, system, recent, question, image, tokens, search, turn, readTimeoutMs = if (image != null) 13_000 else 7_000, deadlineOverrideMs = deadlineMs)
             c.provider == Provider.CHATGPT -> responses(c, model, system, recent, question, image, audio, tokens, search, turn, readTimeoutMs = if (image != null) 13_000 else 7_000, deadlineOverrideMs = deadlineMs)
-            c.provider.search == WebSearch.GEMINI -> gemini(c, model, system, recent, question, image, audio, tokens, search, turn, deadlineOverrideMs = deadlineMs)
+            c.provider.search == WebSearch.GEMINI -> gemini(c, model, system, recent, question, image, audio, tokens, search, turn, deadlineOverrideMs = deadlineMs, onTextDelta = onTextDelta, onStreamReset = onStreamReset)
             search && c.provider.search == WebSearch.RESPONSES -> responses(c, model, system, recent, question, image, audio, tokens, true, turn, readTimeoutMs = if (image != null) 13_000 else 7_000, deadlineOverrideMs = deadlineMs)
             else -> openAi(c, model, system, recent, question, image, audio, tokens, turn, if (search) chatSearch(c.provider) else null, readTimeoutMs = if (image != null) 13_000 else 7_000, deadlineOverrideMs = deadlineMs)
         }
@@ -915,6 +928,8 @@ class Brain(
     private suspend fun gemini(
         c: AssistantConfig, model: String, system: String, past: List<Exchange>, question: String, image: ByteArray?,
         audio: ByteArray?, tokens: Int, search: Boolean, turn: Turn?, deadlineOverrideMs: Long = 0L,
+        onTextDelta: ((String) -> Unit)? = null,
+        onStreamReset: (() -> Unit)? = null,
     ): String {
         val id = model.removePrefix("models/")
         val hasInitialImg = image != null
@@ -932,7 +947,7 @@ class Brain(
                 low.startsWith("gemini-4") -> JSONObject().put(
                     "thinkingLevel",
                     if (!preferLowOnly && (
-                        "helium" in low || "flash" in low ||
+                        "helium" in low || "hydrogen" in low || "flash" in low ||
                         "lite" in low)) "MINIMAL" else "LOW",
                 )
                 !low.startsWith("gemini-2") && !preferLowOnly && ("flash" in low || "lite" in low) -> JSONObject().put("thinkingLevel", "MINIMAL")
@@ -1014,14 +1029,37 @@ class Brain(
                     else -> 4_200L
                 }
                 val attemptTimeoutMs = (rem - reserveMs).coerceIn(1_000L, minOf(rem, tierCapMs)).toInt()
-                val targetUrl = "$GEMINI_API/models/$effectiveModel:generateContent"
+                val useSse = onTextDelta != null
+                val targetUrl = if (useSse) {
+                    "$GEMINI_API/models/$effectiveModel:streamGenerateContent?alt=sse"
+                } else {
+                    "$GEMINI_API/models/$effectiveModel:generateContent"
+                }
                 val panelBase = FreeUsageReporter.resolvePanelBase(c.baseUrl, c.phraseBaseUrl)
                 lastEffectiveModel = effectiveModel
                 lastAttemptedModel = effectiveModel
                 val callT0 = System.currentTimeMillis()
                 val tier = if (isFreeKey) "free" else "paid"
+                var emittedAny = false
+                var ttftMs = -1L
                 try {
-                    val res = post(targetUrl, mapOf("x-goog-api-key" to kt), reqBody, readTimeoutMs = attemptTimeoutMs)
+                    val res = if (useSse) {
+                        postGeminiStream(
+                            url = targetUrl,
+                            headers = mapOf("x-goog-api-key" to kt),
+                            body = reqBody,
+                            readTimeoutMs = attemptTimeoutMs,
+                            onTextDelta = { d ->
+                                if (!emittedAny) {
+                                    emittedAny = true
+                                    ttftMs = System.currentTimeMillis() - callT0
+                                }
+                                onTextDelta?.invoke(d)
+                            },
+                        )
+                    } else {
+                        post(targetUrl, mapOf("x-goog-api-key" to kt), reqBody, readTimeoutMs = attemptTimeoutMs)
+                    }
                     val callMs = System.currentTimeMillis() - callT0
                     val u = res.optJSONObject("usageMetadata")
                     val pTok = u?.optInt("promptTokenCount", 0) ?: 0
@@ -1029,13 +1067,15 @@ class Brain(
                     val thTok = u?.optInt("thoughtsTokenCount", 0) ?: 0
                     val caTok = u?.optInt("cachedContentTokenCount", 0) ?: 0
                     val tok = u?.optInt("totalTokenCount", 0) ?: 0
-                    val detail = "src=gen in=$pTok out=$cTok th=$thTok cache=$caTok tot=$tok ms=$callMs $reqMeta"
+                    val srcTag = if (useSse) "sse ttft=${ttftMs}ms" else "gen"
+                    val detail = "src=$srcTag in=$pTok out=$cTok th=$thTok cache=$caTok tot=$tok ms=$callMs $reqMeta"
                     onUsage?.invoke("Brain tokens ($tier/$effectiveModel): $detail")
                     if (isFreeKey && panelBase.isNotEmpty()) {
                         FreeUsageReporter.report(panelBase, tokens = tok, requests = 1, exhausted = false, authToken = c.phraseApiKey, detail = detail)
                     }
                     res
                 } catch (e: ModelRefused) {
+                    if (emittedAny) onStreamReset?.invoke()
                     val failMs = System.currentTimeMillis() - callT0
                     val fullErr = e.detail.ifBlank { e.message.orEmpty() }
                     onUsage?.invoke("Brain attempt err ($tier/$effectiveModel ${failMs}ms/${attemptTimeoutMs}ms): HTTP ${e.code} ${fullErr.take(240)}")
@@ -1053,6 +1093,7 @@ class Brain(
                     }
                     throw e
                 } catch (e: Exception) {
+                    if (emittedAny) onStreamReset?.invoke()
                     if (e !is kotlin.coroutines.cancellation.CancellationException) {
                         val failMs = System.currentTimeMillis() - callT0
                         onUsage?.invoke("Brain attempt err ($tier/$effectiveModel ${failMs}ms/${attemptTimeoutMs}ms): ${e.javaClass.simpleName}: ${e.message?.take(90)}")
@@ -1174,6 +1215,7 @@ class Brain(
             val calls = parts.mapNotNull { it.optJSONObject("functionCall") }
             check(said.isNotBlank() || calls.isNotEmpty() || candidate.optString("finishReason") != "MAX_TOKENS") { "the model used its whole answer thinking" }
             if (calls.isEmpty() || turn == null) return said
+            onStreamReset?.invoke()
             contents.put(content)
             val results = JSONArray()
             var photo: ByteArray? = null
@@ -1255,50 +1297,131 @@ class Brain(
     }
 
     /** Cancelled with its turn: a blocking read ignores cancellation, so the connection is closed under it. */
-    private suspend fun post(url: String, headers: Map<String, String>, body: JSONObject, readTimeoutMs: Int = 45_000): JSONObject = suspendCancellableCoroutine { call ->
-        val http = URL(url).openConnection() as HttpURLConnection
-        // disconnect can wait on the read it ends, so not on the cancelling thread.
-        call.invokeOnCancellation { thread { http.disconnect() } }
+    private fun parseHttpErrorMessage(text: String): String = runCatching {
+        val err = JSONObject(text).getJSONObject("error")
+        val base = err.optString("message").ifBlank { text.take(200) }
+        val extras = buildList {
+            val details = err.optJSONArray("details")
+            if (details != null) {
+                for (i in 0 until details.length()) {
+                    val d = details.optJSONObject(i) ?: continue
+                    d.optString("retryDelay").takeIf { it.isNotBlank() }?.let { add("\"retryDelay\":\"$it\"") }
+                    val violations = d.optJSONArray("violations")
+                    if (violations != null) {
+                        for (j in 0 until violations.length()) {
+                            violations.optJSONObject(j)?.optString("quotaId")
+                                ?.takeIf { it.isNotBlank() }?.let { add("quotaId=$it") }
+                        }
+                    }
+                }
+            }
+        }
+        if (extras.isEmpty()) base else "$base [${extras.joinToString(", ")}]"
+    }.getOrDefault(text.take(200))
+
+    private suspend fun post(url: String, headers: Map<String, String>, body: JSONObject, readTimeoutMs: Int = 45_000): JSONObject = suspendCancellableCoroutine { cont ->
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .header("content-type", "application/json")
+        headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+        val client = sharedHttpClient.newBuilder()
+            .connectTimeout(minOf(3_500, readTimeoutMs).toLong(), TimeUnit.MILLISECONDS)
+            .readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+            .writeTimeout(minOf(10_000, readTimeoutMs).toLong(), TimeUnit.MILLISECONDS)
+            .build()
+        val okCall = client.newCall(reqBuilder.build())
+        cont.invokeOnCancellation { thread { runCatching { okCall.cancel() } } }
         try {
-            http.requestMethod = "POST"
-            http.connectTimeout = minOf(3_500, readTimeoutMs)
-            // A local model reading a picture can take a while; each turn still has its own budget above.
-            http.readTimeout = readTimeoutMs
-            http.doOutput = true
-            http.setRequestProperty("content-type", "application/json")
-            headers.forEach(http::setRequestProperty)
-            http.outputStream.use { it.write(body.toString().toByteArray()) }
-            val code = http.responseCode
-            val text = (if (code in 200..299) http.inputStream else http.errorStream)?.use { it.readBytes().decodeToString() }.orEmpty()
-            if (code !in 200..299) {
-                val message = runCatching {
-                    val err = JSONObject(text).getJSONObject("error")
-                    val base = err.optString("message").ifBlank { text.take(200) }
-                    val extras = buildList {
-                        val details = err.optJSONArray("details")
-                        if (details != null) {
-                            for (i in 0 until details.length()) {
-                                val d = details.optJSONObject(i) ?: continue
-                                d.optString("retryDelay").takeIf { it.isNotBlank() }?.let { add("\"retryDelay\":\"$it\"") }
-                                val violations = d.optJSONArray("violations")
-                                if (violations != null) {
-                                    for (j in 0 until violations.length()) {
-                                        violations.optJSONObject(j)?.optString("quotaId")
-                                            ?.takeIf { it.isNotBlank() }?.let { add("quotaId=$it") }
-                                    }
-                                }
+            okCall.execute().use { resp ->
+                val code = resp.code
+                val text = resp.body?.string().orEmpty()
+                if (code !in 200..299) {
+                    throw ModelRefused(code, parseHttpErrorMessage(text), refusalOf(code, text))
+                }
+                cont.resume(JSONObject(text))
+            }
+        } catch (error: Exception) {
+            if (cont.isActive) cont.resumeWithException(error)
+        }
+    }
+
+    private suspend fun postGeminiStream(
+        url: String,
+        headers: Map<String, String>,
+        body: JSONObject,
+        readTimeoutMs: Int,
+        onTextDelta: (String) -> Unit,
+    ): JSONObject = suspendCancellableCoroutine { cont ->
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .header("content-type", "application/json")
+            .header("accept", "text/event-stream")
+        headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+        val client = sharedHttpClient.newBuilder()
+            .connectTimeout(minOf(3_500, readTimeoutMs).toLong(), TimeUnit.MILLISECONDS)
+            .readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+            .writeTimeout(minOf(10_000, readTimeoutMs).toLong(), TimeUnit.MILLISECONDS)
+            .build()
+        val okCall = client.newCall(reqBuilder.build())
+        cont.invokeOnCancellation { thread { runCatching { okCall.cancel() } } }
+        try {
+            okCall.execute().use { resp ->
+                val code = resp.code
+                if (code !in 200..299) {
+                    val errText = resp.body?.string().orEmpty()
+                    throw ModelRefused(code, parseHttpErrorMessage(errText), refusalOf(code, errText))
+                }
+                val stream = resp.body?.byteStream() ?: throw IllegalStateException("empty SSE response body")
+                val allParts = JSONArray()
+                var finishReason = ""
+                var usageMetadata: JSONObject? = null
+                var promptFeedback: JSONObject? = null
+                var sawFunctionCall = false
+                BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+                    val dataBuf = StringBuilder()
+                    fun flushEvent() {
+                        if (dataBuf.isEmpty()) return
+                        val payload = dataBuf.toString().trim()
+                        dataBuf.setLength(0)
+                        if (payload.isEmpty() || payload == "[DONE]") return
+                        val chunk = runCatching { JSONObject(payload) }.getOrNull() ?: return
+                        chunk.optJSONObject("usageMetadata")?.let { usageMetadata = it }
+                        chunk.optJSONObject("promptFeedback")?.let { promptFeedback = it }
+                        val cand = chunk.optJSONArray("candidates")?.optJSONObject(0) ?: return
+                        cand.optString("finishReason").takeIf { it.isNotEmpty() }?.let { finishReason = it }
+                        val parts = cand.optJSONObject("content")?.optJSONArray("parts") ?: return
+                        for (i in 0 until parts.length()) {
+                            val p = parts.optJSONObject(i) ?: continue
+                            allParts.put(p)
+                            if (p.has("functionCall")) sawFunctionCall = true
+                            if (p.has("text") && !p.optBoolean("thought") && !sawFunctionCall) {
+                                val delta = p.optString("text")
+                                if (delta.isNotEmpty()) onTextDelta(delta)
                             }
                         }
                     }
-                    if (extras.isEmpty()) base else "$base [${extras.joinToString(", ")}]"
-                }.getOrDefault(text.take(200))
-                throw ModelRefused(code, message, refusalOf(code, text))
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) {
+                            flushEvent()
+                        } else if (line.startsWith("data:")) {
+                            if (dataBuf.isNotEmpty()) dataBuf.append('\n')
+                            dataBuf.append(line.removePrefix("data:").trimStart())
+                        }
+                    }
+                    flushEvent()
+                }
+                val mergedCand = JSONObject().put("content", JSONObject().put("role", "model").put("parts", allParts))
+                if (finishReason.isNotEmpty()) mergedCand.put("finishReason", finishReason)
+                val out = JSONObject().put("candidates", JSONArray().put(mergedCand))
+                usageMetadata?.let { out.put("usageMetadata", it) }
+                promptFeedback?.let { out.put("promptFeedback", it) }
+                cont.resume(out)
             }
-            call.resume(JSONObject(text))
         } catch (error: Exception) {
-            call.resumeWithException(error)
-        } finally {
-            http.disconnect()
+            if (cont.isActive) cont.resumeWithException(error)
         }
     }
 
@@ -1332,6 +1455,10 @@ class Brain(
         const val NAMESPACE = "visor"
         const val PLAN_FLAT = "plan flat tools"
         const val GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val sharedHttpClient: OkHttpClient by lazy {
+            OkHttpClient.Builder().connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES)).retryOnConnectionFailure(true).build()
+        }
 
         /** The search tool a server runs inside a Chat Completions request. */
         fun chatSearch(provider: Provider): JSONObject? = when (provider.search) {

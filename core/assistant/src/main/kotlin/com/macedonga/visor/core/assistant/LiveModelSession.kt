@@ -139,7 +139,7 @@ internal class LiveModelSession(
     private var offlineEars: GlassesEars? = null
     @Volatile private var offlineEmittedPrefix: String = ""
     @Volatile private var offlinePartialJob: Job? = null
-    private val uplinkVad = VoiceActivityGate(sampleRate = 16_000, hangoverMs = 450L)
+    private val uplinkVad = VoiceActivityGate(sampleRate = 16_000, hangoverMs = if (isTranslateSession) 220L else 280L)
     private val vadPreroll = ArrayDeque<ShortArray>()
     private var vadPrerollSamples = 0
     @Volatile private var lastUplinkSendAtMs: Long = 0L
@@ -613,6 +613,7 @@ internal class LiveModelSession(
             return
         }
         var sendStreamEnd = false
+        var tailBytes: ByteArray? = null
         val bytes: ByteArray? = synchronized(micLock) {
             if (now < muteInputUntilMs) {
                 vadWasSpeech = false
@@ -629,6 +630,10 @@ internal class LiveModelSession(
                 if (vadWasSpeech && ready && protocol == LiveProtocol.GEMINI) {
                     vadWasSpeech = false
                     sendStreamEnd = true
+                    if (micStaging.isNotEmpty()) {
+                        tailBytes = micStaging
+                        micStaging = ByteArray(0)
+                    }
                 }
                 vadPreroll.addLast(samples.copyOf())
                 vadPrerollSamples += samples.size
@@ -665,6 +670,7 @@ internal class LiveModelSession(
             }
             chunk
         }
+        if (tailBytes != null) sendAudioChunk(tailBytes!!)
         if (sendStreamEnd) {
             runCatching { ws?.send(JSONObject().put("realtimeInput", JSONObject().put("audioStreamEnd", true)).toString()) }
         }
@@ -1128,7 +1134,7 @@ internal class LiveModelSession(
                         .put("disabled", false)
                         .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
                         .put("prefixPaddingMs", 120)
-                        .put("silenceDurationMs", if (isTranslateSession) 250 else 300),
+                        .put("silenceDurationMs", if (isTranslateSession) 180 else 220),
                 ),
             )
         }
@@ -2123,10 +2129,19 @@ internal class LiveModelSession(
         synchronized(stateLock) {
             pendingTtsText.append(delta)
             val curText = pendingTtsText.toString()
-            val endIdx = curText.indexOfLast { it == '.' || it == '?' || it == '!' || it == '。' || it == '？' || it == '！' || it == '\n' }
-            if (endIdx >= 1) {
-                val piece = curText.substring(0, endIdx + 1).trim()
-                pendingTtsText.delete(0, endIdx + 1)
+            var cutLen = curText.indexOfLast { it == '.' || it == '?' || it == '!' || it == '。' || it == '？' || it == '！' || it == '\n' }.let { if (it >= 1) it + 1 else -1 }
+            if (cutLen < 0 && !streamedTtsInTurn && !isTranslateSession && !isDedicatedTranslate && curText.length >= 20) {
+                val comma = curText.indexOf(',')
+                if (comma in 10..34) {
+                    cutLen = comma + 1
+                } else {
+                    val m = Regex("(?:지만|는데|니까|이라서|라서|아서|어서|해서|면서|며|고)\s+").find(curText)
+                    if (m != null && m.range.last + 1 in 12..34) cutLen = m.range.last + 1
+                }
+            }
+            if (cutLen > 0) {
+                val piece = curText.substring(0, cutLen).trim()
+                pendingTtsText.delete(0, cutLen)
                 // R1_OUTTR_FRAGMENT_GUARD: drop single-char/filler fragments in translate mode
                 val normPiece = piece.replace(Regex("""[^\p{L}\p{N}]+"""), "")
                 val validPiece = piece.isNotEmpty() && (!(isTranslateSession || isDedicatedTranslate) || normPiece.length >= 2)

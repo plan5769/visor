@@ -139,9 +139,20 @@ data class KeyAttempt(
 
 class ApiKeyFailoverController(
     private val clock: () -> Long = { System.currentTimeMillis() },
-    private val sharedDailyLockLookup: ((primaryKeyFingerprint: String, nowMs: Long) -> Pair<Long, String>?)? = null,
-    private val onDailyExhausted: ((primaryKeyFingerprint: String, nextRetryAtMs: Long, detail: String) -> Unit)? = null,
 ) {
+    @Volatile
+    private var sharedDailyLockLookup: ((primaryKeyFingerprint: String, nowMs: Long) -> Pair<Long, String>?)? = null
+
+    @Volatile
+    private var onDailyExhausted: ((primaryKeyFingerprint: String, nextRetryAtMs: Long, detail: String) -> Unit)? = null
+
+    internal fun attachSharedDailyLock(
+        lookup: (primaryKeyFingerprint: String, nowMs: Long) -> Pair<Long, String>?,
+        onExhausted: (primaryKeyFingerprint: String, nextRetryAtMs: Long, detail: String) -> Unit,
+    ) {
+        sharedDailyLockLookup = lookup
+        onDailyExhausted = onExhausted
+    }
     private val lock = Any()
     private val _status = MutableStateFlow(KeyFailoverStatus())
     val status: StateFlow<KeyFailoverStatus> = _status.asStateFlow()
@@ -510,18 +521,15 @@ object ApiKeyFailover {
         }
     }
 
-    val controller = ApiKeyFailoverController(
-        sharedDailyLockLookup = ::lookupSharedDailyLock,
-        onDailyExhausted = ::recordSharedDailyLock,
-    )
-    val liveController = ApiKeyFailoverController(
-        sharedDailyLockLookup = ::lookupSharedDailyLock,
-        onDailyExhausted = ::recordSharedDailyLock,
-    )
-    val translateController = ApiKeyFailoverController(
-        sharedDailyLockLookup = ::lookupSharedDailyLock,
-        onDailyExhausted = ::recordSharedDailyLock,
-    )
+    val controller = ApiKeyFailoverController().apply {
+        attachSharedDailyLock(::lookupSharedDailyLock, ::recordSharedDailyLock)
+    }
+    val liveController = ApiKeyFailoverController().apply {
+        attachSharedDailyLock(::lookupSharedDailyLock, ::recordSharedDailyLock)
+    }
+    val translateController = ApiKeyFailoverController().apply {
+        attachSharedDailyLock(::lookupSharedDailyLock, ::recordSharedDailyLock)
+    }
     val status: StateFlow<KeyFailoverStatus> = controller.status
     val liveStatus: StateFlow<KeyFailoverStatus> = liveController.status
     val translateStatus: StateFlow<KeyFailoverStatus> = translateController.status
