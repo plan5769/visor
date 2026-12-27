@@ -459,17 +459,18 @@ class GlassesService : Service() {
     private sealed interface Shown
 
     /** Headless Live AI / Vision session state for the shade quick controls. */
-    private data class LiveAiNow(val cameraOn: Boolean, val translate: Boolean, val starting: Boolean) : Shown
+    private data class LiveAiNow(val cameraOn: Boolean, val throttled: Boolean, val translate: Boolean, val starting: Boolean) : Shown
 
     private fun liveAiNow() = combine(
         assistant.liveAiPhase,
         assistant.liveCameraActive,
+        assistant.liveCameraThrottled,
         assistant.translateMode,
-    ) { phase, cam, tr ->
+    ) { phase, cam, throttled, tr ->
         if (phase.name in setOf("OFF", "IDLE")) {
             null
         } else {
-            LiveAiNow(cameraOn = cam, translate = tr, starting = phase.name == "STARTING")
+            LiveAiNow(cameraOn = cam, throttled = throttled, translate = tr, starting = phase.name == "STARTING")
         }
     }.distinctUntilChanged()
 
@@ -500,6 +501,7 @@ class GlassesService : Service() {
         val text = when {
             now.starting -> "연결 준비 중…"
             now.translate -> "안경 마이크로 실시간 통역 중"
+            now.cameraOn && now.throttled -> "0.5fps 발열 감속 중 · 액션 버튼으로 토글"
             now.cameraOn -> "1fps 스마트 시야 공유 ON · 액션 버튼으로 토글"
             else -> "카메라 OFF · 필요할 때 시야 켜기"
         }

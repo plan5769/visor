@@ -890,8 +890,9 @@ internal class LiveModelSession(
         val decoded = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts) ?: return@runCatching null
         val small = try {
             android.graphics.Bitmap.createScaledBitmap(decoded, 32, 32, true)
-        } finally {
+        } catch (t: Throwable) {
             decoded.recycle()
+            throw t
         }
         try {
             val pixels = IntArray(32 * 32)
@@ -904,7 +905,8 @@ internal class LiveModelSession(
                 ((77 * r + 150 * g + 29 * b) shr 8).toByte()
             }
         } finally {
-            small.recycle()
+            if (small !== decoded) small.recycle()
+            decoded.recycle()
         }
     }.getOrNull()
 

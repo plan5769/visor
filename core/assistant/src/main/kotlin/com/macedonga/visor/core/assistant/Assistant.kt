@@ -348,6 +348,8 @@ class Assistant(
     private val cameraOpGate = kotlinx.coroutines.sync.Mutex()
     private val _liveCameraActive = kotlinx.coroutines.flow.MutableStateFlow(false)
     val liveCameraActive: kotlinx.coroutines.flow.StateFlow<Boolean> get() = _liveCameraActive
+    private val _liveCameraThrottled = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val liveCameraThrottled: kotlinx.coroutines.flow.StateFlow<Boolean> get() = _liveCameraThrottled
     @Volatile private var latestCameraThermal: String? = null
 
     /** Headless toggle callable from notification quick action, tile, or Home card. */
@@ -419,28 +421,40 @@ class Assistant(
 
             if (ready && liveCameraOn && liveAi.active && activeLiveSession === session) {
                 _liveCameraActive.value = true
+                _liveCameraThrottled.value = false
                 if (!wasOn) playCameraToggleTone(on = true)
                 say("Live AI camera ON ($reason): headless 1fps Wi-Fi vision streaming (continuous until OFF or thermal SEVERE)")
                 if (explicit) {
                     session.sendContextNote("[System] Camera is now ON. Live video frames are arriving from the glasses.")
                 }
-                // Keep streaming continuously until user turns it off or glasses hit SEVERE/CRITICAL thermal state.
-                camera.thermal.collect { health ->
-                    if (!liveCameraOn || !liveAi.active || activeLiveSession !== session) return@collect
-                    if (health != latestCameraThermal) {
-                        latestCameraThermal = health
-                        if (health == "MODERATE" || health == "WARNING" || health == "ELEVATED") {
-                            say("Live AI camera thermal $health -> throttling vision cadence to 0.5 fps")
+                // Keep streaming continuously until user turns it off or glasses hit SEVERE/CRITICAL/SHUTDOWN thermal state.
+                try {
+                    camera.thermal.collect { health ->
+                        if (!liveCameraOn || !liveAi.active || activeLiveSession !== session) return@collect
+                        if (health != latestCameraThermal) {
+                            latestCameraThermal = health
+                            val throttle = health == "MODERATE" || health == "WARNING" || health == "ELEVATED"
+                            _liveCameraThrottled.value = throttle
+                            if (throttle) {
+                                say("Live AI camera thermal $health -> throttling vision cadence to 0.5 fps")
+                            }
+                        }
+                        if (health == "SEVERE" || health == "CRITICAL" || health == "SHUTDOWN") {
+                            say("Live AI camera thermal protection triggered ($health)")
+                            turnOffLiveCamera("thermal protection: $health")
                         }
                     }
-                    if (health == "SEVERE" || health == "CRITICAL") {
-                        say("Live AI camera thermal protection triggered ($health)")
-                        turnOffLiveCamera("thermal protection: $health")
+                } finally {
+                    if (activeLiveSession === session) {
+                        _liveCameraActive.value = false
+                        _liveCameraThrottled.value = false
+                        latestCameraThermal = null
                     }
                 }
             } else if (liveCameraOn && liveAi.active && activeLiveSession === session) {
                 liveCameraOn = false
                 _liveCameraActive.value = false
+                _liveCameraThrottled.value = false
                 latestCameraThermal = null
                 camera.off()
                 say("Live AI camera ON ($reason) failed: ${failReason ?: "NO_FRAMES"}")
@@ -456,6 +470,7 @@ class Assistant(
         if (!liveCameraOn) return
         liveCameraOn = false
         _liveCameraActive.value = false
+        _liveCameraThrottled.value = false
         latestCameraThermal = null
         liveCameraJob?.cancel()
         liveCameraJob = null
@@ -948,6 +963,7 @@ class Assistant(
         _translateMode.value = false
         liveCameraOn = false
         _liveCameraActive.value = false
+        _liveCameraThrottled.value = false
         latestCameraThermal = null
         liveCameraJob?.cancel()
         liveCameraJob = null
