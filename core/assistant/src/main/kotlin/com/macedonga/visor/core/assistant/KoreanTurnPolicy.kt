@@ -82,7 +82,7 @@ internal object KoreanTurnPolicy {
     )
 
     fun splitFirstClause(sentence: String, minFirst: Int = 14, maxFirst: Int = 48): List<String> {
-        if (sentence.length <= 36) return listOf(sentence)
+        if (sentence.length <= 26) return listOf(sentence)
         for (m in CLAUSE_PUNCT.findAll(sentence)) {
             val cut = m.range.first + 1
             val restStart = m.range.last + 1
@@ -113,8 +113,8 @@ internal object KoreanTurnPolicy {
         if (clean.isEmpty()) return emptyList()
         if (!splitFirst && clean.length <= maxLen) return listOf(clean)
         val rawParts = clean.split(SENTENCE_SPLIT).map { it.trim() }.filter { it.isNotEmpty() }
-        val parts = if (splitFirst && rawParts.isNotEmpty() && rawParts[0].length > 36) {
-            splitFirstClause(rawParts[0]) + rawParts.drop(1)
+        val parts = if (splitFirst && rawParts.isNotEmpty() && rawParts[0].length > 26) {
+            splitFirstClause(rawParts[0], minFirst = 12, maxFirst = 36) + rawParts.drop(1)
         } else {
             rawParts
         }

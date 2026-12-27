@@ -233,9 +233,22 @@ internal class LiveModelSession(
         return true
     }
     private fun tryFallbackTextToAudio(reason: String, expectWs: WebSocket? = ws): Boolean {
-        if (!sentTextModality || readyDeferred.isCompleted || closed.get()) return false
+        if (readyDeferred.isCompleted || closed.get()) return false
         if (expectWs != null && ws !== expectWs) return false
         val modelId = "models/" + model.removePrefix("models/")
+        val thinkingErr = reason.contains("thinking", ignoreCase = true) || reason.contains("unknown name", ignoreCase = true)
+        if (sentThinkingConfig && (thinkingErr || !sentTextModality)) {
+            synchronized(thinkingConfigUnsupported) { thinkingConfigUnsupported += modelId }
+            sentThinkingConfig = false
+            resumptionHandle = null
+            val oldWs = ws
+            ws = null
+            runCatching { oldWs?.cancel() }
+            playout.note("Live AI: thinkingConfig unsupported ($reason) → 해제 후 재연결 ($modelId)")
+            connect(resuming = false)
+            return true
+        }
+        if (!sentTextModality) return false
         textModalityUnsupported += modelId
         markAudioOnlyLiveModel(modelId)
         onAudioOnlyModelDetected?.invoke(modelId)
@@ -252,9 +265,11 @@ internal class LiveModelSession(
     @kotlin.jvm.Volatile internal var onSessionReady: (() -> Unit)? = null
     @kotlin.jvm.Volatile internal var muteInputUntilMs: Long = 0L
     @kotlin.jvm.Volatile private var sentTextModality: Boolean = false
+    @kotlin.jvm.Volatile private var sentThinkingConfig: Boolean = false
     private val consecutiveEmptyTurns = java.util.concurrent.atomic.AtomicInteger(0)
     private fun isModalityErr(msg: String): Boolean = listOf(
         "modalit", "response_modalit", "voice", "speech",
+        "thinking", "unknown name",
         "unsupported", "not supported", "invalid argument",
     ).any { msg.contains(it, ignoreCase = true) }
     @kotlin.jvm.Volatile private var diagLastInTrAtMs: Long = 0L
@@ -1055,11 +1070,18 @@ internal class LiveModelSession(
                 JSONObject().put("voiceConfig", JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", sendVoice))),
             )
         }
-        // Only thinking variants accept thinkingConfig; plain gemini-3.8-live and translate models reject it.
-        if (!isLiveTranslate && "thinking" in modelId.lowercase()) {
-            genConfig.put("thinkingConfig", JSONObject().put("thinkingLevel", "low"))
-        } else if (!isLiveTranslate && "2.5" in modelId.lowercase() && "native-audio" in modelId.lowercase()) {
-            genConfig.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+        // Minimize thinking latency on Gemini Live models; unsupported models auto-recover via thinkingConfigUnsupported.
+        val modelLower = modelId.lowercase()
+        val thinkingBlocked = synchronized(thinkingConfigUnsupported) { modelId in thinkingConfigUnsupported }
+        sentThinkingConfig = false
+        if (!isLiveTranslate && !isTranslateSession && !thinkingBlocked) {
+            if ("thinking" in modelLower) {
+                genConfig.put("thinkingConfig", JSONObject().put("thinkingLevel", "low"))
+                sentThinkingConfig = true
+            } else if ("3.8-live" !in modelLower) {
+                genConfig.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                sentThinkingConfig = true
+            }
         }
         val tools = JSONArray()
         if (!isLiveTranslate) {
@@ -1989,6 +2011,11 @@ internal class LiveModelSession(
                         activeOnsetLog = "Live AI rxOnset: t=${onsetNow - diagT0Ms} rms=$rms"
                     }
                     diagLastActivePcmAtMs = onsetNow
+                    if (!isTranslateSession && rate > 0) {
+                        val chunkMs = (samples.size * 1000L) / rate.toLong()
+                        val guardUntil = onsetNow + chunkMs + 320L
+                        if (guardUntil > muteInputUntilMs) muteInputUntilMs = guardUntil
+                    }
                 } else if (rms < 30 && diagLastActivePcmAtMs > 0L && System.currentTimeMillis() - diagLastActivePcmAtMs >= 600L) {
                     diagWasSilent = true
                 }
@@ -2160,6 +2187,7 @@ internal class LiveModelSession(
 
     internal companion object {
         private val textModalityUnsupported = java.util.Collections.synchronizedSet(HashSet<String>())
+        private val thinkingConfigUnsupported = HashSet<String>()
         @Volatile internal var onAudioOnlyModelDetected: ((String) -> Unit)? = null
 
         internal fun seedAudioOnlyModels(models: Set<String>) {

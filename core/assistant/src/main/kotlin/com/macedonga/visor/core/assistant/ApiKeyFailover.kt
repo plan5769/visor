@@ -139,6 +139,8 @@ data class KeyAttempt(
 
 class ApiKeyFailoverController(
     private val clock: () -> Long = { System.currentTimeMillis() },
+    private val sharedDailyLockLookup: ((primaryKeyFingerprint: String, nowMs: Long) -> Pair<Long, String>?)? = null,
+    private val onDailyExhausted: ((primaryKeyFingerprint: String, nextRetryAtMs: Long, detail: String) -> Unit)? = null,
 ) {
     private val lock = Any()
     private val _status = MutableStateFlow(KeyFailoverStatus())
@@ -234,6 +236,30 @@ class ApiKeyFailoverController(
         }
         synchronized(lock) {
             val now = clock()
+            if (enabled && backupKey.isNotBlank()) {
+                val sharedFp = keyFingerprint(primaryKey)
+                val shared = sharedDailyLockLookup?.invoke(sharedFp, now)
+                val curBefore = _status.value
+                val sameBefore = curBefore.activeSlot == slotId && curBefore.primaryKeyFingerprint == sharedFp
+                if (shared != null && shared.first > now && !(sameBefore && curBefore.manualLock == "FREE")) {
+                    if (!sameBefore || !curBefore.usingBackup || !curBefore.dailyExhausted || curBefore.nextRetryAtMs < shared.first) {
+                        updateStatus(
+                            KeyFailoverStatus(
+                                activeSlot = slotId,
+                                primaryKeyFingerprint = sharedFp,
+                                usingBackup = true,
+                                reason = if (sameBefore) curBefore.reason ?: FailoverReason.LIMIT else FailoverReason.LIMIT,
+                                nextRetryAtMs = if (sameBefore) maxOf(curBefore.nextRetryAtMs, shared.first) else shared.first,
+                                limitRetryCount = 0,
+                                lastPrimaryError = shared.second.ifBlank { curBefore.lastPrimaryError }.take(120),
+                                probing = false,
+                                manualLock = if (sameBefore) curBefore.manualLock else null,
+                                dailyExhausted = true,
+                            ),
+                        )
+                    }
+                }
+            }
             val fp = keyFingerprint(primary)
             val cur = _status.value
             if (cur.activeSlot != slotId || cur.primaryKeyFingerprint != fp) {
@@ -376,6 +402,7 @@ class ApiKeyFailoverController(
                     dailyExhausted = daily,
                 ),
             )
+            if (daily) onDailyExhausted?.invoke(fp, nextRetryAt, detail.take(120))
         }
     }
 
@@ -460,9 +487,41 @@ class ApiKeyFailoverController(
 }
 
 object ApiKeyFailover {
-    val controller = ApiKeyFailoverController()
-    val liveController = ApiKeyFailoverController()
-    val translateController = ApiKeyFailoverController()
+    private val sharedDailyLocks = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, String>>()
+
+    private fun lookupSharedDailyLock(fp: String, nowMs: Long): Pair<Long, String>? {
+        if (fp.isBlank()) return null
+        val entry = sharedDailyLocks[fp] ?: return null
+        if (nowMs >= entry.first) {
+            sharedDailyLocks.remove(fp, entry)
+            return null
+        }
+        return entry
+    }
+
+    private fun recordSharedDailyLock(fp: String, nextRetryAtMs: Long, detail: String) {
+        if (fp.isBlank() || nextRetryAtMs <= 0L) return
+        sharedDailyLocks.compute(fp) { _, prev ->
+            if (prev == null || nextRetryAtMs > prev.first) {
+                nextRetryAtMs to detail.ifBlank { prev?.second.orEmpty() }
+            } else {
+                prev
+            }
+        }
+    }
+
+    val controller = ApiKeyFailoverController(
+        sharedDailyLockLookup = ::lookupSharedDailyLock,
+        onDailyExhausted = ::recordSharedDailyLock,
+    )
+    val liveController = ApiKeyFailoverController(
+        sharedDailyLockLookup = ::lookupSharedDailyLock,
+        onDailyExhausted = ::recordSharedDailyLock,
+    )
+    val translateController = ApiKeyFailoverController(
+        sharedDailyLockLookup = ::lookupSharedDailyLock,
+        onDailyExhausted = ::recordSharedDailyLock,
+    )
     val status: StateFlow<KeyFailoverStatus> = controller.status
     val liveStatus: StateFlow<KeyFailoverStatus> = liveController.status
     val translateStatus: StateFlow<KeyFailoverStatus> = translateController.status
@@ -471,9 +530,18 @@ object ApiKeyFailover {
         load: (name: String) -> KeyFailoverStatus?,
         save: (name: String, status: KeyFailoverStatus) -> Unit,
     ) {
-        controller.attachPersistence(load("chat")) { save("chat", it) }
-        liveController.attachPersistence(load("live")) { save("live", it) }
-        translateController.attachPersistence(load("translate")) { save("translate", it) }
+        val now = System.currentTimeMillis()
+        val chatSaved = load("chat")
+        val liveSaved = load("live")
+        val trSaved = load("translate")
+        for (st in listOfNotNull(chatSaved, liveSaved, trSaved)) {
+            if (st.usingBackup && st.dailyExhausted && st.nextRetryAtMs > now && st.primaryKeyFingerprint.isNotBlank()) {
+                recordSharedDailyLock(st.primaryKeyFingerprint, st.nextRetryAtMs, st.lastPrimaryError)
+            }
+        }
+        controller.attachPersistence(chatSaved) { save("chat", it) }
+        liveController.attachPersistence(liveSaved) { save("live", it) }
+        translateController.attachPersistence(trSaved) { save("translate", it) }
     }
 
     fun syncConfig(config: AssistantConfig) {
@@ -485,12 +553,14 @@ object ApiKeyFailover {
             enabled = freeFirst,
         )
         if (!config.autoKeySwitch) {
+            sharedDailyLocks.clear()
             liveController.resetToPrimary()
             translateController.resetToPrimary()
         }
     }
 
     fun retryPrimaryNow(config: AssistantConfig) {
+        sharedDailyLocks.clear()
         controller.resetToPrimary(
             slotId = config.provider.name,
             primaryKey = resolvedPrimaryKey(config),

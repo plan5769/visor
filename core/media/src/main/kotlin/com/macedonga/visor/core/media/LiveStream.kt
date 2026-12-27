@@ -1,6 +1,8 @@
 package com.macedonga.visor.core.media
 
 import android.content.Context
+import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.util.Size
@@ -577,6 +579,30 @@ class LiveStream(
 
     @Volatile
     private var liveAiLowLight = false
+    private var wifiLock: WifiManager.WifiLock? = null
+
+    @Suppress("DEPRECATION")
+    private fun acquireWifiLock() {
+        if (wifiLock?.isHeld == true) return
+        runCatching {
+            val wm = context.applicationContext.getSystemService(WifiManager::class.java) ?: return
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wm.createWifiLock(mode, "Visor:LiveWifi").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+    }
+
+    private fun releaseWifiLock() {
+        val lock = wifiLock
+        wifiLock = null
+        runCatching { if (lock?.isHeld == true) lock.release() }
+    }
 
     /** Dynamically raise/restore glasses video resolution for Live AI in low-light scenes. */
     fun setLiveAiLowLight(enabled: Boolean) {
@@ -984,6 +1010,7 @@ class LiveStream(
             !wifiDirectAllowed(context) -> return false.also { say("Allow Wi-Fi Direct first"); if (live) fail(LiveProblem.WIFI_DIRECT_DENIED) }
         }
         val (target, bundle) = keyed(live) ?: return false
+        acquireWifiLock()
         return try {
             val g = PhoneGroup(context) { say(it) }.also { group = it }
             say("Starting Wi-Fi Direct")
@@ -1313,6 +1340,7 @@ class LiveStream(
         group = null
         glassesNetwork?.leave()
         glassesNetwork = null
+        releaseWifiLock()
         if (host != null) {
             connection.resume()
             say("Back on Bluetooth")

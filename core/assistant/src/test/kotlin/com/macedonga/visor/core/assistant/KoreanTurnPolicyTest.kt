@@ -34,4 +34,16 @@ class KoreanTurnPolicyTest {
         assertTrue(chunks.size >= 2)
         assertTrue(chunks[0].length <= 50)
     }
+
+    @Test
+    fun splitsThirtyCharSingleClauseForFasterTtfa() {
+        val chunks = KoreanTurnPolicy.splitSpeechChunks(
+            "신촌 오모리찌개는 오래전에 없어졌고 지금은 운영하지 않아요.",
+            maxLen = 40,
+            splitFirst = true,
+        )
+        assertEquals(2, chunks.size)
+        assertEquals("신촌 오모리찌개는 오래전에 없어졌고", chunks[0])
+        assertEquals("지금은 운영하지 않아요.", chunks[1])
+    }
 }
