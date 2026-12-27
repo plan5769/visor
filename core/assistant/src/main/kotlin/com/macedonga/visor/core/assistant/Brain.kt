@@ -941,16 +941,17 @@ class Brain(
         fun fastThinkingConfigFor(targetId: String, preferLowOnly: Boolean = false): JSONObject? {
             val low = targetId.lowercase(Locale.US)
             if ("gemini $targetId" in refused) return null
+            val lowOnly = preferLowOnly || ("gemini-minimal $low" in refused)
             return when {
                 low.startsWith("gemini-2.5-flash") -> JSONObject().put("thinkingBudget", 0)
                 low.startsWith("gemini-2.5-pro") -> JSONObject().put("thinkingBudget", 128)
                 low.startsWith("gemini-4") -> JSONObject().put(
                     "thinkingLevel",
-                    if (!preferLowOnly && (
+                    if (!lowOnly && (
                         "helium" in low || "hydrogen" in low || "flash" in low ||
                         "lite" in low)) "MINIMAL" else "LOW",
                 )
-                !low.startsWith("gemini-2") && !preferLowOnly && ("flash" in low || "lite" in low) -> JSONObject().put("thinkingLevel", "MINIMAL")
+                !low.startsWith("gemini-2") && !lowOnly && ("flash" in low || "lite" in low) -> JSONObject().put("thinkingLevel", "MINIMAL")
                 !low.startsWith("gemini-2") -> JSONObject().put("thinkingLevel", "LOW")
                 else -> null
             }
@@ -1126,8 +1127,14 @@ class Brain(
                     )
                 if (!badThinking || deadlineMs - System.currentTimeMillis() < 1_800L) throw error
                 if (lastUsedThinkingLevel == "MINIMAL") {
+                    val minKey = "gemini-minimal ${lastEffectiveModel.lowercase(Locale.US)}"
+                    if (msg.contains("MINIMAL", ignoreCase = true) || msg.contains("thinking", ignoreCase = true)) {
+                        refused += minKey
+                    }
                     try {
-                        return postGeminiOnce(targetId, baseBody, deadlineMs = deadlineMs, isFallbackModel = isFallbackModel, thinkingMode = "LOW")
+                        return postGeminiOnce(targetId, baseBody, deadlineMs = deadlineMs, isFallbackModel = isFallbackModel, thinkingMode = "LOW").also {
+                            refused += minKey
+                        }
                     } catch (e2: Exception) {
                         if (e2 is kotlin.coroutines.cancellation.CancellationException) throw e2
                     }

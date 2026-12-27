@@ -5755,15 +5755,21 @@ class Assistant(
                     if (!(prevDigit && nextDigit)) return i + 1
                 }
             }
-            if (queuedChunkCount == 0 && s.length >= 18) {
-                val comma = s.indexOf(',')
-                if (comma in 10..34) return comma + 1
-                val m = koClauseRx.find(s)
-                if (m != null && m.range.last + 1 in 12..34) return m.range.last + 1
-                if (s.length >= 42) {
-                    val sp = s.lastIndexOf(' ', startIndex = 40)
-                    if (sp in 22..40) return sp + 1
+            if (cfg.tts == TtsPath.LOCAL) {
+                // Keep Korean sentences intact for local TTS; split mid-sentence only for very long run-ons.
+                if (s.length >= 85) {
+                    val comma = s.lastIndexOf(',', startIndex = 80)
+                    if (comma in 35..80) return comma + 1
+                    val sp = s.lastIndexOf(' ', startIndex = 80)
+                    if (sp in 45..80) return sp + 1
                 }
+                return -1
+            }
+            if (queuedChunkCount == 0 && s.length >= 45) {
+                val comma = s.indexOf(',')
+                if (comma in 20..48) return comma + 1
+                val m = koClauseRx.find(s)
+                if (m != null && m.range.last + 1 in 22..48) return m.range.last + 1
             }
             return -1
         }
@@ -6145,7 +6151,7 @@ class Assistant(
                 return null
             }
             if (tail.isNotEmpty()) {
-                for (tc in splitSpeechChunks(tail, maxLen = 40, splitFirst = false)) {
+                for (tc in splitSpeechChunks(tail, maxLen = if (cfg.tts == TtsPath.LOCAL) 90 else 65, splitFirst = false)) {
                     curIn.trySend(tc)
                 }
             }
@@ -6181,7 +6187,7 @@ class Assistant(
             val (ok, tail) = computeTail(finalText, queuedStr, allowAnchorFallback = false)
             if (!ok) { cancel(); return null }
             if (tail.isNotEmpty()) {
-                for (tc in splitSpeechChunks(tail, maxLen = 40, splitFirst = false)) inCh.trySend(tc)
+                for (tc in splitSpeechChunks(tail, maxLen = if (cfg.tts == TtsPath.LOCAL) 90 else 65, splitFirst = false)) inCh.trySend(tc)
             }
             inCh.close()
             return outCh to job
@@ -6265,7 +6271,7 @@ class Assistant(
             producer = specReady.second
             chunkCountLabel = "sse-spec"
         } else {
-            val chunks = splitSpeechChunks(text, maxLen = 40, splitFirst = true)
+            val chunks = splitSpeechChunks(text, maxLen = if (c.tts == TtsPath.LOCAL) 90 else 65, splitFirst = (c.tts != TtsPath.LOCAL))
             if (chunks.isEmpty()) return 0L
             chunkCountLabel = "${chunks.size} chunks"
             pcmChannel = Channel(Channel.UNLIMITED)

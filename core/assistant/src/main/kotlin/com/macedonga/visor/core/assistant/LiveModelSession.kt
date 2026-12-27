@@ -2130,13 +2130,13 @@ internal class LiveModelSession(
             pendingTtsText.append(delta)
             val curText = pendingTtsText.toString()
             var cutLen = curText.indexOfLast { it == '.' || it == '?' || it == '!' || it == '。' || it == '？' || it == '！' || it == '\n' }.let { if (it >= 1) it + 1 else -1 }
-            if (cutLen < 0 && !streamedTtsInTurn && !isTranslateSession && !isDedicatedTranslate && curText.length >= 20) {
+            if (cutLen < 0 && !streamedTtsInTurn && !isTranslateSession && !isDedicatedTranslate && curText.length >= 50) {
                 val comma = curText.indexOf(',')
-                if (comma in 10..34) {
+                if (comma in 22..48) {
                     cutLen = comma + 1
                 } else {
                     val m = Regex("(?:지만|는데|니까|이라서|라서|아서|어서|해서|면서|며|고)\\s+").find(curText)
-                    if (m != null && m.range.last + 1 in 12..34) cutLen = m.range.last + 1
+                    if (m != null && m.range.last + 1 in 24..48) cutLen = m.range.last + 1
                 }
             }
             if (cutLen > 0) {

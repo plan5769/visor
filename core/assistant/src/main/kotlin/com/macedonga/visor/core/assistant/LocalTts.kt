@@ -425,8 +425,9 @@ object LocalTtsManager {
         val effectiveSteps = if (numStepsOverride in 3..12) numStepsOverride else pack.defaultNumSteps
         val cacheKey = "${pack.id}:${pack.defaultLang}:$baseSpeed:$safePitch:$effectiveSteps:${voiceId.trim().ifEmpty { "0" }}:$cleanText"
         if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] }?.let {
-            lastSynthStats = "cache=hit len=${cleanText.length}"
-            return it
+            val hitStats = "cache=hit pack=${pack.id} steps=$effectiveSteps len=${cleanText.length}"
+            lastSynthStats = hitStats
+            return SpeechPcm(it.samples, it.rate, gainStats = it.gainStats, synthStats = hitStats)
         }
         val synthEnterMs = System.currentTimeMillis()
         return withContext(Dispatchers.Default) {
