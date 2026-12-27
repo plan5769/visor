@@ -750,6 +750,48 @@ const val LIVE_VOICE_LOCAL = "local"
 /** True when Live AI or Translate voice is set to use the on-device offline TTS engine. */
 fun isLocalLiveVoice(id: String): Boolean = id.trim().equals(LIVE_VOICE_LOCAL, ignoreCase = true)
 
+private val runtimeAudioOnlyLiveModels = java.util.Collections.synchronizedSet(HashSet<String>())
+
+fun markAudioOnlyLiveModel(modelId: String) {
+    val norm = "models/" + modelId.trim().removePrefix("models/").lowercase(java.util.Locale.ROOT)
+    if (norm.length > 7) runtimeAudioOnlyLiveModels.add(norm)
+}
+
+fun seedAudioOnlyLiveModels(models: Set<String>) {
+    models.forEach(::markAudioOnlyLiveModel)
+}
+
+fun isAudioOnlyGeminiLiveModel(model: String, extraAudioOnly: Set<String> = emptySet()): Boolean {
+    val raw = model.trim().removePrefix("models/").lowercase(java.util.Locale.ROOT)
+    if (raw.isEmpty()) return false
+    val norm = "models/$raw"
+    if (raw == "gemini-4-live" || "native-audio" in raw) return true
+    val runtimeHit = synchronized(runtimeAudioOnlyLiveModels) {
+        runtimeAudioOnlyLiveModels.any { it.equals(norm, ignoreCase = true) }
+    }
+    if (runtimeHit) return true
+    return extraAudioOnly.any {
+        ("models/" + it.trim().removePrefix("models/").lowercase(java.util.Locale.ROOT)) == norm
+    }
+}
+
+fun isLocalLiveVoiceUnsupported(
+    provider: Provider?,
+    model: String,
+    isTranslate: Boolean = false,
+    offlineStt: Boolean = false,
+    extraAudioOnly: Set<String> = emptySet(),
+): Boolean {
+    if (provider != Provider.GEMINI) return false
+    if (isTranslate && offlineStt) return false
+    val effective = model.trim().ifBlank {
+        if (isTranslate) "gemini-4-live-translate" else provider.liveDefaultModel
+    }
+    val low = effective.lowercase(java.util.Locale.ROOT)
+    if ("translate" in low) return true
+    return isAudioOnlyGeminiLiveModel(effective, extraAudioOnly)
+}
+
 /** Normalizes a Gemini TTS / Live voice ID to canonical casing, or empty if unrecognized. */
 fun normalizeGeminiVoiceId(id: String): String {
     val clean = id.trim()

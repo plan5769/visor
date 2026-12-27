@@ -97,6 +97,7 @@ import com.macedonga.visor.core.assistant.geminiLiveVoiceIds
 import com.macedonga.visor.core.assistant.koreanVoicePreset
 import com.macedonga.visor.core.assistant.LIVE_VOICE_LOCAL
 import com.macedonga.visor.core.assistant.isLocalLiveVoice
+import com.macedonga.visor.core.assistant.isLocalLiveVoiceUnsupported
 import com.macedonga.visor.core.assistant.normalizeGeminiVoiceId
 import com.macedonga.visor.core.assistant.previewVoice
 import com.macedonga.visor.core.assistant.searchAvailableModels
@@ -692,7 +693,16 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                         )
                     } else null,
                     if (liveProvider != null) row {
+                        val liveRowCtx = androidx.compose.ui.platform.LocalContext.current
+                        val liveAudioOnly = remember(liveRowCtx, sheet) { readAudioOnlyLiveModels(liveRowCtx) }
+                        val liveLocalUnsupported = isLocalLiveVoiceUnsupported(
+                            provider = liveProvider,
+                            model = activeLiveModel,
+                            isTranslate = false,
+                            extraAudioOnly = liveAudioOnly,
+                        )
                         val liveVoiceValue = when {
+                            isLocalLiveVoice(activeLiveVoice) && liveLocalUnsupported -> "로컬보이스 미지원"
                             liveProvider == Provider.GEMINI -> {
                                 val normalized = normalizeGeminiVoiceId(activeLiveVoice)
                                 if (normalized.isEmpty()) {
@@ -711,6 +721,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                             }
                         }
                         val liveVoiceSub = when {
+                            isLocalLiveVoice(activeLiveVoice) && liveLocalUnsupported -> ""
                             liveProvider == Provider.GEMINI -> {
                                 val normalized = normalizeGeminiVoiceId(activeLiveVoice)
                                 val rawTrim = activeLiveVoice.trim()
@@ -788,7 +799,17 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                         )
                     } else null,
                     if (trProvider != null) row {
+                        val trRowCtx = androidx.compose.ui.platform.LocalContext.current
+                        val trAudioOnly = remember(trRowCtx, sheet) { readAudioOnlyLiveModels(trRowCtx) }
+                        val trLocalUnsupported = isLocalLiveVoiceUnsupported(
+                            provider = trProvider,
+                            model = activeTranslateModel,
+                            isTranslate = true,
+                            offlineStt = config.translateOfflineStt,
+                            extraAudioOnly = trAudioOnly,
+                        )
                         val trVoiceValue = when {
+                            isLocalLiveVoice(activeTranslateVoice) && trLocalUnsupported -> "로컬보이스 미지원"
                             isLocalLiveVoice(activeTranslateVoice) -> "로컬 오프라인 TTS (1.25x)"
                             trProvider == Provider.GEMINI -> {
                                 val normalized = normalizeGeminiVoiceId(activeTranslateVoice)
@@ -807,6 +828,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                             }
                         }
                         val trVoiceSub = when {
+                            isLocalLiveVoice(activeTranslateVoice) && trLocalUnsupported -> ""
                             isLocalLiveVoice(activeTranslateVoice) ->
                                 "로컬 오프라인 TTS 사용 (1.25x 빠른 통역) · 탭해서 변경"
                             activeTranslateVoice.trim().isEmpty() ->
@@ -1685,9 +1707,12 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                         liveVoice = activeLiveVoice,
                     )
                 } else config
+                val liveSheetCtx = androidx.compose.ui.platform.LocalContext.current
+                val liveSheetAudioOnly = remember(liveSheetCtx, sheet) { readAudioOnlyLiveModels(liveSheetCtx) }
                 LiveVoiceSheet(
                     config = sheetCfg,
                     provider = liveProvider,
+                    extraAudioOnly = liveSheetAudioOnly,
                     onPick = { name ->
                         model.store.update { if (isFreeProfile) it.copy(freeLiveVoice = name) else it.copy(liveVoice = name) }
                     },
@@ -1773,9 +1798,13 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                     liveModel = activeTranslateModel,
                     liveVoice = activeTranslateVoice,
                 )
+                val trSheetCtx = androidx.compose.ui.platform.LocalContext.current
+                val trSheetAudioOnly = remember(trSheetCtx, sheet) { readAudioOnlyLiveModels(trSheetCtx) }
                 LiveVoiceSheet(
                     config = trCfg,
                     provider = trProvider,
+                    isTranslate = true,
+                    extraAudioOnly = trSheetAudioOnly,
                     onPick = { name ->
                         model.store.update { if (isFreeProfile) it.copy(freeTranslateVoice = name) else it.copy(translateVoice = name) }
                     },
@@ -2307,11 +2336,17 @@ private fun VoiceSheet(config: AssistantConfig, onPick: (String) -> Unit, onDism
 }
 
 @Composable
+private fun readAudioOnlyLiveModels(context: android.content.Context): Set<String> =
+    context.getSharedPreferences("live_ai", android.content.Context.MODE_PRIVATE)
+        .getStringSet("audio_only_models", null).orEmpty().toSet()
+
 private fun LiveVoiceSheet(
     config: AssistantConfig,
     provider: Provider,
     onPick: (String) -> Unit,
     onDismiss: () -> Unit,
+    isTranslate: Boolean = false,
+    extraAudioOnly: Set<String> = emptySet(),
 ) {
     val title = stringResource(R.string.meta_ai_live_ai) + " · " + stringResource(R.string.ai_tts_voice)
     val isGemini = provider == Provider.GEMINI
@@ -2331,6 +2366,13 @@ private fun LiveVoiceSheet(
         "현재 설정: ${it.name} · ${LocalTtsCatalog.voiceLabel(it, config.localTtsVoice)}"
     } ?: "설치된 오프라인 모델 없음 (음성 설정에서 다운로드)"
     val isLocalSelected = isLocalLiveVoice(config.liveVoice)
+    val isLocalUnsupported = isLocalLiveVoiceUnsupported(
+        provider = provider,
+        model = config.liveModel,
+        isTranslate = isTranslate,
+        offlineStt = config.translateOfflineStt,
+        extraAudioOnly = extraAudioOnly,
+    )
 
     DisposableEffect(Unit) {
         onDispose { previewJob?.cancel() }
@@ -2457,8 +2499,8 @@ private fun LiveVoiceSheet(
                 if (needle.isEmpty()) {
                     item(key = "live_local") {
                         VoicePreviewRow(
-                            name = "로컬 오프라인 TTS (빠른 응답)",
-                            detail = localVoiceDetail,
+                            name = if (isLocalUnsupported) "로컬보이스 미지원" else "로컬 오프라인 TTS (빠른 응답)",
+                            detail = if (isLocalUnsupported) null else localVoiceDetail,
                             selected = isLocalSelected,
                             playing = previewing == LIVE_VOICE_LOCAL,
                             onPreview = {

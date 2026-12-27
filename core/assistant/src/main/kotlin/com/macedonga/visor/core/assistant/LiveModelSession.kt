@@ -235,6 +235,7 @@ internal class LiveModelSession(
         if (expectWs != null && ws !== expectWs) return false
         val modelId = "models/" + model.removePrefix("models/")
         textModalityUnsupported += modelId
+        markAudioOnlyLiveModel(modelId)
         onAudioOnlyModelDetected?.invoke(modelId)
         sentTextModality = false
         resumptionHandle = null
@@ -979,9 +980,10 @@ internal class LiveModelSession(
     private fun sendGeminiSetup(socket: WebSocket) {
         val modelId = "models/" + model.removePrefix("models/")
         val isLiveTranslate = "translate" in modelId.lowercase()
-        val isKnownAudioOnly = modelId in textModalityUnsupported ||
-            modelId.contains("native-audio", ignoreCase = true) ||
-            modelId.equals("models/gemini-4-live", ignoreCase = true)
+        val isKnownAudioOnly = isAudioOnlyGeminiLiveModel(
+            modelId,
+            synchronized(textModalityUnsupported) { textModalityUnsupported.toSet() },
+        )
         val useTextOnly = useLocalTts && !isLiveTranslate && !isKnownAudioOnly
         sentTextModality = useTextOnly
         val genConfig = JSONObject().put("responseModalities", JSONArray().put(if (useTextOnly) "TEXT" else "AUDIO"))
@@ -2110,7 +2112,10 @@ internal class LiveModelSession(
         @Volatile internal var onAudioOnlyModelDetected: ((String) -> Unit)? = null
 
         internal fun seedAudioOnlyModels(models: Set<String>) {
-            if (models.isNotEmpty()) textModalityUnsupported.addAll(models)
+            if (models.isNotEmpty()) {
+                textModalityUnsupported.addAll(models)
+                seedAudioOnlyLiveModels(models)
+            }
         }
         const val GEMINI_WS_URL =
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
