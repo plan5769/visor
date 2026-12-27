@@ -5572,7 +5572,7 @@ class Assistant(
         complete: Boolean, listen: Boolean, card: String?, diaryTurnId: String, turnToken: Long, isLive: Boolean,
     ): Long {
         val c = store.config.value
-        val chunks = splitSpeechChunks(text, maxLen = 90, splitFirst = true)
+        val chunks = splitSpeechChunks(text, maxLen = 110, splitFirst = false)
         if (chunks.isEmpty()) return 0L
         val pcmChannel = Channel<kotlin.Result<SpeechPcm>>(Channel.UNLIMITED)
         val producer = scope.launch(Dispatchers.Default) {
@@ -5596,9 +5596,15 @@ class Assistant(
             val firstPcm = firstRes.getOrThrow()
             if (chunks.size == 1) {
                 val encStartMs = System.currentTimeMillis()
-                val packets = voice.encode(firstPcm)
+                val paddedPcm = if (firstPcm.rate > 0) {
+                    val leadPad = ShortArray((firstPcm.rate * 120) / 1000)
+                    SpeechPcm(leadPad + firstPcm.samples, firstPcm.rate, firstPcm.gainStats, firstPcm.synthStats)
+                } else {
+                    firstPcm
+                }
+                val packets = voice.encode(paddedPcm)
                 val encMs = System.currentTimeMillis() - encStartMs
-                say("Speech: ${text.length} characters from local ${c.localTtsModel.ifBlank { "auto" }} (sid=${c.localTtsVoice.ifBlank { "0" }}, ${firstPcm.synthStats}, encMs=$encMs)")
+                say("Speech: ${text.length} characters from local ${c.localTtsModel.ifBlank { "auto" }} (sid=${c.localTtsVoice.ifBlank { "0" }}, ${firstPcm.synthStats}, ${firstPcm.gainStats}, encMs=$encMs)")
                 stream(l, interaction, transcript, text, packets, complete, listen, card, diaryTurnId, turnToken, isLive)
                 return packets.sumOf { it.durationUs } / 1000
             }
@@ -5631,7 +5637,7 @@ class Assistant(
                 l.lastAnswerAsked = listen && ASKS.containsMatchIn(text)
                 var firstFrameSent = false
                 val pendingPackets = ArrayDeque<OpusPacket>()
-                val spacer = ShortArray((firstPcm.rate * 90) / 1000)
+                val spacer = ShortArray((firstPcm.rate * 40) / 1000)
                 suspend fun flushPairs(flushAll: Boolean) {
                     while (pendingPackets.size >= 2 || (flushAll && pendingPackets.isNotEmpty())) {
                         check(interaction !in l.partnerTurns || (link === l && l.partnerCanAnswer(interaction))) { "The glasses closed this 3p turn during playback" }
@@ -5652,7 +5658,7 @@ class Assistant(
                 }
                 mux.send(s0, header, messageType = MT_STREAM_HEADER); headerSent = true
                 setPhase(l, AssistantPhase.SPEAKING)
-                say("Speech: streaming ${text.length} characters (${chunks.size} chunks) from local ${c.localTtsModel.ifBlank { "auto" }} (sid=${c.localTtsVoice.ifBlank { "0" }}, ${firstPcm.synthStats})")
+                say("Speech: streaming ${text.length} characters (${chunks.size} chunks) from local ${c.localTtsModel.ifBlank { "auto" }} (sid=${c.localTtsVoice.ifBlank { "0" }}, ${firstPcm.synthStats}, ${firstPcm.gainStats})")
                 val localRefTag = "local-${c.localTtsModel.ifBlank { "auto" }}"
                 recordReferenceTtsRms(firstPcm.samples, firstPcm.rate, localRefTag)
                 if (firstPcm.rate > 0) pendingPackets.addAll(encoder.encode(ShortArray(firstPcm.rate * 120 / 1000)))

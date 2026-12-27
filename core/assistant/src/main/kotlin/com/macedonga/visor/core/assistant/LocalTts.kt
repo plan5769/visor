@@ -144,6 +144,35 @@ internal fun parseLocalSpeakerId(voiceId: String, speakerCount: Int): Int {
     return voiceId.trim().toIntOrNull()?.coerceIn(0, maxSid) ?: 0
 }
 
+internal fun sanitizeLocalTtsText(raw: String): String {
+    var t = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFC)
+    val sb = StringBuilder(t.length)
+    var i = 0
+    while (i < t.length) {
+        val cp = t.codePointAt(i)
+        i += Character.charCount(cp)
+        val drop = cp == 0x200B || cp == 0x200C || cp == 0x200D || cp == 0xFEFF || cp == 0x00AD ||
+            (cp in 0x1F000..0x1FAFF) || (cp in 0x2600..0x27BF) ||
+            (Character.isISOControl(cp) && cp != '\n'.code && cp != '\r'.code && cp != '\t'.code)
+        if (!drop) sb.appendCodePoint(cp)
+    }
+    t = sb.toString()
+    t = t.replace(Regex("[`*_~]+"), "")
+    t = t.replace(Regex("(?m)^\\s*(?:#{1,6}|[-•>])\\s+"), "")
+    t = t.replace(Regex("[|<>]"), " ")
+    t = t.replace(Regex("(?:\\.{2,}|…+|·+|•+)"), ", ")
+    t = t.replace(Regex("\\s*[\\r\\n\\t]+\\s*"), " ")
+    t = t.replace(Regex("\\s+"), " ").trim()
+    t = t.replace(Regex("\\s+([,.?!])"), "$1")
+    t = t.replace(Regex(",\\s*,+"), ",")
+    t = t.replace(Regex("^[,;:…\\s\\-]+"), "").trim()
+    t = t.replace(Regex("[,;:\\s]+$"), "").trim()
+    if (t.isNotEmpty() && t.last() !in ".!?。？！") {
+        t += "."
+    }
+    return t
+}
+
 internal fun applyPitchShift(samples: FloatArray, pitch: Float): FloatArray {
     if (samples.size < 4 || pitch in 0.99f..1.01f) return samples
     val p = pitch.coerceIn(0.88f, 1.12f).toDouble()
@@ -371,7 +400,7 @@ object LocalTtsManager {
         numStepsOverride: Int = 0,
         pitchMultiplier: Float = 1.0f,
     ): SpeechPcm {
-        val cleanText = text.trim()
+        val cleanText = sanitizeLocalTtsText(text)
         if (cleanText.isEmpty()) throw SpeechError("읽을 텍스트가 비어 있습니다")
         val app = context.applicationContext
         val requested = LocalTtsCatalog.find(modelId)
@@ -414,7 +443,7 @@ object LocalTtsManager {
                                 this.extra = mapOf(
                                     "lang" to pack.defaultLang,
                                     "num_steps" to effectiveSteps.toString(),
-                                    "silence_duration" to "0.3",
+                                    "silence_duration" to "0.18",
                                 )
                             }
                             engine.generateWithConfig(cleanText, genConfig)
@@ -429,7 +458,7 @@ object LocalTtsManager {
                 }
                 coroutineContext.ensureActive()
                 val genMs = System.currentTimeMillis() - genStartMs
-                lastSynthStats = "cache=miss reloaded=$reloaded lockMs=${waitDoneMs - synthEnterMs} loadMs=$loadMs genMs=$genMs steps=$effectiveSteps len=${cleanText.length}"
+                lastSynthStats = "cache=miss pack=${pack.id} sid=$sid spd=${String.format(Locale.US, "%.2f", effectiveSpeed)} pitch=${String.format(Locale.US, "%.2f", safePitch)} reloaded=$reloaded lockMs=${waitDoneMs - synthEnterMs} loadMs=$loadMs genMs=$genMs steps=$effectiveSteps len=${cleanText.length}"
                 val samples = audio.samples
                 if (samples.isEmpty()) {
                     val dir = packDir(app, pack.id)
@@ -448,7 +477,7 @@ object LocalTtsManager {
                     )
                 }
                 val rate = audio.sampleRate.takeIf { it > 0 } ?: 44_100
-                SpeechPcm(applySoftTail(floatToPcm16(normalizeForGlasses(applyPitchShift(samples, safePitch))), rate), rate).also { pcm ->
+                SpeechPcm(applySoftTail(floatToPcm16(normalizeForGlasses(applyPitchShift(samples, safePitch))), rate), rate, gainStats = lastGainStats, synthStats = lastSynthStats).also { pcm ->
                     if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] = pcm }
                 }
             }
@@ -472,7 +501,7 @@ object LocalTtsManager {
             val gain = (fadeSamples - 1 - i).toFloat() / fadeSamples.toFloat()
             pcm[start + i] = (pcm[start + i] * gain).toInt().toShort()
         }
-        val padSamples = (rate * 160 / 1000).coerceAtLeast(0)
+        val padSamples = (rate * 40 / 1000).coerceAtLeast(0)
         return pcm.copyOf(pcm.size + padSamples)
     }
 
