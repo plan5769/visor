@@ -1801,9 +1801,39 @@ internal class LiveModelSession(
         }
     }
 
+    private suspend fun currentTurnUserTextForTool(name: String): String {
+        fun read(): String = synchronized(stateLock) {
+            val cur = currentTurn
+            if (cur != null && !cur.done) cur.question.toString().trim() else ""
+        }
+        var text = read()
+        if (!toolset.shouldWaitForTranscript(name, text)) return text
+        val deadline = System.currentTimeMillis() + 500L
+        var lastLen = text.length
+        var lastGrowAt = System.currentTimeMillis()
+        while (System.currentTimeMillis() < deadline && !closed.get()) {
+            kotlinx.coroutines.delay(50L)
+            val next = read()
+            text = next
+            if (!toolset.shouldWaitForTranscript(name, text)) return text
+            val now = System.currentTimeMillis()
+            if (next.length > lastLen) {
+                lastLen = next.length
+                lastGrowAt = now
+            } else if (next.isNotEmpty() && now - lastGrowAt >= 200L) {
+                return text
+            }
+        }
+        return text
+    }
+
     private suspend fun runToolAndRecord(name: String, args: JSONObject): LiveToolOutcome {
+        val userText = currentTurnUserTextForTool(name)
         val latest = if (vision) runCatching { frameProvider() }.getOrNull()?.also { latestFrame = it } ?: latestFrame else null
-        val outcome = toolset.call(name, args, latest)
+        val outcome = toolset.call(name, args, latest, userText)
+        if (outcome.result.isError && outcome.result.text.startsWith("[GUARD_BLOCKED]")) {
+            playout.note("Live AI guard: blocked $name userText=\"${userText.take(60)}\"")
+        }
         synchronized(stateLock) {
             val turn = ensureTurnLocked()
             if (outcome.photo != null) turn.photo = outcome.photo

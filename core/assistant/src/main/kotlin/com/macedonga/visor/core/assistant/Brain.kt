@@ -86,7 +86,8 @@ internal class LiveToolset(
     val instructions: String,
     val openAiTools: JSONArray,
     val geminiDeclarations: JSONArray,
-    val call: suspend (name: String, input: JSONObject, latestFrame: ByteArray?) -> LiveToolOutcome,
+    val shouldWaitForTranscript: (name: String, userText: String) -> Boolean = { _, _ -> false },
+    val call: suspend (name: String, input: JSONObject, latestFrame: ByteArray?, userText: String) -> LiveToolOutcome,
 )
 
 /**
@@ -112,6 +113,7 @@ private class Turn(
     var toolsRan = false
     var webSearchCount = 0
     var userText: String = ""
+    var requireTranscriptForGuardedTools: Boolean = false
 }
 
 /**
@@ -363,6 +365,7 @@ class Brain(
             Toolbox(emptyList(), "")
         }
         val turn = Turn(box, image, glasses?.described(), canEnd, capturePhoto, cameraAction, appTools.tools(), synthesis = isSynthesis)
+        turn.userText = localQuestion
         val baseSystem = (if (audience == Audience.PHONE) PHONE_PROMPT else SYSTEM_PROMPT) +
             (if (audience == Audience.GLASSES) " The glasses are set to ${locale.getDisplayLanguage(Locale.ENGLISH)}." else "") +
             (if (isSynthesis) SYNTHESIS_PROMPT else "") +
@@ -531,10 +534,12 @@ class Brain(
     ): LiveToolset = withContext(Dispatchers.IO) {
         if (!includeTools) {
             val emptyBox = Toolbox(emptyList(), "")
-            return@withContext LiveToolset(note, JSONArray(), JSONArray()) { rawName, input, latestFrame ->
+            return@withContext LiveToolset(note, JSONArray(), JSONArray()) { rawName, input, latestFrame, userText ->
                 withContext(Dispatchers.IO) {
                     val name = rawName.removePrefix("$NAMESPACE.").removePrefix("${NAMESPACE}__")
                     val turn = Turn(emptyBox, photo = latestFrame, glasses = null, capturePhoto = null, cameraAction = null, apps = emptyList())
+                    turn.userText = userText
+                    turn.requireTranscriptForGuardedTools = true
                     val out = runTool(name, input, turn)
                     LiveToolOutcome(out, null, emptyList(), emptyList())
                 }
@@ -684,7 +689,15 @@ class Brain(
                     .apply { geminiSchema(JSONObject(clockSchema.toString()))?.let { put("parameters", it) } },
             )
         }
-        LiveToolset(system, openAi, gemini) { rawName, input, latestFrame ->
+        LiveToolset(
+            system,
+            openAi,
+            gemini,
+            shouldWaitForTranscript = { rawName, text ->
+                val normName = rawName.removePrefix("$NAMESPACE.").removePrefix("${NAMESPACE}__")
+                needsTranscriptWait(normName, box.find(normName)?.tool?.name, text)
+            },
+        ) { rawName, input, latestFrame, userText ->
             withContext(Dispatchers.IO) {
                 val name = rawName.removePrefix("$NAMESPACE.").removePrefix("${NAMESPACE}__")
                 if (name == "set_camera_resolution" && setCameraResolution != null) {
@@ -718,6 +731,8 @@ class Brain(
                     )
                 }
                 val turn = Turn(box, photo = latestFrame, glasses = described, capturePhoto = capturePhoto, cameraAction = cameraAction, apps = apps)
+                turn.userText = userText
+                turn.requireTranscriptForGuardedTools = true
                 turn.appNames.putAll(seed.appNames)
                 val out = runTool(name, input, turn)
                 LiveToolOutcome(out, if (name == PHOTO_TOOL && !out.isError) turn.photo else null, turn.remembered, turn.actions)
@@ -947,25 +962,51 @@ class Brain(
                 " Memory: " + known.joinToString(" ") { "[${it.id}] ${it.text.take(70)}" }.take(350)
     }
 
+    private fun isSaveMemoTool(name: String, mcpToolName: String?): Boolean =
+        name == "save_memo" || name.endsWith("__save_memo") || mcpToolName == "save_memo"
+
+    private fun isNavStartTool(name: String, glassesToolShort: String): Boolean =
+        name == "start_navigation" || name == "navigateTo" ||
+            glassesToolShort == "navigateTo" || name.endsWith("navigateTo")
+
+    private fun isPhotoCaptureTool(name: String, glassesToolShort: String): Boolean =
+        name == "take_photo" || name == "camera_capture" ||
+            glassesToolShort == "camera_capture" || name.endsWith("camera_capture")
+
+    private fun needsTranscriptWait(name: String, mcpToolName: String?, rawUserText: String): Boolean {
+        val isSaveMemo = isSaveMemoTool(name, mcpToolName)
+        val isNavStart = isNavStartTool(name, name)
+        val isPhotoCapture = isPhotoCaptureTool(name, name)
+        if (!isSaveMemo && !isNavStart && !isPhotoCapture) return false
+        val q = rawUserText.trim()
+        if (q.isEmpty()) return true
+        return (isSaveMemo && !SAVE_MEMO_INTENT_RX.containsMatchIn(q)) ||
+            (isNavStart && !NAV_START_INTENT_RX.containsMatchIn(q)) ||
+            (isPhotoCapture && !PHOTO_CAPTURE_INTENT_RX.containsMatchIn(q))
+    }
+
     private fun toolIntentBlockReason(
         name: String,
         mcpToolName: String?,
         glassesToolShort: String,
         rawUserText: String,
+        requireTranscript: Boolean = false,
     ): String? {
+        val isSaveMemo = isSaveMemoTool(name, mcpToolName)
+        val isNavStart = isNavStartTool(name, glassesToolShort)
+        val isPhotoCapture = isPhotoCaptureTool(name, glassesToolShort)
+        if (!isSaveMemo && !isNavStart && !isPhotoCapture) return null
         val q = rawUserText.trim()
-        if (q.isEmpty() || q == AUDIO_TURN_TEXT) return null
-        val isSaveMemo = name == "save_memo" || name.endsWith("__save_memo") || mcpToolName == "save_memo"
+        if (q.isEmpty() || q == AUDIO_TURN_TEXT) {
+            if (!requireTranscript) return null
+            return "no clear request for $name was transcribed in this turn. Do NOT execute it; briefly ask the wearer to confirm or repeat clearly."
+        }
         if (isSaveMemo && !SAVE_MEMO_INTENT_RX.containsMatchIn(q)) {
             return "the wearer did not ask to save a memo in this turn. Do NOT save anything and do NOT reply '저장했습니다.'. Answer the wearer's question normally."
         }
-        val isNavStart = name == "start_navigation" || name == "navigateTo" ||
-            glassesToolShort == "navigateTo" || name.endsWith("navigateTo")
         if (isNavStart && !NAV_START_INTENT_RX.containsMatchIn(q)) {
             return "the wearer did not ask to start navigation in this turn. Do NOT start navigation. Answer the wearer's question normally."
         }
-        val isPhotoCapture = name == "take_photo" || name == "camera_capture" ||
-            glassesToolShort == "camera_capture" || name.endsWith("camera_capture")
         if (isPhotoCapture && !PHOTO_CAPTURE_INTENT_RX.containsMatchIn(q)) {
             return "the wearer did not ask to take or save a photo in this turn. Do NOT capture a photo. Answer the wearer's question normally."
         }
@@ -976,7 +1017,7 @@ class Brain(
     private suspend fun runTool(name: String, input: JSONObject, turn: Turn): ToolResult {
         val mcpToolName = turn.box.find(name)?.tool?.name
         val glassesToolShort = turn.glasses?.tools?.find { it.short == name }?.short ?: name
-        toolIntentBlockReason(name, mcpToolName, glassesToolShort, turn.userText)?.let { reason ->
+        toolIntentBlockReason(name, mcpToolName, glassesToolShort, turn.userText, turn.requireTranscriptForGuardedTools)?.let { reason ->
             onUsage?.invoke("Brain guard: blocked $name ($reason)")
             return ToolResult("$GUARD_BLOCK_PREFIX $reason", true)
         }
