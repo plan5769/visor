@@ -3,6 +3,7 @@ package com.macedonga.visor.core.assistant
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LocalTtsTest {
@@ -53,5 +54,44 @@ class LocalTtsTest {
         assertEquals("화자 1 (SID 0)", LocalTtsCatalog.voiceLabel(supertonic, "0"))
         assertEquals("화자 3 (SID 2)", LocalTtsCatalog.voiceLabel(supertonic, "2"))
         assertEquals("KSS 한국어 여성 (SID 0)", LocalTtsCatalog.voiceLabel(mimic3, "5"))
+    }
+
+    @Test
+    fun supertonicDefaultStepsAtLeastFive() {
+        for (id in listOf("supertonic-3-int8", "supertonic-2-int8")) {
+            val pack = LocalTtsCatalog.find(id)!!
+            assertTrue("$id defaultNumSteps must stay >= 5, got ${pack.defaultNumSteps}", pack.defaultNumSteps >= 5)
+        }
+    }
+
+    @Test
+    fun supertonicSentenceSplitPreservesPreviewAndNumberedHeadlines() {
+        assertEquals(
+            listOf(
+                "안녕하세요.",
+                "바이저 스마트 안경 한국어 음성 미리듣기입니다.",
+                "지금 목소리가 자연스럽게 들리시나요?",
+            ),
+            splitSupertonicSentences("안녕하세요. 바이저 스마트 안경 한국어 음성 미리듣기입니다. 지금 목소리가 자연스럽게 들리시나요?"),
+        )
+        assertEquals(
+            listOf("1. 첫 번째 안내입니다.", "2. 두 번째 안내입니다."),
+            splitSupertonicSentences("1. 첫 번째 안내입니다. 2. 두 번째 안내입니다."),
+        )
+    }
+
+    @Test
+    fun joinSentenceFloatsAddsSilenceGapAndFadesBoundaries() {
+        val a = FloatArray(1000) { 0.5f }
+        val b = FloatArray(1000) { 0.5f }
+        val joined = joinSentenceFloats(listOf(a, b), rate = 1000, gapMs = 100)
+        assertEquals(2100, joined.size)
+        assertEquals(0f, joined[0], 0.0001f)
+        assertEquals(0.5f, joined[500], 0.0001f)
+        assertEquals(0f, joined[999], 0.0001f)
+        for (i in 1000 until 1100) assertEquals(0f, joined[i], 0.0001f)
+        assertEquals(0f, joined[1100], 0.0001f)
+        assertEquals(0.5f, joined[1600], 0.0001f)
+        assertEquals(0f, joined[2099], 0.0001f)
     }
 }
