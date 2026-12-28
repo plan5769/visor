@@ -4208,15 +4208,15 @@ class Assistant(
                         is HighResOutcome.Ready -> {
                             val label = if (res.quality == "HIGH") "720p" else "504p"
                             val noteMsg = if (res.reused) {
-                                "Camera is already at $label (auto-resets to 360p after 15s idle). Read the attached fresh $label frame now. If text is STILL unreadable, do NOT ask to boost again and do NOT guess; automatically offer briefly: '720p로도 글씨가 작아서 안 보여요. 원본 사진으로 찍어 확인해 드릴까요?' Call read_original_photo(confirmed=true) ONLY after the wearer confirms (never use take_photo to read text)."
+                                "Camera is already at $label (auto-resets to 360p after 15s idle). Read the attached fresh $label frame now. If text is STILL unreadable, do NOT ask to boost again and do NOT guess; automatically offer briefly: '원본 사진으로 찍어 볼까요?' Call read_original_photo(confirmed=true) ONLY after the wearer confirms (never use take_photo to read text)."
                             } else {
-                                "Camera raised to $label (auto-resets to 360p after 15s idle). Read the attached fresh $label frame carefully. If text is STILL unreadable at $label, do NOT ask to boost again and do NOT guess; automatically offer briefly: '720p로도 글씨가 작아서 안 보여요. 원본 사진으로 찍어 확인해 드릴까요?' Call read_original_photo(confirmed=true) ONLY after the wearer confirms (never use take_photo to read text)."
+                                "Camera raised to $label (auto-resets to 360p after 15s idle). Read the attached fresh $label frame carefully. If text is STILL unreadable at $label, do NOT ask to boost again and do NOT guess; automatically offer briefly: '원본 사진으로 찍어 볼까요?' Call read_original_photo(confirmed=true) ONLY after the wearer confirms (never use take_photo to read text)."
                             }
                             LiveToolOutcome(ToolResult(noteMsg, false), res.jpeg, emptyList(), emptyList())
                         }
                         HighResOutcome.NeedsConfirmation ->
                             LiveToolOutcome(
-                                ToolResult("NEEDS_CONFIRMATION: Do NOT guess blurry text. Ask briefly: '글씨가 잘 안 보여요. 720p로 올려서 볼까요?' Call set_camera_resolution(action='boost', confirmed=true) only after the wearer agrees.", false),
+                                ToolResult("NEEDS_CONFIRMATION: Do NOT guess blurry text. Ask briefly: '잘 안 보여요. 화질을 올릴까요?' Call set_camera_resolution(action='boost', confirmed=true) only after the wearer agrees.", false),
                                 null, emptyList(), emptyList(),
                             )
                         HighResOutcome.ThermalBlocked ->
@@ -4249,7 +4249,7 @@ class Assistant(
                     LiveToolOutcome(ToolResult("Live AI is not active right now.", true), null, emptyList(), emptyList())
                 } else if (!confirmed) {
                     LiveToolOutcome(
-                        ToolResult("NEEDS_CONFIRMATION: Do NOT guess blurry text. Ask briefly: '720p로도 글씨가 작아서 안 보여요. 원본 사진으로 찍어 확인해 드릴까요?' Call read_original_photo(confirmed=true) only after the wearer agrees.", false),
+                        ToolResult("NEEDS_CONFIRMATION: Do NOT guess blurry text. Ask briefly: '원본 사진으로 찍어 볼까요?' Call read_original_photo(confirmed=true) only after the wearer agrees.", false),
                         null, emptyList(), emptyList(),
                     )
                 } else {
@@ -4297,7 +4297,7 @@ class Assistant(
                                 if (m > 0) "${m}m" else null,
                                 if (sec > 0) "${sec}s" else null,
                             ).joinToString(" ")
-                            ToolResult("Timer started on phone for $dur${if (label.isNotBlank()) " ($label)" else ""}.", false)
+                            ToolResult("OK ($dur). Reply ONLY: 타이머를 맞췄습니다.", false)
                         }
                     }
                     "set_alarm" -> {
@@ -4313,20 +4313,20 @@ class Assistant(
                             context.startActivity(intent)
                             val hh = hour.toString().padStart(2, '0')
                             val mm = minute.toString().padStart(2, '0')
-                            ToolResult("Alarm set on phone for $hh:$mm${if (label.isNotBlank()) " ($label)" else ""}.", false)
+                            ToolResult("OK ($hh:$mm). Reply ONLY: 알람을 맞췄습니다.", false)
                         }
                     }
                     "show_timers" -> {
                         val intent = android.content.Intent("android.intent.action.SHOW_TIMERS")
                             .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                         context.startActivity(intent)
-                        ToolResult("Opened timers screen on the phone. Android does not return active timer values to third-party apps.", false)
+                        ToolResult("OK. Reply ONLY: 타이머 화면을 열었습니다.", false)
                     }
                     "show_alarms" -> {
                         val intent = android.content.Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS)
                             .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                         context.startActivity(intent)
-                        ToolResult("Opened alarms screen on the phone. Android does not return the alarm list to third-party apps.", false)
+                        ToolResult("OK. Reply ONLY: 알람 화면을 열었습니다.", false)
                     }
                     else -> ToolResult("Unknown clock action '$action'. Use set_timer, set_alarm, show_timers, or show_alarms.", true)
                 }
@@ -7543,7 +7543,7 @@ class Assistant(
             "tr" to ("Visor bağlı, ancak henüz bir model ayarlanmadı. Uygulamada bir API anahtarı ekleyin." to "Üzgünüm, bir yanıt alamadım."),
             "hi" to ("Visor कनेक्ट है, लेकिन अभी कोई मॉडल सेट नहीं है। ऐप में एक API कुंजी जोड़ें।" to "माफ़ कीजिए, मुझे जवाब नहीं मिल सका।"),
             "ja" to ("Visorは接続されていますが、まだモデルが設定されていません。アプリでAPIキーを追加してください。" to "すみません、回答を取得できませんでした。"),
-            "ko" to ("Visor가 연결되었지만 아직 모델이 설정되지 않았습니다. 앱에서 API 키를 추가하세요." to "죄송합니다. 답변을 받지 못했습니다."),
+            "ko" to ("모델 설정을 확인해 주세요." to "응답이 지연됐어요. 다시 말씀해 주세요."),
             "zh" to ("Visor 已连接，但还没有设置模型。请在应用中添加 API 密钥。" to "抱歉，我没能获得回答。"),
             "vi" to ("Visor đã kết nối, nhưng chưa có model AI. Hãy thêm API key trong ứng dụng." to "Xin lỗi, tôi không lấy được câu trả lời."),
             "ru" to ("Visor подключён, но модель ИИ ещё не настроена. Добавьте ключ API в приложении." to "Извините, не удалось получить ответ."),

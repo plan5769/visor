@@ -254,7 +254,7 @@ class Brain(
                 (if (audience == Audience.GLASSES) " The glasses are set to ${locale.getDisplayLanguage(Locale.ENGLISH)}." else "") +
                 (if (note.isNotBlank()) " $note" else "") +
                 (if (cFast.instructions.isNotBlank()) " " + cFast.instructions.take(300) else "") +
-                nowStamp + " Answer directly using web search in 1-2 short spoken sentences."
+                nowStamp + " Answer directly using web search in 1 short spoken sentence (under 40 Korean characters, polite 존댓말, core headline/fact only)."
             val fastTurn = Turn(Toolbox(emptyList(), ""), skipFunctions = true)
             onUsage?.invoke("Brain fast: search-only ${cFast.provider.name}/${cFast.answerModel} forced=${forcedTool != null}")
             val ans = try {
@@ -334,7 +334,7 @@ class Brain(
             val cFast = (if (byPhrase || baseCfg.routingMode == RoutingMode.OCI_EXTERNAL) baseCfg.ociConfig else null) ?: ready()
             val sumSys = (if (audience == Audience.PHONE) PHONE_PROMPT else SYSTEM_PROMPT) +
                 (if (audience == Audience.GLASSES) " The glasses are set to ${locale.getDisplayLanguage(Locale.ENGLISH)}." else "") +
-                nowStamp + " Answer in 1-2 short natural spoken sentences using only the weather data provided."
+                nowStamp + " Answer in 1 short spoken sentence (under 35 Korean characters, polite 존댓말, temperature and condition only) using only the weather data provided."
             val sumAns = (try {
                 ask(cFast, sumSys, emptyList(), "$localQuestion\nWeather data: ${out.text}", null, null, fastTokens, false, Turn(Toolbox(emptyList(), ""), skipFunctions = true), turnDeadlineMs, onTextDelta = onTextDelta, onStreamReset = onStreamReset)
             } catch (cancel: CancellationException) {
@@ -556,16 +556,16 @@ class Brain(
         val hasSaveMemo = allSpecs.any { box.find(it.first)?.tool?.name == "save_memo" }
         val manageScheduleTool = allSpecs.firstOrNull { box.find(it.first)?.tool?.name == "manage_schedule" }?.first
         val replyLang = if (locale.language == "ko") "Korean" else locale.getDisplayLanguage(Locale.ENGLISH).ifBlank { "Korean" }
-        val system = "You are Visor on smart glasses. Reply in $replyLang in 1-2 short spoken sentences unless asked for detail (in Korean, always use polite Korean (존댓말, '-요'/'-습니다') and never 반말). " +
+        val system = "You are Visor on smart glasses. Reply in $replyLang in 1 short spoken sentence under 40 Korean characters unless asked for detail (always polite 존댓말 '-요'/'-습니다', never 반말). For completed actions (save/delete/timer/alarm/schedule/media), confirm in 1-3 words only (e.g. '저장했습니다.', '타이머를 맞췄습니다.'). " +
             "Now: ${ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ENGLISH))}. " +
             "Call location for current address/coordinates, get_route for travel time or distance from here to any destination worldwide (leave origin empty for current GPS), start_navigation for turn-by-turn voice guidance, navigation_status for remaining time/next turn, and stop_navigation to end guidance. Invoke navigation/location tools silently without speaking a filler sentence first, then answer once after the result arrives. NEVER call location unprompted, and never say you lack location without calling the tool first. " +
             "When a tool call (such as location or weather) is needed, emit the tool call immediately without speaking an apology or filler first, wait for the tool result, and answer once clearly. Reuse any location or address already obtained in this session for follow-up questions about directions or nearby places. " +
             (if (capturePhoto != null) "When live video frames are already streaming from the glasses, answer visual questions directly from those frames and do NOT call look_at_view. Call look_at_view ONLY when no live video frames are streaming and the wearer asks to see, read, translate, or analyze what is in front of them; call it at most once per question. Call take_photo, record_video, or record_hyperlapse ONLY to save media without analysis. " else "") +
-            (if (setCameraResolution != null) "At default 360p, tiny or blurry text/numbers cannot be read reliably. NEVER guess unreadable text. Ask briefly '글씨가 잘 안 보여요. 720p로 올려서 볼까요?' (or call set_camera_resolution with action='boost', confirmed=false first), and call set_camera_resolution(action='boost', confirmed=true) ONLY after the wearer confirms or explicitly asks to raise resolution. When asked to reset/lower resolution, call set_camera_resolution(action='normal', confirmed=true). If already boosted to 720p/504p and text is STILL unreadable, do NOT ask to boost again and do NOT guess; automatically offer briefly '720p로도 글씨가 작아서 안 보여요. 원본 사진으로 찍어 확인해 드릴까요?' and call read_original_photo(confirmed=true) ONLY after the wearer confirms (never use take_photo to read text, because take_photo only saves without returning an image). Offer read_original_photo at most once per question. " else "") +
+            (if (setCameraResolution != null) "At default 360p, tiny or blurry text/numbers cannot be read reliably. NEVER guess unreadable text. Ask briefly '잘 안 보여요. 화질을 올릴까요?' (or call set_camera_resolution with action='boost', confirmed=false first), and call set_camera_resolution(action='boost', confirmed=true) ONLY after the wearer confirms or explicitly asks to raise resolution. When asked to reset/lower resolution, call set_camera_resolution(action='normal', confirmed=true). If already boosted to 720p/504p and text is STILL unreadable, do NOT ask to boost again and do NOT guess; automatically offer briefly '원본 사진으로 찍어 볼까요?' and call read_original_photo(confirmed=true) ONLY after the wearer confirms (never use take_photo to read text, because take_photo only saves without returning an image). Offer read_original_photo at most once per question. " else "") +
             (if (identifyPlace != null) "When the wearer asks what building, shop, or place they are looking at (e.g. '저 건물 뭐야', '여기 어디야'), read any visible signboard/building text in the current frame and call identify_place(sign_text=...) silently first, then cross-check the GPS address and nearby POI candidates against the visible facade/signage. Do NOT guess if GPS is coarse or candidates do not match. If signs look blurry or tiny, follow the confirm-gated 720p -> ev73 flow first and call identify_place again with the clearer sign_text. " else "") +
             (if (hasSaveMemo) "When asked to save a photo/view memo: (1) If readable text exists (if small text is blurry/tiny, follow the confirm-gated 720p -> ev73 flow first), organize ONLY the readable text (verbatim OCR, numbers, dates, prices, key items) in save_memo content and NEVER pad with surrounding scenery or background object descriptions. (2) If NO readable text exists (or text remains illegible), do NOT describe scenery or guess text; call location first (if not already known in this session) and save ONLY current location (address/coordinates) plus current date and time in content. After save_memo succeeds, reply ONLY '저장했습니다.' with no extra explanation. Use list_memos, search_memos, and delete_memo to manage memos. " else "") +
             "Use calendar for today's or upcoming schedule, play_media to start a specific song/artist/podcast (media_control only pauses/resumes/skips), now_playing for the current track, and phone_status for phone battery, charging, network, or ringer/DND state. " +
-            (if (checkPrice != null) "When asked for a product's price, lowest price, price comparison, or used/market rate (e.g. '이거 얼마야', '최저가 얼마', '중고 시세'), FIRST confirm the exact product name, model number, and capacity/option (use the confirm-gated 720p -> ev73 flow if blurry), then call check_price(query=..., kind='retail'|'used'|'market') silently before answering. Summarize concisely, note shipping/option/coupon variation, and never invent ungrounded numbers. " else "") +
+            (if (checkPrice != null) "When asked for a product's price, lowest price, price comparison, or used/market rate (e.g. '이거 얼마야', '최저가 얼마', '중고 시세'), FIRST confirm the exact product name, model number, and capacity/option (use the confirm-gated 720p -> ev73 flow if blurry), then call check_price(query=..., kind='retail'|'used'|'market') silently before answering. State ONLY the price range in 1 short sentence under 35 Korean characters without extra disclaimers, and never invent numbers. " else "") +
             (if (clockAction != null) "When asked to set a timer (e.g. '3분 타이머'), set an alarm (e.g. '내일 7시 알람'), or open timers/alarms, call clock(action='set_timer'|'set_alarm'|'show_timers'|'show_alarms', ...) immediately and never claim it is set without calling the tool. " else "") +
             (if (manageScheduleTool != null) "For persistent OCI alarms and schedules with Telegram reminders (list, add, toggle ON/OFF or done, delete — e.g. '내 일정 목록', '알람 삭제', '스케줄 등록'), call $manageScheduleTool(action='list'|'add_alarm'|'toggle_alarm'|'delete_alarm'|'add_schedule'|'toggle_schedule'|'delete_schedule', ...). For toggle/delete, call action='list' first to confirm the exact id if unknown. Use clock for immediate phone timers/ringing alarms, calendar for reading phone calendars, and $manageScheduleTool for OCI alarms/schedules with reminders. " else "") +
             "Never repeat generic greetings, speak unprompted fillers when no clear question was asked, or invent unrelated topics. If a question is unclear, briefly ask the wearer to repeat. " +
@@ -773,8 +773,8 @@ class Brain(
                 "Search current online retail lowest prices for '$cleanQuery lowest price'. Exclude mismatched capacities, accessories, refurbished/used listings unless requested. State the lowest price range and 2-4 notable retailers if found."
             }
         }
-        val sys = "You are a price research helper. Today is $today. Always use Google Search before answering. Reply in $replyLang in 2-3 short plain-text sentences (no markdown, no URLs). Never invent prices or sellers; if reliable current pricing is missing, say so plainly."
-        val prompt = "Product: $cleanQuery\nType: $normKind\n$kindGuide\nInclude a brief reminder that actual checkout price can vary by shipping, options, and coupons."
+        val sys = "You are a price research helper. Today is $today. Always use Google Search before answering. Reply in $replyLang in 1 short plain-text sentence (under 45 Korean characters, no markdown, no URLs) with only the verified price range. Never invent prices; if missing, say so briefly."
+        val prompt = "Product: $cleanQuery\nType: $normKind\n$kindGuide"
         val baseBody = JSONObject()
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
             .put("contents", JSONArray().put(geminiTurn("user", JSONArray().put(JSONObject().put("text", prompt)))))
@@ -896,7 +896,7 @@ class Brain(
         sb.appendLine("Result: $answer")
         if (sources.isNotEmpty()) sb.appendLine("Sources: ${sources.joinToString(", ")}")
         if (queries.isNotEmpty()) sb.appendLine("Search queries: ${queries.joinToString(", ").take(140)}")
-        sb.append("Guidance: Summarize in 1-2 short spoken sentences, note that actual cost varies by shipping/options/coupons, and never invent missing numbers.")
+        sb.append("Guidance: State ONLY the core price range in 1 short spoken sentence (under 35 Korean characters). Omit shipping/coupon disclaimers unless asked.")
         ToolResult(sb.toString().take(1500), false)
     }
 
@@ -1391,6 +1391,41 @@ class Brain(
      * the model's turns going back exactly as they came, with their thought signatures; an older model refuses the pair,
      * and answer() then asks without search.
      */
+    private fun fastToolAckKo(toolName: String, args: JSONObject, outText: String): String? {
+        val base = toolName.substringAfterLast("__")
+        return when (base) {
+            "save_memo" -> "저장했습니다."
+            "delete_memo" -> if (outText.contains("찾지 못")) null else "삭제했습니다."
+            "add_alarm" -> "알람을 등록했습니다."
+            "add_schedule" -> "일정을 등록했습니다."
+            "switch_assistant_model" -> "모델을 변경했습니다."
+            "manage_schedule" -> {
+                if (outText.startsWith("오류")) null
+                else when (args.optString("action", "list").trim().lowercase(Locale.ROOT)) {
+                    "add_alarm" -> "알람을 등록했습니다."
+                    "add_schedule" -> "일정을 등록했습니다."
+                    "delete_alarm", "delete_schedule" -> "삭제했습니다."
+                    "toggle_alarm", "toggle_schedule" -> "변경했습니다."
+                    else -> null
+                }
+            }
+            "clock" -> when (args.optString("action", "").trim().lowercase(Locale.ROOT)) {
+                "set_timer" -> "타이머를 맞췄습니다."
+                "set_alarm" -> "알람을 맞췄습니다."
+                "show_timers", "show_alarms" -> "시계 화면을 열었습니다."
+                else -> "설정했습니다."
+            }
+            "remember" -> "기억했습니다."
+            "forget" -> "삭제했습니다."
+            "take_photo" -> "촬영했습니다."
+            "record_video", "record_hyperlapse" -> "녹화를 시작했습니다."
+            "stop_recording" -> "녹화를 종료했습니다."
+            "stop_navigation" -> "안내를 종료했습니다."
+            "media_control" -> "처리했습니다."
+            else -> null
+        }
+    }
+
     private val slowModelCooldownUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     private fun fastThinkingConfigFor(targetId: String, preferLowOnly: Boolean = false): JSONObject? {
@@ -1709,7 +1744,9 @@ class Brain(
             if (calls.isEmpty() || turn == null) return said
             onStreamReset?.invoke()
             contents.put(content)
-            var shortCircuitSaveMemo = false
+            var fastAckMsg: String? = null
+            var calledToolsCount = 0
+            var hasToolErr = false
             val results = JSONArray()
             var photo: ByteArray? = null
             for (call in calls) {
@@ -1717,7 +1754,7 @@ class Brain(
                 val toolT0 = System.currentTimeMillis()
                 val out = runTool(name, call.optJSONObject("args") ?: JSONObject(), turn)
                 onUsage?.invoke("Brain tool: $name (${System.currentTimeMillis() - toolT0}ms err=${out.isError})")
-                if (!out.isError && (name == "save_memo" || name.endsWith("__save_memo"))) shortCircuitSaveMemo = true
+                if (!out.isError) { fastToolAckKo(name, args, out.text)?.let { fastAckMsg = it }; calledToolsCount++ } else { hasToolErr = true }
                 if (out.isError && name in CONFIRM_FALLBACK_TOOLS) {
                     turn.pendingFallback = ToolFallback(question.trim(), name, "google_search")
                     return ""
@@ -1729,8 +1766,8 @@ class Brain(
             }
             photo?.let { results.put(geminiImage(it)) }
             contents.put(geminiTurn("user", results))
-            if (shortCircuitSaveMemo) {
-                val fastAck = "저장했습니다."
+            if (!hasToolErr && fastAckMsg != null && (calledToolsCount == 1 || name.endsWith("save_memo"))) {
+                val fastAck = fastAckMsg!!
                 onStreamReset?.invoke()
                 onTextDelta?.invoke(fastAck)
                 return fastAck
@@ -2163,7 +2200,7 @@ class Brain(
         const val SYSTEM_PROMPT =
             "You are Visor, a smart glasses voice assistant. Reply in 1-2 brief, direct spoken sentences in the wearer's language unless asked for details. " +
                 "When replying in Korean, ALWAYS use polite speech (존댓말, '-요' or '-습니다') and NEVER use casual speech (반말, '-야'/'-해'/'-다') even if the wearer speaks in 반말. " +
-                "Keep every spoken reply concise (under 55 Korean characters, 1-2 short sentences) unless explicitly asked for long detail, so voice synthesis finishes quickly. " +
+                "Keep every spoken reply ultra-concise (under 40 Korean characters, 1 short sentence; for completed actions say only '저장했습니다.'/'삭제했습니다.'/'등록했습니다.'; for lists state top 2 items only) unless explicitly asked for detail. " +
                 "No markdown, lists, emoji, or status tags. Only claim actions after calling a tool. " +
                 "When saving a photo/view memo with save_memo: (1) If readable text is visible in the photo, write ONLY the organized readable text (verbatim OCR, key items, numbers, dates, prices) in content and NEVER describe surrounding scenery, desk/room objects, or background. (2) If NO readable text is visible (or text is too blurry to read), do NOT describe scenery or guess text; call location first to get the current address/coordinates and save ONLY location, date, and time in content. After save_memo succeeds, reply ONLY '저장했습니다.' with no extra explanation. " +
                 "When recommending restaurants, cafes, or places, always state the verified actual business name from results instead of generic descriptions, and only pass a confirmed exact place name to directions. " +
@@ -2220,9 +2257,9 @@ class Brain(
                 "call get_active_model and report its exact result. When asked to search or list available models, call search_models."
         const val SYNTHESIS_PROMPT =
             " You are in Multi-AI Synthesis mode (AI 취합). When answering substantive questions, call any connected multi-AI MCP tool " +
-                "or query_external_ai to gather external perspectives, then synthesize the key consensus and differences in 2 to 3 concise spoken sentences."
+                "or query_external_ai to gather external perspectives, then state ONLY the core takeaway in 1-2 short spoken sentences under 45 Korean characters."
         const val EXTERNAL_SYNTHESIS_SYSTEM =
-            "Answer concisely in 2 to 4 plain sentences in Korean without markdown or lists."
+            "Answer in 1-2 short plain sentences in polite Korean (존댓말, under 45 characters) without markdown or lists."
 
         val ACTIVE_MODEL_QUERY_KO = Regex(
             """(?:너|니가|네가|바이저|visor|지금|현재|사용\s*중인?).*(?:무슨|어떤|뭐|알려|확인|이름).*모델|(?:무슨|어떤)\s*모델(?:이야|이니|인가|써|쓰고|사용)""",
