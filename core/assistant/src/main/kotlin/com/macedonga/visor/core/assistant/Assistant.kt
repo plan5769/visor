@@ -1316,7 +1316,12 @@ class Assistant(
         return isLiveStartCommand(cleaned) || visionLiveStartPhrase.containsMatchIn(cleaned) || isTranslateStartCommand(cleaned) || parseTranslateTarget(text) != null
     }
 
+    private val ev61PartnerTurns = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
     private fun handleLiveAiVoiceTrigger(l: Link, interaction: String, rawWords: String) {
+        val preTriggerTurn = synchronized(turnLock) { activeTurnId }
+        val openEv61Turn = listOfNotNull(preTriggerTurn, interaction).firstOrNull { ev61PartnerTurns.remove(it) }
+        val openEv61Sid = openEv61Turn?.let { l.sessionOf[it].orEmpty() }.orEmpty()
         awaitingReply = null
         l.claimed.add(interaction)
         l.closed.add(interaction)
@@ -1356,7 +1361,26 @@ class Assistant(
         scope.launch {
             try {
                 l.m0?.let { m0 ->
-                    runCatching { sendNetEvent(l, m0, voiceComplete(interaction, "", listen = false, card = null)) }
+                    if (openEv61Turn != null) {
+                        val silentVarm = netEvent(
+                            EV_VOICE_ACTION_RESPONSE,
+                            varm(openEv61Turn, "", "", onGlasses = true, voiceId = glassesVoice(), card = false),
+                        )
+                        runCatching { sendNetEvent(l, m0, silentVarm) }
+                        kotlinx.coroutines.delay(80)
+                        if (openEv61Sid.isNotEmpty() && openEv61Sid != openEv61Turn) {
+                            runCatching { sendNetEvent(l, m0, voiceComplete(openEv61Sid, "", listen = false, card = null)) }
+                            val drop = ThriftWriter().str(1, "TurnEnded").i32(2, 0).i32(3, 1)
+                            if (display()) drop.str(4, openEv61Sid)
+                            runCatching { l.mux.send(m0, netEvent(EV_KEEP_AIR_SESSION_ALIVE, drop.done()), messageType = MT_NET_EVENT) }
+                            say("3p: silently closed preempted ev61 turn $openEv61Turn (session $openEv61Sid) before Live AI")
+                        } else {
+                            runCatching { sendNetEvent(l, m0, voiceComplete(openEv61Turn, "", listen = false, card = null)) }
+                            say("3p: silently closed preempted ev61 turn $openEv61Turn before Live AI")
+                        }
+                    } else {
+                        runCatching { sendNetEvent(l, m0, voiceComplete(interaction, "", listen = false, card = null)) }
+                    }
                 }
                 kotlinx.coroutines.delay(150)
                 if (translateEpoch.get() != myEpoch) return@launch
@@ -3501,7 +3525,11 @@ class Assistant(
     private suspend fun holdOn(l: Link, interaction: String, turnToken: Long = turnSeq.get()) {
         val partner = interaction in l.partnerTurns
         var seq = 1
-        if (partner) say("3p: keeping $interaction open with ev61") else delay(HOLD_ON_MS)
+        if (partner) {
+            if (ev61PartnerTurns.size > 24) ev61PartnerTurns.clear()
+            ev61PartnerTurns.add(interaction)
+            say("3p: keeping $interaction open with ev61")
+        } else delay(HOLD_ON_MS)
         while (link === l && interaction !in l.closed && interaction !in l.preempted && turnSeq.get() == turnToken) {
             val m0 = l.m0 ?: return
             val keep = if (partner) {
@@ -4011,18 +4039,25 @@ class Assistant(
 
     private suspend fun speakNavCue(text: String) {
         if (text.isBlank()) return
-        say("Nav cue: $text")
-        val waitUntil = System.currentTimeMillis() + 4_500L
-        while (link?.isTtsStreaming == true && System.currentTimeMillis() < waitUntil) {
-            delay(200L)
+        val waitUntil = System.currentTimeMillis() + 9_000L
+        var waitedForSpeech = false
+        while ((link?.isTtsStreaming == true || activeLivePlayout?.isSpeaking == true) && System.currentTimeMillis() < waitUntil) {
+            waitedForSpeech = true
+            delay(150L)
         }
+        if (waitedForSpeech) delay(350L)
+        say("Nav cue: $text")
         val session = activeLiveSession
         if (session != null) {
-            val muteMs = (2_200L + text.length * 85L).coerceIn(2_400L, 6_000L)
+            val muteMs = (2_400L + text.length * 90L).coerceIn(2_600L, 6_500L)
             val until = System.currentTimeMillis() + muteMs
             if (until > session.muteInputUntilMs) session.muteInputUntilMs = until
         }
         speakCueMessage(text)
+        activeLiveSession?.let { s ->
+            val tailMute = System.currentTimeMillis() + 700L
+            if (tailMute > s.muteInputUntilMs) s.muteInputUntilMs = tailMute
+        }
     }
 
     private suspend fun speakCueMessage(text: String) {

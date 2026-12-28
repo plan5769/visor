@@ -703,10 +703,16 @@ object NavigationEngine {
                     }
 
                     if (plan.polyline.size >= 4) {
+                        val movedFromOrigin = distanceMeters(cur.lat, cur.lon, plan.origin.lat, plan.origin.lon)
+                        val minMoveForReroute = if (isFoot) 25.0 else 45.0
                         val minPolyDist = plan.polyline.minOf { distanceMeters(cur.lat, cur.lon, it.lat, it.lon) }
-                        if (minPolyDist > offRouteThreshold) offRouteStreak++ else offRouteStreak = 0
+                        if (elapsed >= 15_000L && movedFromOrigin >= minMoveForReroute && minPolyDist > offRouteThreshold) {
+                            offRouteStreak++
+                        } else {
+                            offRouteStreak = 0
+                        }
                         val nowMs = System.currentTimeMillis()
-                        if (offRouteStreak >= 4 && nowMs - lastRerouteAtMs >= 20_000L) {
+                        if (offRouteStreak >= 5 && nowMs - lastRerouteAtMs >= 25_000L) {
                             offRouteStreak = 0
                             lastRerouteAtMs = nowMs
                             val recomputed = runCatching { computeRoute(cur, dest, plan.mode, cfgProvider()) }.getOrNull()
@@ -761,7 +767,8 @@ object NavigationEngine {
                         ),
                     )
 
-                    if (nextStep != null && !nextStep.instructionKo.equals("목적지 도착", true)) {
+                    val suppressInitialCue = stepIdx == 0 && elapsed < 10_000L
+                    if (!suppressInitialCue && nextStep != null && !nextStep.instructionKo.equals("목적지 도착", true)) {
                         val st = steps[stepIdx]
                         val cue: String? = when {
                             dNext <= nearThreshold && !st.announcedNear -> {
