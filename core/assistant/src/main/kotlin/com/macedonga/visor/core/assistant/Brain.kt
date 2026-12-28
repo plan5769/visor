@@ -441,7 +441,10 @@ class Brain(
     }
 
     /** A day's lines for the diary, in [locale]'s language, from [exchanges] in order; with the lines' own model if one is set. */
+    private val daySummaryEnabled = false
+
     suspend fun dayLines(exchanges: String, locale: Locale): String = withContext(Dispatchers.IO) {
+        if (!daySummaryEnabled) return@withContext ""
         val c = ready()
         val system = "You keep the diary of a person who wears smart glasses with a voice assistant. From the day's " +
             "exchanges with the assistant, write the day's entry: one to three short sentences in " +

@@ -7477,6 +7477,7 @@ class Assistant(
 
     /** [date]'s lines, written again if the day has exchanges they do not cover yet and its last conversation has closed. */
     fun writeLines(date: LocalDate) {
+        if (!DAY_SUMMARY_ENABLED) return
         val turns = diary.turns.value.filter { it.date == date && it.answer.isNotBlank() && (it.problem.isEmpty() || it.problem == ANSWER_TOO_LATE) }
         if (turns.isEmpty()) return
         val lastAt = turns.maxOf { it.at }
@@ -7531,6 +7532,7 @@ class Assistant(
     private fun update(interaction: String, change: (TurnRecord) -> TurnRecord) = diary.update(interaction, change)
 
     private companion object {
+        private const val DAY_SUMMARY_ENABLED = false
         // What the glasses say when there is no model, and when the model fails, in each language the wearer can speak.
         val FALLBACKS = mapOf(
             "en" to ("Visor is connected, but no AI model is set up yet. Add an API key in the app." to "Sorry, I couldn't get an answer."),

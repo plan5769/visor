@@ -605,13 +605,6 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                         }
                     },
                     {
-                        ValueRow(
-                            stringResource(R.string.ai_lines_model),
-                            if (activeChatLinesModel.isBlank()) stringResource(R.string.ai_same_model) else modelWords(activeChatLinesModel),
-                            onClick = { sheet = "lines" },
-                        )
-                    },
-                    {
                         // Tests the key and the model: the answer, or why there is none, comes under the row.
                         LaunchedEffect(isFreeProfile, config.provider, activeChatKey, config.model, config.freeModel, activeChatBaseUrl, config.routingMode) {
                             trial = ""
@@ -1644,7 +1637,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
             },
             onDismiss = { sheet = null },
         )
-        "model", "lines" -> {
+        "model" -> {
             val lines = sheet == "lines"
             ModelSheet(
                 title = stringResource(if (lines) R.string.ai_lines_model else R.string.ai_model) + " ($tierLabel)",
