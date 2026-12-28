@@ -892,8 +892,8 @@ internal fun recognizeIntent(tag: String): Intent = Intent(RecognizerIntent.ACTI
     .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
     .putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
     .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 750L)
-    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 500L)
+    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
+    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 850L)
 
 /** One Opus packet through [opusDecoder], out as 16 kHz mono. A packet with no free input buffer is dropped: [onDropped]. */
 internal fun MediaCodec.decode16k(packet: ByteArray, ptsUs: Long, info: MediaCodec.BufferInfo, onDropped: () -> Unit = {}): List<ShortArray> {

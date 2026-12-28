@@ -1611,8 +1611,12 @@ class Brain(
                 postGeminiOnce(targetId, baseBody, deadlineMs = deadlineMs, isFallbackModel = isFallbackModel, thinkingMode = "NONE")
             }
         }
+        var stickyModel = id
+        var stickyIsFallback = false
         suspend fun postGemini(b: JSONObject): JSONObject {
             val deadlineMs = turnDeadlineMs
+            val startModel = stickyModel
+            val startIsFallback = stickyIsFallback
             fun isTransient(e: Exception): Boolean = when (e) {
                 is ModelRefused -> e.code in setOf(500, 502, 503, 504, 529) ||
                     e.message.orEmpty().contains("high demand", ignoreCase = true) ||
@@ -1622,20 +1626,23 @@ class Brain(
                 else -> false
             }
             return try {
-                postGeminiWithThinkingFallback(id, b, deadlineMs, isFallbackModel = false)
+                postGeminiWithThinkingFallback(startModel, b, deadlineMs, isFallbackModel = startIsFallback)
             } catch (firstErr: Exception) {
                 if (firstErr is kotlin.coroutines.cancellation.CancellationException) throw firstErr
-                onUsage?.invoke("Brain err: $id($lastEffectiveModel) ${firstErr.javaClass.simpleName}: ${firstErr.message?.take(100)}")
+                onUsage?.invoke("Brain err: $startModel($lastEffectiveModel) ${firstErr.javaClass.simpleName}: ${firstErr.message?.take(100)}")
                 if (!isTransient(firstErr)) throw firstErr
                 val fallbacks = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
-                    .filter { !it.equals(id, ignoreCase = true) && !it.equals(lastEffectiveModel, ignoreCase = true) }
+                    .filter { !it.equals(startModel, ignoreCase = true) && !it.equals(lastEffectiveModel, ignoreCase = true) }
                 var lastErr: Exception = firstErr
                 for (fbId in fallbacks) {
                     if (deadlineMs - System.currentTimeMillis() < 2_200L) break
-                    onUsage?.invoke("Brain fallback: $id -> $fbId (rem=${deadlineMs - System.currentTimeMillis()}ms)")
+                    onUsage?.invoke("Brain fallback: $startModel -> $fbId (rem=${deadlineMs - System.currentTimeMillis()}ms)")
                     try {
                         kotlinx.coroutines.delay(100)
-                        return postGeminiWithThinkingFallback(fbId, b, deadlineMs, isFallbackModel = true)
+                        val res = postGeminiWithThinkingFallback(fbId, b, deadlineMs, isFallbackModel = true)
+                        stickyModel = fbId
+                        stickyIsFallback = true
+                        return res
                     } catch (fbErr: Exception) {
                         if (fbErr is kotlin.coroutines.cancellation.CancellationException) throw fbErr
                         lastErr = fbErr
@@ -1656,7 +1663,8 @@ class Brain(
         contents.put(geminiTurn("user", first.put(JSONObject().put("text", question))))
         val functions = JSONArray()
         turn?.let { specs(c, it) }.orEmpty().forEach { (name, help, schema) ->
-            functions.put(JSONObject().put("name", name).put("description", help.take(MAX_TOOL_HELP)).apply { geminiSchema(schema)?.let { put("parameters", it) } })
+            val maxHelp = if (name.endsWith("save_memo") || name.endsWith("manage_schedule") || name == "check_price") MAX_TOOL_HELP else 64
+            functions.put(JSONObject().put("name", name).put("description", help.take(maxHelp)).apply { geminiSchema(schema)?.let { put("parameters", it) } })
         }
         val tools = JSONArray().apply {
             if (search) put(JSONObject().put("googleSearch", JSONObject()))
@@ -2136,12 +2144,14 @@ class Brain(
         const val PHONE_TOKENS = 500
         const val SYSTEM_PROMPT =
             "You are Visor, a smart glasses voice assistant. Reply in 1-2 brief, direct spoken sentences in the wearer's language unless asked for details. " +
+                "When replying in Korean, always use polite speech (존댓말, e.g. '-요' or '-습니다'); never use casual speech (반말) even if the wearer speaks in 반말. " +
                 "No markdown, lists, emoji, or status tags. Only claim actions after calling a tool. When calling save_memo (especially after reading or analyzing a photo), NEVER save only a short title or filler like '안경 카메라로 촬영한 사진입니다.': write ALL extracted text (verbatim OCR), key facts, numbers, dates, prices, and full structured visual details in content, and report honestly whether the photo was saved or skipped because 사진 첨부 모드 is OFF. " +
                 "When recommending restaurants, cafes, or places, always state the verified actual business name from results instead of generic descriptions, and only pass a confirmed exact place name to directions. " +
                 "For travel time, distance, or directions from here or current location to any destination worldwide, call get_route directly (leave origin empty to use current phone GPS) rather than saying you cannot see location; call start_navigation for live turn-by-turn voice guidance, navigation_status for ETA, and stop_navigation to stop it. " +
                 "If the transcript is garbled, incomplete, or nonsensical, do not guess or call tools; ask one brief clarifying question to repeat."
         const val PHONE_PROMPT =
             "You are Visor on the user's phone. Reply briefly in plain text in the user's language without markdown, emoji, or status tags. Only claim actions after calling a tool. " +
+                "When replying in Korean, always use polite speech (존댓말, e.g. '-요' or '-습니다'); never use casual speech (반말) even if the user speaks in 반말. " +
                 "When recommending places, state verified actual business names from results, and only pass a confirmed exact place name to directions. When calling save_memo, NEVER save only a short title or filler: put ALL extracted text (verbatim OCR), key facts, numbers, dates, prices, and detailed observations in content, and state honestly whether the photo was saved or skipped because 사진 첨부 모드 is OFF."
         const val REMEMBER_HELP = "Keep a lasting fact about the wearer for later conversations."
         const val FORGET_HELP = "Drop a fact you remember that is wrong or outdated, or that the wearer asks you to forget."
