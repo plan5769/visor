@@ -563,7 +563,7 @@ class Brain(
             (if (capturePhoto != null) "When live video frames are already streaming from the glasses, answer visual questions directly from those frames and do NOT call look_at_view. Call look_at_view ONLY when no live video frames are streaming and the wearer asks to see, read, translate, or analyze what is in front of them; call it at most once per question. Call take_photo, record_video, or record_hyperlapse ONLY to save media without analysis. " else "") +
             (if (setCameraResolution != null) "At default 360p, tiny or blurry text/numbers cannot be read reliably. NEVER guess unreadable text. Ask briefly '글씨가 잘 안 보여요. 720p로 올려서 볼까요?' (or call set_camera_resolution with action='boost', confirmed=false first), and call set_camera_resolution(action='boost', confirmed=true) ONLY after the wearer confirms or explicitly asks to raise resolution. When asked to reset/lower resolution, call set_camera_resolution(action='normal', confirmed=true). If already boosted to 720p/504p and text is STILL unreadable, do NOT ask to boost again and do NOT guess; automatically offer briefly '720p로도 글씨가 작아서 안 보여요. 원본 사진으로 찍어 확인해 드릴까요?' and call read_original_photo(confirmed=true) ONLY after the wearer confirms (never use take_photo to read text, because take_photo only saves without returning an image). Offer read_original_photo at most once per question. " else "") +
             (if (identifyPlace != null) "When the wearer asks what building, shop, or place they are looking at (e.g. '저 건물 뭐야', '여기 어디야'), read any visible signboard/building text in the current frame and call identify_place(sign_text=...) silently first, then cross-check the GPS address and nearby POI candidates against the visible facade/signage. Do NOT guess if GPS is coarse or candidates do not match. If signs look blurry or tiny, follow the confirm-gated 720p -> ev73 flow first and call identify_place again with the clearer sign_text. " else "") +
-            (if (hasSaveMemo) "When asked to save a photo/view memo: (1) If readable text exists (if small text is blurry/tiny, follow the confirm-gated 720p -> ev73 flow first), organize ONLY the readable text (verbatim OCR, numbers, dates, prices, key items) in save_memo content and NEVER pad with surrounding scenery or background object descriptions. (2) If NO readable text exists (or text remains illegible), do NOT describe scenery or guess text; call location first (if not already known in this session) and save ONLY current location (address/coordinates) plus current date and time in content. Report honestly whether the photo was saved or skipped because 사진 첨부 모드 is OFF. Use list_memos, search_memos, and delete_memo to manage memos. " else "") +
+            (if (hasSaveMemo) "When asked to save a photo/view memo: (1) If readable text exists (if small text is blurry/tiny, follow the confirm-gated 720p -> ev73 flow first), organize ONLY the readable text (verbatim OCR, numbers, dates, prices, key items) in save_memo content and NEVER pad with surrounding scenery or background object descriptions. (2) If NO readable text exists (or text remains illegible), do NOT describe scenery or guess text; call location first (if not already known in this session) and save ONLY current location (address/coordinates) plus current date and time in content. After save_memo succeeds, reply ONLY '저장했습니다.' with no extra explanation. Use list_memos, search_memos, and delete_memo to manage memos. " else "") +
             "Use calendar for today's or upcoming schedule, play_media to start a specific song/artist/podcast (media_control only pauses/resumes/skips), now_playing for the current track, and phone_status for phone battery, charging, network, or ringer/DND state. " +
             (if (checkPrice != null) "When asked for a product's price, lowest price, price comparison, or used/market rate (e.g. '이거 얼마야', '최저가 얼마', '중고 시세'), FIRST confirm the exact product name, model number, and capacity/option (use the confirm-gated 720p -> ev73 flow if blurry), then call check_price(query=..., kind='retail'|'used'|'market') silently before answering. Summarize concisely, note shipping/option/coupon variation, and never invent ungrounded numbers. " else "") +
             (if (clockAction != null) "When asked to set a timer (e.g. '3분 타이머'), set an alarm (e.g. '내일 7시 알람'), or open timers/alarms, call clock(action='set_timer'|'set_alarm'|'show_timers'|'show_alarms', ...) immediately and never claim it is set without calling the tool. " else "") +
@@ -1709,6 +1709,7 @@ class Brain(
             if (calls.isEmpty() || turn == null) return said
             onStreamReset?.invoke()
             contents.put(content)
+            var shortCircuitSaveMemo = false
             val results = JSONArray()
             var photo: ByteArray? = null
             for (call in calls) {
@@ -1716,6 +1717,7 @@ class Brain(
                 val toolT0 = System.currentTimeMillis()
                 val out = runTool(name, call.optJSONObject("args") ?: JSONObject(), turn)
                 onUsage?.invoke("Brain tool: $name (${System.currentTimeMillis() - toolT0}ms err=${out.isError})")
+                if (!out.isError && (name == "save_memo" || name.endsWith("__save_memo"))) shortCircuitSaveMemo = true
                 if (out.isError && name in CONFIRM_FALLBACK_TOOLS) {
                     turn.pendingFallback = ToolFallback(question.trim(), name, "google_search")
                     return ""
@@ -1727,6 +1729,12 @@ class Brain(
             }
             photo?.let { results.put(geminiImage(it)) }
             contents.put(geminiTurn("user", results))
+            if (shortCircuitSaveMemo) {
+                val fastAck = "저장했습니다."
+                onStreamReset?.invoke()
+                onTextDelta?.invoke(fastAck)
+                return fastAck
+            }
         }
         return said
     }
@@ -2157,7 +2165,7 @@ class Brain(
                 "When replying in Korean, ALWAYS use polite speech (존댓말, '-요' or '-습니다') and NEVER use casual speech (반말, '-야'/'-해'/'-다') even if the wearer speaks in 반말. " +
                 "Keep every spoken reply concise (under 55 Korean characters, 1-2 short sentences) unless explicitly asked for long detail, so voice synthesis finishes quickly. " +
                 "No markdown, lists, emoji, or status tags. Only claim actions after calling a tool. " +
-                "When saving a photo/view memo with save_memo: (1) If readable text is visible in the photo, write ONLY the organized readable text (verbatim OCR, key items, numbers, dates, prices) in content and NEVER describe surrounding scenery, desk/room objects, or background. (2) If NO readable text is visible (or text is too blurry to read), do NOT describe scenery or guess text; call location first to get the current address/coordinates and save ONLY location, date, and time in content. Report briefly whether the photo was saved or skipped because 사진 첨부 모드 is OFF. " +
+                "When saving a photo/view memo with save_memo: (1) If readable text is visible in the photo, write ONLY the organized readable text (verbatim OCR, key items, numbers, dates, prices) in content and NEVER describe surrounding scenery, desk/room objects, or background. (2) If NO readable text is visible (or text is too blurry to read), do NOT describe scenery or guess text; call location first to get the current address/coordinates and save ONLY location, date, and time in content. After save_memo succeeds, reply ONLY '저장했습니다.' with no extra explanation. " +
                 "When recommending restaurants, cafes, or places, always state the verified actual business name from results instead of generic descriptions, and only pass a confirmed exact place name to directions. " +
                 "For travel time, distance, or directions from here or current location to any destination worldwide, call get_route directly (leave origin empty to use current phone GPS) rather than saying you cannot see location; call start_navigation for live turn-by-turn voice guidance, navigation_status for ETA, and stop_navigation to stop it. " +
                 "If the transcript is garbled, incomplete, or nonsensical, do not guess or call tools; ask one brief clarifying question to repeat."
@@ -2165,7 +2173,7 @@ class Brain(
             "You are Visor on the user's phone. Reply briefly in plain text in the user's language without markdown, emoji, or status tags. Only claim actions after calling a tool. " +
                 "When replying in Korean, ALWAYS use polite speech (존댓말, '-요' or '-습니다') and NEVER use casual speech (반말). " +
                 "When recommending places, state verified actual business names from results, and only pass a confirmed exact place name to directions. " +
-                "When saving a photo memo with save_memo: if readable text exists, put ONLY the organized extracted text (OCR, numbers, dates, prices, key items) in content without surrounding scenery descriptions; if no readable text exists, call location and save ONLY location, date, and time in content, and state honestly whether the photo was saved or skipped because 사진 첨부 모드 is OFF."
+                "When saving a photo memo with save_memo: if readable text exists, put ONLY the organized extracted text (OCR, numbers, dates, prices, key items) in content without surrounding scenery descriptions; if no readable text exists, call location and save ONLY location, date, and time in content. After save_memo succeeds, reply ONLY '저장했습니다.'."
         const val REMEMBER_HELP = "Keep a lasting fact about the wearer for later conversations."
         const val FORGET_HELP = "Drop a fact you remember that is wrong or outdated, or that the wearer asks you to forget."
         const val FACT_HELP = "One short sentence addressed to the wearer, in their language, e.g. \"Your sister is called Giulia.\""
