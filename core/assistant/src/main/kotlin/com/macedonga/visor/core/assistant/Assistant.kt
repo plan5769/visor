@@ -3626,6 +3626,7 @@ class Assistant(
     private suspend fun holdOn(l: Link, interaction: String, turnToken: Long = turnSeq.get()) {
         val partner = interaction in l.partnerTurns
         var seq = 1
+        var partnerSeq = 0
         if (partner) {
             if (ev61PartnerTurns.size > 24) ev61PartnerTurns.clear()
             ev61PartnerTurns.add(interaction)
@@ -3634,13 +3635,15 @@ class Assistant(
         while (link === l && interaction !in l.closed && interaction !in l.preempted && turnSeq.get() == turnToken) {
             val m0 = l.m0 ?: return
             val keep = if (partner) {
+                partnerSeq++
                 netEvent(EV_PARTIAL_VOICE_INTERACTION_FULFILLMENT_RESPONSE, ThriftWriter().str(2, interaction).bool(3, false).done())
             } else {
                 netEvent(EV_KEEP_AIR_SESSION_ALIVE, ThriftWriter().str(1, "AwaitingResponse").i32(2, 20_000).i32(3, seq++).done())
             }
             // m0 closed or the link gone: nothing is waiting any more.
             if (runCatching { l.mux.send(m0, keep, messageType = MT_NET_EVENT) }.isFailure) return
-            delay(HOLD_ON_MS)
+            if (partner && partnerSeq > 1) say("3p: refreshed ev61 #$partnerSeq for $interaction")
+            delay(if (partner) minOf(HOLD_ON_MS, 5_000L) else HOLD_ON_MS)
         }
     }
 
@@ -6629,6 +6632,7 @@ class Assistant(
                         } else if (poll.isClosed) {
                             break
                         } else {
+                            check(interaction !in l.partnerTurns || (link === l && l.partnerCanAnswer(interaction))) { "The glasses closed this 3p turn during playback" }
                             if (!isLive && (interaction in l.preempted || turnSeq.get() != turnToken)) throw CancellationException("preempted waiting chunk")
                             if (firstFrameSent && keepAliveSilence.isNotEmpty() && pendingPackets.size < 2) {
                                 val behindMs = (System.nanoTime() - start) / 1_000_000 - dueUs / 1000
