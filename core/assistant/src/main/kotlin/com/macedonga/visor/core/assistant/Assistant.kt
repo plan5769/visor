@@ -6816,8 +6816,9 @@ class Assistant(
         scope.launch(Dispatchers.Default) {
             try {
                 var doneAll = true
+                delay(12_000L)
                 for (phrase in phrases) {
-                    if (turnSeq.get() != expectedSeq) { doneAll = false; break }
+                    if (turnSeq.get() != expectedSeq || liveAi.active || link?.isTtsStreaming == true) { doneAll = false; break }
                     runCatching {
                         LocalTtsManager.synthesize(
                             context, c.localTtsModel, c.localTtsVoice, phrase,

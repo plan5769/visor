@@ -48,7 +48,7 @@ data class LocalTtsPack(
     val defaultSpeakerCount: Int,
     val defaultLang: String = "ko",
     val defaultSpeed: Float = 1.0f,
-    val defaultNumSteps: Int = 4,
+    val defaultNumSteps: Int = 5,
 )
 
 sealed interface LocalTtsPackState {
@@ -84,7 +84,7 @@ object LocalTtsCatalog {
             defaultSpeakerCount = 10,
             defaultLang = "ko",
             defaultSpeed = 1.05f,
-            defaultNumSteps = 4,
+            defaultNumSteps = 5,
         ),
         LocalTtsPack(
             id = "supertonic-2-int8",
@@ -106,7 +106,7 @@ object LocalTtsCatalog {
             defaultSpeakerCount = 10,
             defaultLang = "ko",
             defaultSpeed = 1.05f,
-            defaultNumSteps = 4,
+            defaultNumSteps = 5,
         ),
         LocalTtsPack(
             id = "vits-mimic3-ko-kss",

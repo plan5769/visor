@@ -996,12 +996,12 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                                     onClick = {
                                         speedDraft = 1.0f
                                         pitchDraft = 1.0f
-                                        stepsDraft = 4f
+                                        stepsDraft = 5f
                                         model.store.update {
                                             it.copy(
                                                 localTtsSpeed = 1.0f,
                                                 localTtsPitch = 1.0f,
-                                                localTtsNumSteps = 4,
+                                                localTtsNumSteps = 5,
                                             )
                                         }
                                     },
@@ -2415,45 +2415,21 @@ private fun LiveVoiceSheet(
         previewError = null
         previewing = LIVE_VOICE_LOCAL
         previewJob = scope.launch {
-            var track: android.media.AudioTrack? = null
             try {
-                val pcm = LocalTtsManager.synthesize(localContext, config.localTtsModel, config.localTtsVoice, KOREAN_PREVIEW_SAMPLE, speedMultiplier = config.localTtsSpeed, numStepsOverride = config.localTtsNumSteps, pitchMultiplier = config.localTtsPitch)
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    val minBuf = android.media.AudioTrack.getMinBufferSize(
-                        pcm.rate,
-                        android.media.AudioFormat.CHANNEL_OUT_MONO,
-                        android.media.AudioFormat.ENCODING_PCM_16BIT,
-                    ).coerceAtLeast(pcm.samples.size * 2)
-                    val t = android.media.AudioTrack.Builder()
-                        .setAudioAttributes(
-                            android.media.AudioAttributes.Builder()
-                                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
-                                .build(),
-                        )
-                        .setAudioFormat(
-                            android.media.AudioFormat.Builder()
-                                .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
-                                .setSampleRate(pcm.rate)
-                                .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
-                                .build(),
-                        )
-                        .setBufferSizeInBytes(minBuf)
-                        .setTransferMode(android.media.AudioTrack.MODE_STATIC)
-                        .build()
-                    track = t
-                    t.write(pcm.samples, 0, pcm.samples.size)
-                    t.play()
-                    val waitMs = (pcm.samples.size * 1000L / pcm.rate.coerceAtLeast(1)) + 150L
-                    kotlinx.coroutines.delay(waitMs)
-                }
+                LocalTtsManager.preview(
+                    localContext,
+                    config.localTtsModel,
+                    config.localTtsVoice,
+                    KOREAN_PREVIEW_SAMPLE,
+                    speedMultiplier = config.localTtsSpeed,
+                    numStepsOverride = config.localTtsNumSteps,
+                    pitchMultiplier = config.localTtsPitch,
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 previewError = e.message ?: e.javaClass.simpleName
             } finally {
-                runCatching { track?.stop() }
-                runCatching { track?.release() }
                 if (previewing == LIVE_VOICE_LOCAL) previewing = null
             }
         }
