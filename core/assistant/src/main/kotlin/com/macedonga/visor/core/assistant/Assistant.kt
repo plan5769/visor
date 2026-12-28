@@ -4374,7 +4374,7 @@ class Assistant(
             }
             LiveToolOutcome(outcome, null, emptyList(), emptyList())
         }
-        val toolset = brain.liveTools(locale, note, hasCamera = hasCamera, capturePhoto = capturePhoto, cameraAction = cameraAction, setCameraResolution = setCameraResolution, readOriginalPhoto = readOriginalPhoto, identifyPlace = identifyPlace, checkPrice = checkPrice, clockAction = clockAction)
+        val toolset = brain.liveTools(locale, note, hasCamera = hasCamera, capturePhoto = capturePhoto, cameraAction = cameraAction, setCameraResolution = null, readOriginalPhoto = null, identifyPlace = null, checkPrice = null, clockAction = null)
         val livePlayout = LiveAudioPlayout()
         val gatedFrame: suspend () -> ByteArray? = {
             if (liveAi.active && !_translateMode.value && liveCameraOn) {
@@ -4447,7 +4447,7 @@ class Assistant(
             },
             onLowLightChanged = { low ->
                 val thermalHigh = latestCameraThermal in setOf("MODERATE", "WARNING", "ELEVATED", "SEVERE", "CRITICAL")
-                camera.setLowLightBoost(low && !thermalHigh)
+                camera.setLowLightBoost(false)
             },
             isLiveCameraOnProvider = { liveCameraOn && _liveCameraActive.value },
         )

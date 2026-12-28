@@ -546,7 +546,7 @@ class Brain(
             }
         }
         val c = config()
-        val liveMemoNames = setOf("save_memo", "list_memos", "search_memos", "delete_memo")
+        val liveMemoNames = emptySet<String>()
         val liveOciNames = liveMemoNames + "manage_schedule"
         val box = kotlinx.coroutines.withTimeoutOrNull(1_500L) {
             try {
@@ -560,7 +560,7 @@ class Brain(
         val apps = emptyList<AppTool>()
         val described = null
         val seed = Turn(box, glasses = described, capturePhoto = capturePhoto, cameraAction = cameraAction, apps = apps)
-        val allowedLiveTools = setOf(PHOTO_TOOL, "take_photo", "record_video", "record_hyperlapse", "stop_recording", "weather", "location", "get_route", "start_navigation", "navigation_status", "stop_navigation", "media_control", "play_media", "now_playing", "phone_status", "calendar")
+        val allowedLiveTools = setOf(PHOTO_TOOL, "take_photo", "record_video", "record_hyperlapse", "stop_recording", "weather", "location", "get_route", "start_navigation", "navigation_status", "stop_navigation", "media_control")
         val allSpecs = specs(c, seed).filter { (name, _, _) -> name in allowedLiveTools || box.find(name)?.tool?.name in liveOciNames }
         val hasSaveMemo = allSpecs.any { box.find(it.first)?.tool?.name == "save_memo" }
         val manageScheduleTool = allSpecs.firstOrNull { box.find(it.first)?.tool?.name == "manage_schedule" }?.first
@@ -2301,8 +2301,8 @@ class Brain(
         const val MAX_EXCHANGES = 2
         // A tool often looks something up, acts, then answers: room for a few of those.
         const val MAX_TOOL_ROUNDS = 3
-        const val MAX_TOOL_HELP = 200
-        const val MAX_TOOL_OUTPUT = 1200
+        const val MAX_TOOL_HELP = 45
+        const val MAX_TOOL_OUTPUT = 600
         const val GLASSES_TOKENS = 160
         const val THINKING_TOKENS = 1_000
         const val PHONE_TOKENS = 500

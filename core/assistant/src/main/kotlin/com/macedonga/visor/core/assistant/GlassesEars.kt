@@ -424,7 +424,7 @@ class GlassesEars(
     private val watchdogRunnable = Runnable {
         if (closed || !accepting) return@Runnable
         val rescued = pendingPartialText.trim()
-        if (!utteranceStarted || rescued.filter(Char::isLetterOrDigit).length < MIN_RESCUED_CHARS) return@Runnable
+        if (!utteranceStarted || rescued.length < 2) return@Runnable
         val nowMs = System.currentTimeMillis()
         val lastAct = maxOf(lastSpeechActivityMs, lastVoiceFrameMs)
         val idleMs = if (lastAct > 0L) nowMs - lastAct else SPEECH_END_WATCHDOG_MS
@@ -525,7 +525,7 @@ class GlassesEars(
                 lastSpeechActivityMs = 0L
                 utteranceStarted = false
                 val nowMs = System.currentTimeMillis()
-                if (hadSpeechStart && rescued.filter(Char::isLetterOrDigit).length >= MIN_RESCUED_CHARS && !wasRecent && (nowMs - lastRescuedAtMs) > 1_200L) {
+                if (hadSpeechStart && rescued.length >= 2 && !wasRecent && (nowMs - lastRescuedAtMs) > 1_200L) {
                     lastRescuedAtMs = nowMs
                     noMatchCount = 0
                     utterances++
@@ -606,8 +606,7 @@ class GlassesEars(
         @Volatile
         var defaultMaxNoMatchRestarts = 2
         const val RATE = 16_000
-        const val SPEECH_END_WATCHDOG_MS = 2_600L
-        const val MIN_RESCUED_CHARS = 4
+        const val SPEECH_END_WATCHDOG_MS = 3_000L
         const val RESTARTS = 5
         const val RESTART_WINDOW_MS = 5_000L
         const val MIN_AUDIO_MS = 200L
@@ -893,8 +892,8 @@ internal fun recognizeIntent(tag: String): Intent = Intent(RecognizerIntent.ACTI
     .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
     .putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
     .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
-    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1300L)
+    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 750L)
+    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 500L)
 
 /** One Opus packet through [opusDecoder], out as 16 kHz mono. A packet with no free input buffer is dropped: [onDropped]. */
 internal fun MediaCodec.decode16k(packet: ByteArray, ptsUs: Long, info: MediaCodec.BufferInfo, onDropped: () -> Unit = {}): List<ShortArray> {
