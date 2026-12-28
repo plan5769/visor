@@ -108,12 +108,167 @@ internal object KoreanTurnPolicy {
         return listOf(sentence)
     }
 
+    private val LOCAL_CONJUNCTIVE_SPLIT = Regex(
+        """(?:지만|는데|니까|이라서|라서|아서|어서|해서|면서|며|으며|했고|됐고|밝혔고|전했고|말했고|나타났고|있고|없고|이고|고),?\s+"""
+    )
+    private val LOCAL_PHRASE_SPLIT = Regex(
+        """(?:에서는|에는|에서|으로|에\s*따르면|와\s*관련해|과\s*관련해|위해|통해|고려해),?\s+"""
+    )
+    private val LIST_ITEM_START = Regex(
+        """^(?:[-*•]\s+|\(?\d{1,2}[.)]\s+|(?:첫째|둘째|셋째|넷째|다섯째|첫\s*번째|두\s*번째|세\s*번째|네\s*번째)[,\s])"""
+    )
+
+    fun isSentenceDot(s: CharSequence, i: Int, segmentStart: Int = 0): Boolean {
+        if (i <= segmentStart || i >= s.length || s[i] != '.') return false
+        val prev = s[i - 1]
+        val next = if (i + 1 < s.length) s[i + 1] else '\u0000'
+        if (prev == '.' || next == '.') return next != '.' && (next == '\u0000' || next.isWhitespace())
+        if (prev.isDigit() && next.isDigit()) return false
+        if ((prev in 'a'..'z' || prev in 'A'..'Z') && (next in 'a'..'z' || next in 'A'..'Z')) return false
+        if (prev in 'A'..'Z' && (i - 1 == segmentStart || !s[i - 2].isLetter())) return false
+        if (prev.isDigit()) {
+            var dStart = i - 1
+            while (dStart > segmentStart && s[dStart - 1].isDigit()) dStart--
+            val digitLen = i - dStart
+            var lineStart = dStart
+            while (lineStart > segmentStart && s[lineStart - 1] != '\n') lineStart--
+            val prefixOnly = (lineStart until dStart).all { s[it] in " \t-*•([" }
+            if (prefixOnly && digitLen <= 3) return false
+            if (digitLen in 1..2 && dStart > segmentStart && s[dStart - 1] in " \t([-" && (next == '\u0000' || next.isWhitespace())) {
+                return false
+            }
+            var nxIdx = i + 1
+            while (nxIdx < s.length && (s[nxIdx] == ' ' || s[nxIdx] == '\t')) nxIdx++
+            if (digitLen <= 4 && nxIdx < s.length && s[nxIdx].isDigit()) return false
+        }
+        return i - segmentStart >= 2
+    }
+
+    fun findSentenceEnd(s: String, startFrom: Int = 0, streaming: Boolean = false): Int {
+        var segStart = startFrom.coerceAtLeast(0)
+        while (segStart < s.length && s[segStart].isWhitespace()) segStart++
+        if (segStart >= s.length) return -1
+        var seenContent = 0
+        for (i in segStart until s.length) {
+            val ch = s[i]
+            if (!ch.isWhitespace()) seenContent++
+            val hit = when {
+                ch == '\n' -> seenContent >= 2
+                ch == '。' || ch == '？' || ch == '！' || ch == '?' || ch == '!' -> seenContent >= 3
+                ch == '.' -> seenContent >= 3 && isSentenceDot(s, i, segStart)
+                else -> false
+            }
+            if (hit) {
+                if (streaming && ch == '.' && i + 1 == s.length) {
+                    val p = s[i - 1]
+                    if (p.isDigit() || p in 'a'..'z' || p in 'A'..'Z') return -1
+                }
+                var end = i + 1
+                while (end < s.length && s[end] in "\"')]}”’") end++
+                while (end < s.length && s[end].isWhitespace()) end++
+                return end
+            }
+        }
+        return -1
+    }
+
+    fun splitSentencesPreservingNumbering(text: String): List<String> {
+        val out = ArrayList<String>()
+        var pos = 0
+        while (pos < text.length) {
+            val end = findSentenceEnd(text, pos, streaming = false)
+            if (end <= pos) {
+                val rem = text.substring(pos).trim()
+                if (rem.isNotEmpty()) out += rem
+                break
+            }
+            val seg = text.substring(pos, end).trim()
+            if (seg.isNotEmpty()) out += seg
+            pos = end
+        }
+        return out
+    }
+
+    fun findLocalClauseCut(s: String, minCut: Int = 20, maxCut: Int = 50, minRest: Int = 10): Int {
+        if (s.length < minCut + minRest) return -1
+        val upper = minOf(maxCut, s.length - minRest)
+        if (upper < minCut) return -1
+        val target = ((minCut + upper) / 2).coerceIn(minCut, upper)
+        var bestCut = -1
+        var bestDist = Int.MAX_VALUE
+        for (m in CLAUSE_PUNCT.findAll(s)) {
+            val cut = m.range.last + 1
+            if (cut in minCut..upper && s.length - cut >= minRest) {
+                val d = kotlin.math.abs(cut - target)
+                if (d < bestDist) { bestDist = d; bestCut = cut }
+            }
+        }
+        if (bestCut > 0) return bestCut
+        for (rx in listOf(LOCAL_CONJUNCTIVE_SPLIT, LOCAL_PHRASE_SPLIT)) {
+            for (m in rx.findAll(s)) {
+                val cut = m.range.last + 1
+                if (cut in minCut..upper && s.length - cut >= minRest) {
+                    val d = kotlin.math.abs(cut - target)
+                    if (d < bestDist) { bestDist = d; bestCut = cut }
+                }
+            }
+            if (bestCut > 0) return bestCut
+        }
+        if (s.length >= maxCut + 14) {
+            val wsUpper = minOf(maxCut, s.length - 14)
+            if (wsUpper >= minCut) {
+                val sp = s.lastIndexOf(' ', startIndex = wsUpper)
+                if (sp >= minCut) return sp + 1
+            }
+        }
+        return -1
+    }
+
+    fun splitLocalLongSentence(sentence: String, maxLen: Int = 48): List<String> {
+        val out = ArrayList<String>()
+        var rem = sentence.trim()
+        val hardTrigger = maxOf(maxLen + 4, 52)
+        while (rem.length > hardTrigger) {
+            val cut = findLocalClauseCut(rem, minCut = 20, maxCut = maxLen.coerceAtLeast(42), minRest = 10)
+            if (cut <= 0 || cut >= rem.length) break
+            val head = rem.substring(0, cut).trim()
+            if (head.isNotEmpty()) out += head
+            rem = rem.substring(cut).trim()
+        }
+        if (rem.isNotEmpty()) out += rem
+        return out
+    }
+
     fun splitSpeechChunks(text: String, maxLen: Int = 90, splitFirst: Boolean = true): List<String> {
         val clean = text.trim()
         if (clean.isEmpty()) return emptyList()
-        if (!splitFirst && clean.length <= maxLen) return listOf(clean)
-        val rawParts = clean.split(SENTENCE_SPLIT).map { it.trim() }.filter { it.isNotEmpty() }
-        val parts = if (splitFirst && rawParts.isNotEmpty() && rawParts[0].length > 26) {
+        if (!splitFirst && clean.length <= maxOf(maxLen + 4, 52)) return listOf(clean)
+        val rawParts = splitSentencesPreservingNumbering(clean)
+        if (!splitFirst) {
+            val expanded = ArrayList<String>()
+            for (p in rawParts) expanded.addAll(splitLocalLongSentence(p, maxLen))
+            if (expanded.size <= 1) return expanded
+            val out = ArrayList<String>()
+            val buf = StringBuilder()
+            for (part in expanded) {
+                val startsNewItem = LIST_ITEM_START.containsMatchIn(part)
+                if (buf.isEmpty()) {
+                    buf.append(part)
+                } else if (out.isEmpty() && buf.length < 20 && buf.length + 1 + part.length <= maxOf(maxLen + 6, 54)) {
+                    // Cushion a short opening intro ("오늘의 주요 뉴스입니다.") with the first headline/clause.
+                    buf.append(' ').append(part)
+                } else if (!startsNewItem && buf.length + 1 + part.length <= maxLen) {
+                    buf.append(' ').append(part)
+                } else {
+                    out += buf.toString()
+                    buf.clear()
+                    buf.append(part)
+                }
+            }
+            if (buf.isNotEmpty()) out += buf.toString()
+            return out
+        }
+        val parts = if (rawParts.isNotEmpty() && rawParts[0].length > 26) {
             splitFirstClause(rawParts[0], minFirst = 12, maxFirst = 36) + rawParts.drop(1)
         } else {
             rawParts
@@ -121,7 +276,7 @@ internal object KoreanTurnPolicy {
         if (parts.size <= 1) return listOf(clean)
         val out = ArrayList<String>()
         val buf = StringBuilder()
-        var firstFlushed = !splitFirst
+        var firstFlushed = false
         for (part in parts) {
             if (buf.isEmpty()) {
                 buf.append(part)

@@ -463,7 +463,7 @@ object LocalTtsManager {
         allowFallback: Boolean = true,
         speedMultiplier: Float = 1.0f,
         numStepsOverride: Int = 0,
-        pitchMultiplier: Float = 1.0f,
+        pitchMultiplier: Float = 1.0f, isContinuation: Boolean = false,
     ): SpeechPcm {
         val cleanText = sanitizeLocalTtsText(text)
         if (cleanText.isEmpty()) throw SpeechError("읽을 텍스트가 비어 있습니다")
@@ -479,14 +479,17 @@ object LocalTtsManager {
         val baseSpeed = (pack.defaultSpeed * speedMultiplier).coerceIn(0.75f, 1.65f)
         val effectiveSpeed = (baseSpeed / safePitch).coerceIn(0.68f, 1.75f)
         val requestedSteps = if (numStepsOverride in 3..12) numStepsOverride else pack.defaultNumSteps
-        val pm = context.applicationContext.getSystemService(android.os.PowerManager::class.java)
+        val pm = runCatching { context.applicationContext.getSystemService(android.os.PowerManager::class.java) }.getOrNull()
         val screenOff = pm != null && !pm.isInteractive
         val powerSave = pm?.isPowerSaveMode == true
-        val recentSlow = lastObservedRtf >= 0.90f && (System.currentTimeMillis() - lastObservedRtfAtMs) in 0..300_000L
+        val rtfAgeMs = System.currentTimeMillis() - lastObservedRtfAtMs
+        val recentVerySlow = lastObservedRtf >= 1.05f && rtfAgeMs in 0..300_000L
+        val recentSlow = lastObservedRtf >= 0.72f && rtfAgeMs in 0..300_000L
         val effectiveSteps = if (allowFallback && pack.arch == LocalTtsArch.SUPERTONIC && requestedSteps > 3) {
             when {
-                powerSave || recentSlow || (screenOff && cleanText.length >= 34) -> 3
-                screenOff -> minOf(requestedSteps, 4)
+                isContinuation -> 3
+                powerSave || recentVerySlow || (screenOff && cleanText.length >= 34) -> 3
+                screenOff || recentSlow || cleanText.length >= 40 -> minOf(requestedSteps, 4)
                 else -> requestedSteps
             }
         } else {
@@ -508,6 +511,17 @@ object LocalTtsManager {
                         acquire(25_000L)
                     }
                 }.getOrNull()
+                val tid = runCatching { android.os.Process.myTid() }.getOrDefault(0)
+                val prevPrio = if (tid != 0) runCatching { android.os.Process.getThreadPriority(tid) }.getOrDefault(0) else 0
+                val boostedPrio = runCatching {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
+                    true
+                }.getOrElse {
+                    runCatching {
+                        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
+                        true
+                    }.getOrDefault(false)
+                }
                 try {
                 val waitDoneMs = System.currentTimeMillis()
                 val wasLoadedId = loadedPackId
@@ -569,13 +583,16 @@ object LocalTtsManager {
                     lastObservedRtf = rtf
                     lastObservedRtfAtMs = System.currentTimeMillis()
                 }
-                val statsWithRtf = "$lastSynthStats scrOff=$screenOff durMs=$durMs rtf=${String.format(Locale.US, "%.2f", rtf)}"
+                val statsWithRtf = "$lastSynthStats cont=$isContinuation prio=$boostedPrio scrOff=$screenOff durMs=$durMs rtf=${String.format(Locale.US, "%.2f", rtf)}"
                 lastSynthStats = statsWithRtf
                 val (cleaned, gainStats) = removeBoomAndNormalize(applyPitchShift(samples, safePitch), rate)
                 SpeechPcm(applySoftTail(floatToPcm16(cleaned), rate), rate, gainStats = gainStats, synthStats = statsWithRtf).also { pcm ->
                     if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] = pcm }
                 }
                 } finally {
+                    if (boostedPrio) {
+                        runCatching { android.os.Process.setThreadPriority(prevPrio) }
+                    }
                     runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
                 }
             }
