@@ -521,6 +521,7 @@ class Brain(
         includeTools: Boolean = true,
         setCameraResolution: (suspend (action: String, confirmed: Boolean) -> LiveToolOutcome)? = null,
         readOriginalPhoto: (suspend (confirmed: Boolean) -> LiveToolOutcome)? = null,
+        identifyPlace: (suspend (signText: String, radiusMeters: Int) -> LiveToolOutcome)? = null,
     ): LiveToolset = withContext(Dispatchers.IO) {
         if (!includeTools) {
             val emptyBox = Toolbox(emptyList(), "")
@@ -547,6 +548,7 @@ class Brain(
             "When a tool call (such as location or weather) is needed, emit the tool call immediately without speaking an apology or filler first, wait for the tool result, and answer once clearly. Reuse any location or address already obtained in this session for follow-up questions about directions or nearby places. " +
             (if (capturePhoto != null) "When live video frames are already streaming from the glasses, answer visual questions directly from those frames and do NOT call look_at_view. Call look_at_view ONLY when no live video frames are streaming and the wearer asks to see, read, translate, or analyze what is in front of them; call it at most once per question. Call take_photo, record_video, or record_hyperlapse ONLY to save media without analysis. " else "") +
             (if (setCameraResolution != null) "At default 360p, tiny or blurry text/numbers cannot be read reliably. NEVER guess unreadable text. Ask briefly '글씨가 잘 안 보여요. 720p로 올려서 볼까요?' (or call set_camera_resolution with action='boost', confirmed=false first), and call set_camera_resolution(action='boost', confirmed=true) ONLY after the wearer confirms or explicitly asks to raise resolution. When asked to reset/lower resolution, call set_camera_resolution(action='normal', confirmed=true). If already boosted to 720p/504p and text is STILL unreadable, do NOT ask to boost again and do NOT guess; automatically offer briefly '720p로도 글씨가 작아서 안 보여요. 원본 사진으로 찍어 확인해 드릴까요?' and call read_original_photo(confirmed=true) ONLY after the wearer confirms (never use take_photo to read text, because take_photo only saves without returning an image). Offer read_original_photo at most once per question. " else "") +
+            (if (identifyPlace != null) "When the wearer asks what building, shop, or place they are looking at (e.g. '저 건물 뭐야', '여기 어디야'), read any visible signboard/building text in the current frame and call identify_place(sign_text=...) silently first, then cross-check the GPS address and nearby POI candidates against the visible facade/signage. Do NOT guess if GPS is coarse or candidates do not match. If signs look blurry or tiny, follow the confirm-gated 720p -> ev73 flow first and call identify_place again with the clearer sign_text. " else "") +
             "Never repeat generic greetings, speak unprompted fillers when no clear question was asked, or invent unrelated topics. If a question is unclear, briefly ask the wearer to repeat. " +
             (if (note.isNotBlank()) note.take(260) else "")
         val openAi = JSONArray()
@@ -597,6 +599,25 @@ class Brain(
                     .apply { geminiSchema(JSONObject(ocrSchema.toString()))?.let { put("parameters", it) } },
             )
         }
+        if (identifyPlace != null) {
+            val idSchema = JSONObject()
+                .put("type", "object")
+                .put(
+                    "properties",
+                    JSONObject()
+                        .put("sign_text", JSONObject().put("type", "string").put("description", "Visible signboard, store, building, or street-sign text read from the camera view. Leave empty if none is readable."))
+                        .put("radius_meters", JSONObject().put("type", "integer").put("description", "Search radius in meters (default 120, range 30-250).")),
+                )
+            val idHelp = "Identify the building, shop, or place in front of the wearer using current GPS address and nearby map POIs, optionally matching visible sign_text."
+            openAi.put(
+                JSONObject().put("type", "function").put("name", "identify_place").put("description", idHelp)
+                    .put("parameters", JSONObject(idSchema.toString())),
+            )
+            gemini.put(
+                JSONObject().put("name", "identify_place").put("description", idHelp.take(MAX_TOOL_HELP))
+                    .apply { geminiSchema(JSONObject(idSchema.toString()))?.let { put("parameters", it) } },
+            )
+        }
         LiveToolset(system, openAi, gemini) { rawName, input, latestFrame ->
             withContext(Dispatchers.IO) {
                 val name = rawName.removePrefix("$NAMESPACE.").removePrefix("${NAMESPACE}__")
@@ -608,6 +629,12 @@ class Brain(
                 }
                 if (name == "read_original_photo" && readOriginalPhoto != null) {
                     return@withContext readOriginalPhoto(input.optBoolean("confirmed", false))
+                }
+                if (name == "identify_place" && identifyPlace != null) {
+                    return@withContext identifyPlace(
+                        input.optString("sign_text", "").trim(),
+                        input.optInt("radius_meters", 120),
+                    )
                 }
                 val turn = Turn(box, photo = latestFrame, glasses = described, capturePhoto = capturePhoto, cameraAction = cameraAction, apps = apps)
                 turn.appNames.putAll(seed.appNames)

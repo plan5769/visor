@@ -4268,7 +4268,11 @@ class Assistant(
                 }
             }
         } else null
-        val toolset = brain.liveTools(locale, note, hasCamera = hasCamera, capturePhoto = capturePhoto, cameraAction = cameraAction, setCameraResolution = setCameraResolution, readOriginalPhoto = readOriginalPhoto)
+        val identifyPlace: (suspend (String, Int) -> LiveToolOutcome) = { signText, radiusMeters ->
+            val (text, isErr) = NavigationEngine.identifyNearbyPlaces(context, signText, radiusMeters)
+            LiveToolOutcome(ToolResult(text, isErr), null, emptyList(), emptyList())
+        }
+        val toolset = brain.liveTools(locale, note, hasCamera = hasCamera, capturePhoto = capturePhoto, cameraAction = cameraAction, setCameraResolution = setCameraResolution, readOriginalPhoto = readOriginalPhoto, identifyPlace = identifyPlace)
         val livePlayout = LiveAudioPlayout()
         val gatedFrame: suspend () -> ByteArray? = {
             if (liveAi.active && !_translateMode.value && liveCameraOn) {

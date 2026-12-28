@@ -32,6 +32,10 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class GeoPoint(
     val lat: Double,
@@ -114,6 +118,545 @@ object NavigationEngine {
     fun currentState(): NavState = activeState.get()
 
     fun isKorea(lat: Double, lon: Double): Boolean = lat in 33.0..38.9 && lon in 124.5..132.0
+
+    private data class NearbyPoi(
+        val name: String,
+        val category: String,
+        val distanceMeters: Double,
+        val address: String = "",
+        val source: String = "",
+    )
+
+    private data class FixInfo(
+        val lat: Double,
+        val lon: Double,
+        val accuracyMeters: Float?,
+        val ageSec: Int,
+        val source: String,
+    )
+
+    private val poiHttp: OkHttpClient by lazy {
+        http.newBuilder()
+            .callTimeout(5, TimeUnit.SECONDS)
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private fun JSONObject.optClean(key: String): String =
+        if (isNull(key)) "" else optString(key).trim()
+
+    suspend fun identifyNearbyPlaces(
+        context: Context,
+        signText: String = "",
+        radiusMeters: Int = 120,
+        cfg: AssistantConfig = cfgProvider(),
+    ): Pair<String, Boolean> = withContext(Dispatchers.IO) {
+        val fix = resolveFixForPoi(context)
+            ?: return@withContext (
+                "Current GPS location is unavailable (permission denied or no recent fix). Do NOT guess which building this is; ask the wearer to enable location or read a sign/address aloud." to true
+                )
+        val lat = fix.lat
+        val lon = fix.lon
+        val r = radiusMeters.coerceIn(30, 250)
+        val cleanSign = signText.trim().take(60)
+        val inKr = isKorea(lat, lon)
+
+        val sources = LinkedHashSet<String>()
+        var address = ""
+        val nearbyAll = ArrayList<NearbyPoi>()
+        val signAll = ArrayList<NearbyPoi>()
+
+        val hasKakao = cfg.kakaoRestApiKey.isNotBlank() && inKr
+        val hasGoogle = cfg.googleMapsApiKey.isNotBlank()
+
+        if (hasKakao) {
+            val key = cfg.kakaoRestApiKey.trim()
+            val catCodes = listOf("PO3", "AT4", "CT1", "SW8", "CE7", "FD6", "CS2")
+            coroutineScope {
+                val addrJob = async { runCatching { fetchKakaoCoordAddress(key, lat, lon) }.getOrNull() }
+                val signJob = if (cleanSign.isNotEmpty()) {
+                    async { runCatching { fetchKakaoSignKeyword(key, cleanSign, lat, lon, maxOf(r, 300)) }.getOrDefault(emptyList()) }
+                } else null
+                val catJobs = catCodes.map { code ->
+                    async { runCatching { fetchKakaoCategory(key, code, lat, lon, r) }.getOrDefault(emptyList()) }
+                }
+                addrJob.await()?.let {
+                    address = it
+                    sources.add("kakao-addr")
+                }
+                signJob?.await()?.takeIf { it.isNotEmpty() }?.let {
+                    signAll.addAll(it)
+                    sources.add("kakao-keyword")
+                }
+                val catHits = catJobs.flatMap { it.await() }
+                if (catHits.isNotEmpty()) {
+                    nearbyAll.addAll(catHits)
+                    sources.add("kakao-category")
+                }
+            }
+        }
+
+        if (hasGoogle && (!inKr || (!hasKakao || nearbyAll.size < 2))) {
+            val key = cfg.googleMapsApiKey.trim()
+            coroutineScope {
+                val nearJob = async { runCatching { fetchGoogleNearby(key, lat, lon, r) }.getOrDefault(emptyList()) }
+                val signJob = if (cleanSign.isNotEmpty()) {
+                    async { runCatching { fetchGoogleTextNearby(key, cleanSign, lat, lon, maxOf(r, 300)) }.getOrDefault(emptyList()) }
+                } else null
+                val nearHits = nearJob.await()
+                if (nearHits.isNotEmpty()) {
+                    nearbyAll.addAll(nearHits)
+                    sources.add("google-places")
+                }
+                signJob?.await()?.takeIf { it.isNotEmpty() }?.let {
+                    signAll.addAll(it)
+                    sources.add("google-text")
+                }
+            }
+        }
+
+        if (address.isBlank() || nearbyAll.size < 4 || (cleanSign.isNotEmpty() && signAll.isEmpty())) {
+            coroutineScope {
+                val revJob = if (address.isBlank()) {
+                    async { runCatching { fetchNominatimReverse(lat, lon) }.getOrNull() }
+                } else null
+                val ovpJob = if (nearbyAll.size < 4) {
+                    async { runCatching { fetchOverpassNearby(lat, lon, r) }.getOrDefault(emptyList()) }
+                } else null
+                val nomSignJob = if (cleanSign.isNotEmpty() && signAll.isEmpty()) {
+                    async { runCatching { fetchNominatimSignNearby(cleanSign, lat, lon, r) }.getOrDefault(emptyList()) }
+                } else null
+
+                revJob?.await()?.let {
+                    address = it
+                    sources.add("nominatim-reverse")
+                }
+                val ovpHits = ovpJob?.await().orEmpty()
+                if (ovpHits.isNotEmpty()) {
+                    nearbyAll.addAll(ovpHits)
+                    sources.add("overpass")
+                }
+                nomSignJob?.await()?.takeIf { it.isNotEmpty() }?.let {
+                    signAll.addAll(it)
+                    sources.add("nominatim-search")
+                }
+            }
+        }
+
+        if (nearbyAll.isEmpty()) {
+            val photonHits = runCatching { fetchPhotonReverse(lat, lon) }.getOrDefault(emptyList())
+            if (photonHits.isNotEmpty()) {
+                nearbyAll.addAll(photonHits)
+                sources.add("photon-reverse")
+            }
+        }
+
+        val nearby = dedupePois(nearbyAll, maxItems = 14)
+        val normSign = cleanSign.lowercase(Locale.ROOT).filterNot { it.isWhitespace() }
+        val localMatches = if (normSign.length >= 2) {
+            nearby.filter {
+                val n = it.name.lowercase(Locale.ROOT).filterNot { c -> c.isWhitespace() }
+                n.contains(normSign) || normSign.contains(n)
+            }
+        } else emptyList()
+        val signMatches = dedupePois(signAll + localMatches, maxItems = 6)
+
+        val sb = StringBuilder()
+        val accText = fix.accuracyMeters?.let { "±${it.toInt()}m" } ?: "±unknown"
+        sb.appendLine("GPS: ${String.format(Locale.US, "%.5f, %.5f", lat, lon)} ($accText, age=${fix.ageSec}s, src=${fix.source})")
+        if (fix.accuracyMeters != null && fix.accuracyMeters > 100f) {
+            sb.appendLine("WARNING: GPS accuracy is coarse (±${fix.accuracyMeters.toInt()}m). Rely on visible signs rather than proximity alone.")
+        }
+        if (fix.ageSec > 180) {
+            sb.appendLine("WARNING: GPS fix is stale (${fix.ageSec}s old). Do not assume exact building without matching signage.")
+        }
+        if (address.isNotBlank()) sb.appendLine("Address: $address")
+        sb.appendLine("Sources: ${if (sources.isEmpty()) "none" else sources.joinToString(", ")}")
+
+        if (cleanSign.isNotEmpty()) {
+            sb.appendLine("Sign query: \"$cleanSign\"")
+            if (signMatches.isNotEmpty()) {
+                sb.appendLine("Sign matches:")
+                for (p in signMatches) sb.appendLine(formatPoi(p, includeAddress = true))
+            } else {
+                sb.appendLine("Sign matches: none near this GPS spot.")
+            }
+        }
+
+        if (nearby.isNotEmpty()) {
+            sb.appendLine("Nearby places within ${r}m (distance-sorted; no compass filter, verify against signage/facade):")
+            for (p in nearby) sb.appendLine(formatPoi(p, includeAddress = false))
+        } else {
+            sb.appendLine("Nearby places: none returned.")
+        }
+        sb.append("Guidance: Cross-check the camera facade/signs with these candidates. If uncertain, GPS is coarse, or signs are unreadable, say so honestly instead of guessing.")
+        sb.toString().take(1600) to false
+    }
+
+    private fun dedupePois(items: List<NearbyPoi>, maxItems: Int): List<NearbyPoi> {
+        val byKey = LinkedHashMap<String, NearbyPoi>()
+        for (item in items.sortedBy { it.distanceMeters }) {
+            val key = item.name.lowercase(Locale.ROOT).filterNot { it.isWhitespace() }
+            if (key.isEmpty()) continue
+            val prev = byKey[key]
+            if (prev == null) {
+                byKey[key] = item
+            } else if (prev.category.isBlank() && item.category.isNotBlank() && item.distanceMeters <= prev.distanceMeters + 25.0) {
+                byKey[key] = item.copy(
+                    distanceMeters = minOf(prev.distanceMeters, item.distanceMeters),
+                    address = item.address.ifBlank { prev.address },
+                )
+            }
+        }
+        return byKey.values.sortedBy { it.distanceMeters }.take(maxItems)
+    }
+
+    private fun formatPoi(p: NearbyPoi, includeAddress: Boolean): String {
+        val cat = p.category.ifBlank { "장소" }
+        val addrPart = if (includeAddress && p.address.isNotBlank()) ", ${p.address.take(45)}" else ""
+        return "- ${p.name} ($cat, ${p.distanceMeters.toInt()}m$addrPart)"
+    }
+
+    private suspend fun resolveFixForPoi(context: Context): FixInfo? {
+        val nowMs = System.currentTimeMillis()
+        val lm = runCatching { context.getSystemService(LocationManager::class.java) }.getOrNull()
+        val hasFine = runCatching {
+            context.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+        val hasCoarse = runCatching {
+            context.checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+
+        var bestLoc: Location? = null
+        if (lm != null && (hasFine || hasCoarse)) {
+            val providers = listOf("fused", LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+            for (p in providers) {
+                val loc = runCatching {
+                    if (p == LocationManager.GPS_PROVIDER && !hasFine) null
+                    else if (!lm.allProviders.contains(p)) null
+                    else lm.getLastKnownLocation(p)
+                }.getOrNull() ?: continue
+                bestLoc = pickBetterLocation(bestLoc, loc, nowMs)
+            }
+            val bestAge = bestLoc?.let { if (it.time > 0L) (nowMs - it.time).coerceAtLeast(0L) else 999_999L } ?: Long.MAX_VALUE
+            val bestAcc = bestLoc?.takeIf { it.hasAccuracy() && it.accuracy.isFinite() }?.accuracy ?: Float.MAX_VALUE
+            if (bestAge > 20_000L || bestAcc > 50f) {
+                val fresh = fetchFreshLocation(context, lm, hasFine)
+                if (fresh != null) bestLoc = pickBetterLocation(bestLoc, fresh, nowMs)
+            }
+        }
+
+        if (bestLoc != null) {
+            val ageMs = if (bestLoc.time > 0L) (nowMs - bestLoc.time).coerceAtLeast(0L) else 0L
+            val acc = bestLoc.takeIf { it.hasAccuracy() && it.accuracy.isFinite() && it.accuracy >= 0f }?.accuracy
+            recordFix(bestLoc.latitude, bestLoc.longitude, "", if (bestLoc.time > 0L) bestLoc.time else nowMs)
+            return FixInfo(
+                lat = bestLoc.latitude,
+                lon = bestLoc.longitude,
+                accuracyMeters = acc,
+                ageSec = (ageMs / 1000L).toInt(),
+                source = bestLoc.provider ?: "gps",
+            )
+        }
+
+        val cached = cachedFix(300_000L) ?: return null
+        return FixInfo(
+            lat = cached.lat,
+            lon = cached.lon,
+            accuracyMeters = null,
+            ageSec = ((nowMs - cached.timeMs).coerceAtLeast(0L) / 1000L).toInt(),
+            source = "cached",
+        )
+    }
+
+    private fun pickBetterLocation(cur: Location?, cand: Location, nowMs: Long): Location {
+        if (cur == null) return cand
+        val curAge = if (cur.time > 0L) (nowMs - cur.time).coerceAtLeast(0L) else Long.MAX_VALUE
+        val candAge = if (cand.time > 0L) (nowMs - cand.time).coerceAtLeast(0L) else Long.MAX_VALUE
+        if (candAge + 15_000L < curAge) return cand
+        if (curAge + 15_000L < candAge) return cur
+        val curAcc = cur.takeIf { it.hasAccuracy() && it.accuracy.isFinite() }?.accuracy ?: Float.MAX_VALUE
+        val candAcc = cand.takeIf { it.hasAccuracy() && it.accuracy.isFinite() }?.accuracy ?: Float.MAX_VALUE
+        return if (candAcc < curAcc) cand else cur
+    }
+
+    private suspend fun fetchFreshLocation(context: Context, lm: LocationManager, hasFine: Boolean): Location? {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) return null
+        val provider = listOf("fused", LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+            .firstOrNull { p ->
+                runCatching {
+                    (p != LocationManager.GPS_PROVIDER || hasFine) &&
+                        lm.allProviders.contains(p) &&
+                        lm.isProviderEnabled(p)
+                }.getOrDefault(false)
+            } ?: return null
+        val signal = android.os.CancellationSignal()
+        val done = CompletableDeferred<Location?>()
+        return try {
+            val started = runCatching {
+                lm.getCurrentLocation(provider, signal, context.mainExecutor) { loc ->
+                    done.complete(loc)
+                }
+                true
+            }.getOrDefault(false)
+            if (!started) null else withTimeoutOrNull(2_500L) { done.await() }
+        } finally {
+            runCatching { signal.cancel() }
+        }
+    }
+
+    private fun fetchKakaoCoordAddress(apiKey: String, lat: Double, lon: Double): String? {
+        val url = "https://dapi.kakao.com/v2/local/geo/coord2address.json?x=$lon&y=$lat&input_coord=WGS84"
+        val req = Request.Builder().url(url).header("Authorization", "KakaoAK $apiKey").build()
+        poiHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            val docs = JSONObject(resp.body?.string().orEmpty()).optJSONArray("documents") ?: return null
+            if (docs.length() == 0) return null
+            val d = docs.getJSONObject(0)
+            val road = d.optJSONObject("road_address")
+            val jibun = d.optJSONObject("address")
+            val addr = road?.optClean("address_name").orEmpty().ifBlank { jibun?.optClean("address_name").orEmpty() }
+            val bldg = road?.optClean("building_name").orEmpty()
+            return when {
+                bldg.isNotBlank() && addr.isNotBlank() -> "$bldg ($addr)"
+                addr.isNotBlank() -> addr
+                bldg.isNotBlank() -> bldg
+                else -> null
+            }
+        }
+    }
+
+    private fun fetchKakaoSignKeyword(apiKey: String, query: String, lat: Double, lon: Double, radiusMeters: Int): List<NearbyPoi> {
+        val enc = URLEncoder.encode(query, "UTF-8")
+        val url = "https://dapi.kakao.com/v2/local/search/keyword.json?query=$enc&x=$lon&y=$lat&radius=$radiusMeters&sort=distance&size=8"
+        val req = Request.Builder().url(url).header("Authorization", "KakaoAK $apiKey").build()
+        poiHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            return parseKakaoDocs(resp.body?.string().orEmpty(), lat, lon, "kakao-keyword")
+        }
+    }
+
+    private fun fetchKakaoCategory(apiKey: String, code: String, lat: Double, lon: Double, radiusMeters: Int): List<NearbyPoi> {
+        val url = "https://dapi.kakao.com/v2/local/search/category.json?category_group_code=$code&x=$lon&y=$lat&radius=$radiusMeters&sort=distance&size=5"
+        val req = Request.Builder().url(url).header("Authorization", "KakaoAK $apiKey").build()
+        poiHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            return parseKakaoDocs(resp.body?.string().orEmpty(), lat, lon, "kakao-category")
+        }
+    }
+
+    private fun parseKakaoDocs(raw: String, lat: Double, lon: Double, source: String): List<NearbyPoi> {
+        val docs = JSONObject(raw).optJSONArray("documents") ?: return emptyList()
+        val out = ArrayList<NearbyPoi>(docs.length())
+        for (i in 0 until docs.length()) {
+            val d = docs.getJSONObject(i)
+            val name = d.optClean("place_name")
+            if (name.isEmpty()) continue
+            val y = d.optClean("y").toDoubleOrNull() ?: continue
+            val x = d.optClean("x").toDoubleOrNull() ?: continue
+            val distRaw = d.optClean("distance").toDoubleOrNull()
+            val dist = if (distRaw != null && distRaw.isFinite() && distRaw >= 0.0) distRaw else distanceMeters(lat, lon, y, x)
+            val cat = d.optClean("category_group_name").ifBlank { d.optClean("category_name").substringAfterLast('>').trim() }
+            val addr = d.optClean("road_address_name").ifBlank { d.optClean("address_name") }
+            out += NearbyPoi(name, cat, dist, addr, source)
+        }
+        return out
+    }
+
+    private fun fetchGoogleNearby(apiKey: String, lat: Double, lon: Double, radiusMeters: Int): List<NearbyPoi> {
+        val body = JSONObject()
+            .put("maxResultCount", 15)
+            .put("rankPreference", "DISTANCE")
+            .put("languageCode", "ko")
+            .put(
+                "locationRestriction",
+                JSONObject().put(
+                    "circle",
+                    JSONObject()
+                        .put("center", JSONObject().put("latitude", lat).put("longitude", lon))
+                        .put("radius", radiusMeters.toDouble()),
+                ),
+            )
+        val req = Request.Builder()
+            .url("https://places.googleapis.com/v1/places:searchNearby")
+            .header("X-Goog-Api-Key", apiKey)
+            .header("X-Goog-FieldMask", "places.displayName,places.primaryTypeDisplayName,places.formattedAddress,places.location")
+            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        poiHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            return parseGooglePlaces(resp.body?.string().orEmpty(), lat, lon, Int.MAX_VALUE, "google-places")
+        }
+    }
+
+    private fun fetchGoogleTextNearby(apiKey: String, query: String, lat: Double, lon: Double, radiusMeters: Int): List<NearbyPoi> {
+        val body = JSONObject()
+            .put("textQuery", query)
+            .put("languageCode", "ko")
+            .put("maxResultCount", 6)
+            .put(
+                "locationBias",
+                JSONObject().put(
+                    "circle",
+                    JSONObject()
+                        .put("center", JSONObject().put("latitude", lat).put("longitude", lon))
+                        .put("radius", radiusMeters.toDouble()),
+                ),
+            )
+        val req = Request.Builder()
+            .url("https://places.googleapis.com/v1/places:searchText")
+            .header("X-Goog-Api-Key", apiKey)
+            .header("X-Goog-FieldMask", "places.displayName,places.primaryTypeDisplayName,places.formattedAddress,places.location")
+            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        poiHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            return parseGooglePlaces(resp.body?.string().orEmpty(), lat, lon, maxOf(radiusMeters * 3, 600), "google-text")
+        }
+    }
+
+    private fun parseGooglePlaces(raw: String, lat: Double, lon: Double, maxDistMeters: Int, source: String): List<NearbyPoi> {
+        val places = JSONObject(raw).optJSONArray("places") ?: return emptyList()
+        val out = ArrayList<NearbyPoi>(places.length())
+        for (i in 0 until places.length()) {
+            val p = places.getJSONObject(i)
+            val name = p.optJSONObject("displayName")?.optClean("text").orEmpty()
+            if (name.isEmpty()) continue
+            val loc = p.optJSONObject("location") ?: continue
+            val pLat = loc.optDouble("latitude", Double.NaN)
+            val pLon = loc.optDouble("longitude", Double.NaN)
+            if (!pLat.isFinite() || !pLon.isFinite()) continue
+            val dist = distanceMeters(lat, lon, pLat, pLon)
+            if (dist > maxDistMeters) continue
+            val cat = p.optJSONObject("primaryTypeDisplayName")?.optClean("text").orEmpty()
+            val addr = p.optClean("formattedAddress")
+            out += NearbyPoi(name, cat, dist, addr, source)
+        }
+        return out
+    }
+
+    private fun fetchNominatimReverse(lat: Double, lon: Double): String? {
+        val url = "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=$lat&lon=$lon&zoom=18&addressdetails=1&accept-language=ko,en"
+        val req = Request.Builder().url(url).header("User-Agent", "VisorSmartGlasses/1.0 (poi-identify)").build()
+        poiHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            val obj = JSONObject(resp.body?.string().orEmpty())
+            val name = obj.optClean("name")
+            val disp = obj.optClean("display_name")
+            val addrObj = obj.optJSONObject("address")
+            val shortAddr = if (addrObj != null) {
+                listOf("city", "borough", "suburb", "quarter", "road", "house_number")
+                    .mapNotNull { k -> addrObj.optClean(k).takeIf { it.isNotEmpty() } }
+                    .joinToString(" ")
+            } else ""
+            val addr = shortAddr.ifBlank { disp }
+            return when {
+                name.isNotBlank() && addr.isNotBlank() && !addr.contains(name) -> "$name ($addr)"
+                addr.isNotBlank() -> addr
+                name.isNotBlank() -> name
+                else -> null
+            }
+        }
+    }
+
+    private fun fetchNominatimSignNearby(signText: String, lat: Double, lon: Double, radiusMeters: Int): List<NearbyPoi> {
+        val vb = String.format(Locale.US, "%.6f,%.6f,%.6f,%.6f", lon - 0.006, lat + 0.005, lon + 0.006, lat - 0.005)
+        val enc = URLEncoder.encode(signText, "UTF-8")
+        val url = "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&accept-language=ko,en&bounded=1&viewbox=$vb&q=$enc"
+        val req = Request.Builder().url(url).header("User-Agent", "VisorSmartGlasses/1.0 (poi-identify)").build()
+        poiHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            val arr = JSONArray(resp.body?.string().orEmpty())
+            val out = ArrayList<NearbyPoi>(arr.length())
+            val maxDist = maxOf(radiusMeters * 4, 600).toDouble()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val name = o.optClean("name").ifBlank { o.optClean("display_name").substringBefore(',').trim() }
+                if (name.isEmpty()) continue
+                val pLat = o.optClean("lat").toDoubleOrNull() ?: continue
+                val pLon = o.optClean("lon").toDoubleOrNull() ?: continue
+                val dist = distanceMeters(lat, lon, pLat, pLon)
+                if (dist > maxDist) continue
+                val cat = o.optClean("type").ifBlank { o.optClean("category") }
+                val addr = o.optClean("display_name").take(50)
+                out += NearbyPoi(name, cat, dist, addr, "nominatim-search")
+            }
+            return out
+        }
+    }
+
+    private fun fetchOverpassNearby(lat: Double, lon: Double, radiusMeters: Int): List<NearbyPoi> {
+        val q = "[out:json][timeout:4];(node(around:$radiusMeters,$lat,$lon)[\"name\"];way(around:$radiusMeters,$lat,$lon)[\"name\"];);out center 30;"
+        val body = ("data=" + URLEncoder.encode(q, "UTF-8"))
+            .toRequestBody("application/x-www-form-urlencoded".toMediaType())
+        val req = Request.Builder()
+            .url("https://overpass-api.de/api/interpreter")
+            .header("User-Agent", "VisorSmartGlasses/1.0 (poi-identify)")
+            .post(body)
+            .build()
+        val noisyPlaces = setOf("city", "borough", "suburb", "quarter", "neighbourhood", "state", "province", "country", "county", "district")
+        val catKeys = listOf("amenity", "shop", "tourism", "office", "historic", "healthcare", "leisure", "public_transport", "railway", "craft", "building")
+        poiHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            val els = JSONObject(resp.body?.string().orEmpty()).optJSONArray("elements") ?: return emptyList()
+            val out = ArrayList<NearbyPoi>(els.length())
+            for (i in 0 until els.length()) {
+                val el = els.getJSONObject(i)
+                val tags = el.optJSONObject("tags") ?: continue
+                val name = tags.optClean("name:ko").ifBlank { tags.optClean("name") }
+                if (name.isEmpty()) continue
+                val placeTag = tags.optClean("place")
+                if (tags.has("boundary") || placeTag in noisyPlaces) continue
+                if (tags.has("highway") && !tags.has("public_transport") && !tags.has("amenity") && !tags.has("shop")) continue
+                val cat = catKeys.firstNotNullOfOrNull { k ->
+                    val v = tags.optClean(k)
+                    if (v.isEmpty()) null else if (k == "building" && v == "yes") "building" else v
+                }.orEmpty()
+                if (cat.isEmpty() && (tags.has("waterway") || tags.has("landuse") || tags.has("natural"))) continue
+                val center = el.optJSONObject("center")
+                val elLat = el.optDouble("lat", Double.NaN).takeIf { it.isFinite() }
+                    ?: center?.optDouble("lat", Double.NaN)?.takeIf { it.isFinite() }
+                    ?: continue
+                val elLon = el.optDouble("lon", Double.NaN).takeIf { it.isFinite() }
+                    ?: center?.optDouble("lon", Double.NaN)?.takeIf { it.isFinite() }
+                    ?: continue
+                val dist = distanceMeters(lat, lon, elLat, elLon)
+                out += NearbyPoi(name, cat, dist, "", "overpass")
+            }
+            return out
+        }
+    }
+
+    private fun fetchPhotonReverse(lat: Double, lon: Double): List<NearbyPoi> {
+        val url = "https://photon.komoot.io/reverse?lat=$lat&lon=$lon&limit=8"
+        val req = Request.Builder().url(url).header("User-Agent", "VisorSmartGlasses/1.0 (poi-identify)").build()
+        val noisyVals = setOf("city", "borough", "suburb", "quarter", "neighbourhood", "state", "province", "postcode")
+        poiHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            val feats = JSONObject(resp.body?.string().orEmpty()).optJSONArray("features") ?: return emptyList()
+            val out = ArrayList<NearbyPoi>(feats.length())
+            for (i in 0 until feats.length()) {
+                val f = feats.getJSONObject(i)
+                val props = f.optJSONObject("properties") ?: continue
+                val name = props.optClean("name")
+                if (name.isEmpty() || name.all { it.isDigit() }) continue
+                val osmKey = props.optClean("osm_key")
+                val osmVal = props.optClean("osm_value")
+                if (osmKey == "boundary" || osmKey == "highway" || osmVal in noisyVals) continue
+                val coords = f.optJSONObject("geometry")?.optJSONArray("coordinates") ?: continue
+                if (coords.length() < 2) continue
+                val pLon = coords.optDouble(0, Double.NaN)
+                val pLat = coords.optDouble(1, Double.NaN)
+                if (!pLat.isFinite() || !pLon.isFinite()) continue
+                val cat = osmVal.ifBlank { osmKey }
+                out += NearbyPoi(name, cat, distanceMeters(lat, lon, pLat, pLon), "", "photon-reverse")
+            }
+            return out
+        }
+    }
 
     fun normalizeMode(mode: String): String {
         val m = mode.trim().lowercase()
