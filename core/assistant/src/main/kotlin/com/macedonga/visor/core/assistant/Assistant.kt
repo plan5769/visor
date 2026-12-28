@@ -6420,6 +6420,26 @@ class Assistant(
             val firstPcm = firstRes.getOrThrow()
             val ttsWaitMs = System.currentTimeMillis() - waitT0
             val totalToAudioMs = if (turnStartedAtMs > 0L) System.currentTimeMillis() - turnStartedAtMs else -1L
+            var prefetchedPair: Pair<Int, kotlin.Result<SpeechPcm>>? = null
+            var prebufMs = 0L
+            val rtfRecent = (System.currentTimeMillis() - LocalTtsManager.lastObservedRtfAtMs) in 0..300_000L
+            if (c.tts == TtsPath.LOCAL && rtfRecent && LocalTtsManager.lastObservedRtf >= 0.85f) {
+                val preT0 = System.currentTimeMillis()
+                val preDeadline = preT0 + 6_500L
+                while (System.currentTimeMillis() < preDeadline) {
+                    check(interaction !in l.partnerTurns || (link === l && l.partnerCanAnswer(interaction))) { "The glasses closed this 3p turn before playback" }
+                    if (!isLive && (interaction in l.preempted || turnSeq.get() != turnToken)) throw CancellationException("preempted during prebuffer")
+                    val poll = pcmChannel.tryReceive()
+                    if (poll.isSuccess) {
+                        prefetchedPair = poll.getOrThrow()
+                        prebufMs = System.currentTimeMillis() - preT0
+                        break
+                    }
+                    if (poll.isClosed) break
+                    delay(50L)
+                }
+                if (prebufMs > 0L) say("Speech: prebuffered chunk 2 in ${prebufMs}ms (lastRtf=${String.format(Locale.US, "%.2f", LocalTtsManager.lastObservedRtf)})")
+            }
             val mux = l.mux; val m0 = checkNotNull(l.m0); val s0 = checkNotNull(l.s0)
             check(interaction !in l.partnerTurns || (link === l && l.partnerCanAnswer(interaction))) { "The glasses closed this 3p turn before playback" }
             if (!isLive && (interaction in l.preempted || turnSeq.get() != turnToken)) throw CancellationException("preempted before stream")
@@ -6477,7 +6497,33 @@ class Assistant(
                 if (firstPcm.rate > 0) pendingPackets.addAll(encoder.encode(ShortArray(firstPcm.rate * 120 / 1000)))
                 pendingPackets.addAll(encoder.encode(firstPcm.samples)); flushPairs(false)
                 var chunkIdx = 1
-                for ((len, res) in pcmChannel) {
+                var pendingPrefetch = prefetchedPair
+                val keepAliveSilence = if (c.tts == TtsPath.LOCAL && firstPcm.rate > 0) ShortArray((firstPcm.rate * 80) / 1000) else ShortArray(0)
+                while (true) {
+                    val pair: Pair<Int, kotlin.Result<SpeechPcm>> = if (pendingPrefetch != null) {
+                        val p = pendingPrefetch
+                        pendingPrefetch = null
+                        p
+                    } else {
+                        val poll = pcmChannel.tryReceive()
+                        if (poll.isSuccess) {
+                            poll.getOrThrow()
+                        } else if (poll.isClosed) {
+                            break
+                        } else {
+                            if (!isLive && (interaction in l.preempted || turnSeq.get() != turnToken)) throw CancellationException("preempted waiting chunk")
+                            if (firstFrameSent && keepAliveSilence.isNotEmpty() && pendingPackets.size < 2) {
+                                val behindMs = (System.nanoTime() - start) / 1_000_000 - dueUs / 1000
+                                if (behindMs >= 100L) {
+                                    pendingPackets.addAll(encoder.encode(keepAliveSilence))
+                                    flushPairs(false)
+                                }
+                            }
+                            delay(40L)
+                            continue
+                        }
+                    }
+                    val (len, res) = pair
                     val err = res.exceptionOrNull()
                     if (err is CancellationException) throw err
                     if (res.isFailure) { say("Speech: TTS failed on chunk ${chunkIdx + 1} (${err?.message}); finishing early"); break }

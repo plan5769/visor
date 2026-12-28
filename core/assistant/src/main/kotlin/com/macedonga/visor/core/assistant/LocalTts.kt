@@ -182,6 +182,59 @@ internal fun sanitizeLocalTtsText(raw: String): String {
 internal fun toSupertonicInput(text: String): String =
     java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKD)
 
+internal fun splitSupertonicSentences(text: String): List<String> {
+    val out = ArrayList<String>()
+    val sb = StringBuilder()
+    var i = 0
+    while (i < text.length) {
+        val ch = text[i]
+        sb.append(ch)
+        val isTerm = ch == '!' || ch == '?' || ch == '。' || ch == '？' || ch == '！' ||
+            (ch == '.' && !(i > 0 && text[i - 1].isDigit()))
+        if (isTerm && i + 1 < text.length && text[i + 1].isWhitespace()) {
+            val part = sb.toString().trim()
+            if (part.length >= 2) {
+                out += part
+                sb.setLength(0)
+                while (i + 1 < text.length && text[i + 1].isWhitespace()) i++
+            }
+        }
+        i++
+    }
+    val tail = sb.toString().trim()
+    if (tail.isNotEmpty()) out += tail
+    return if (out.isEmpty() && text.isNotBlank()) listOf(text.trim()) else out
+}
+
+internal fun joinSentenceFloats(pieces: List<FloatArray>, rate: Int, gapMs: Int = 180): FloatArray {
+    if (pieces.isEmpty()) return FloatArray(0)
+    if (pieces.size == 1) return pieces[0]
+    val gapSamples = (rate * gapMs / 1000).coerceAtLeast(0)
+    val fadeSamples = (rate * 10 / 1000).coerceAtLeast(1)
+    var total = 0
+    for ((idx, p) in pieces.withIndex()) {
+        total += p.size
+        if (idx < pieces.lastIndex) total += gapSamples
+    }
+    val out = FloatArray(total)
+    var pos = 0
+    for ((idx, p) in pieces.withIndex()) {
+        val n = p.size
+        val f = minOf(fadeSamples, n / 4).coerceAtLeast(0)
+        for (j in 0 until n) {
+            val env = when {
+                f > 0 && j < f -> j.toFloat() / f.toFloat()
+                f > 0 && j >= n - f -> (n - 1 - j).toFloat() / f.toFloat()
+                else -> 1f
+            }
+            out[pos + j] = p[j] * env
+        }
+        pos += n
+        if (idx < pieces.lastIndex) pos += gapSamples
+    }
+    return out
+}
+
 internal fun applyPitchShift(samples: FloatArray, pitch: Float): FloatArray {
     if (samples.size < 4 || pitch in 0.99f..1.01f) return samples
     val p = pitch.coerceIn(0.88f, 1.12f).toDouble()
@@ -237,12 +290,19 @@ internal fun removeBoomAndNormalize(samples: FloatArray, rate: Int): Pair<FloatA
         LocalTtsManager.lastGainStats = st
         return filtered to st
     }
-    val peakGain = 0.72f / peak
     val rmsGain = 0.10f / rms
-    val gain = minOf(peakGain, rmsGain).coerceIn(0.4f, 1.65f)
-    val st = String.format(Locale.US, "rate=%d dc=%.3f pk=%.2f rms=%.3f g=%.2f(hpf+rms)", rate, mean, peak, rms, gain)
+    val gain = rmsGain.coerceIn(0.55f, 1.40f)
+    val st = String.format(Locale.US, "rate=%d dc=%.3f pk=%.2f rms=%.3f g=%.2f(hpf+soft)", rate, mean, peak, rms, gain)
     LocalTtsManager.lastGainStats = st
-    val out = FloatArray(filtered.size) { i -> (filtered[i] * gain).coerceIn(-0.90f, 0.90f) }
+    val out = FloatArray(filtered.size) { i ->
+        val scaled = filtered[i] * gain
+        val absScaled = kotlin.math.abs(scaled)
+        if (absScaled <= 0.70f) scaled
+        else {
+            val limited = 0.70f + 0.20f * kotlin.math.tanh(((absScaled - 0.70f) / 0.20f).toDouble()).toFloat()
+            if (scaled < 0f) -limited else limited
+        }
+    }
     val fadeIn = (rate * 8 / 1000).coerceIn(1, out.size)
     for (i in 0 until fadeIn) {
         out[i] = out[i] * (i.toFloat() / fadeIn.toFloat())
@@ -481,7 +541,8 @@ object LocalTtsManager {
         val requestedSteps = if (numStepsOverride in 3..12) numStepsOverride else pack.defaultNumSteps
         val pm = runCatching { context.applicationContext.getSystemService(android.os.PowerManager::class.java) }.getOrNull()
         val screenOff = pm != null && !pm.isInteractive
-        val effectiveSteps = requestedSteps
+        val minSteps = if (pack.arch == LocalTtsArch.SUPERTONIC) 5 else 3
+        val effectiveSteps = requestedSteps.coerceAtLeast(minSteps)
         val cacheKey = "${pack.id}:${pack.defaultLang}:$baseSpeed:$safePitch:$effectiveSteps:${voiceId.trim().ifEmpty { "0" }}:$cleanText"
         if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] }?.let {
             val hitStats = "cache=hit pack=${pack.id} steps=$effectiveSteps len=${cleanText.length}"
@@ -510,7 +571,7 @@ object LocalTtsManager {
                 runCatching { File(packDir(app, pack.id), SPEAKERS_MARKER).writeText(count.toString()) }
                 val sid = parseLocalSpeakerId(voiceId, count)
                 val genStartMs = System.currentTimeMillis()
-                val audio = try {
+                val synthResult: Pair<FloatArray, Int> = try {
                     when (pack.arch) {
                         LocalTtsArch.SUPERTONIC -> {
                             val genConfig = GenerationConfig().apply {
@@ -523,10 +584,32 @@ object LocalTtsManager {
                                     "silence_duration" to "0.20",
                                 )
                             }
-                            engine.generateWithConfig(toSupertonicInput(cleanText), genConfig)
+                            val parts = splitSupertonicSentences(cleanText)
+                            if (parts.size <= 1) {
+                                val a = engine.generateWithConfig(toSupertonicInput(cleanText), genConfig)
+                                a.samples to a.sampleRate
+                            } else {
+                                val pieces = ArrayList<FloatArray>(parts.size)
+                                var outRate = 0
+                                for (part in parts) {
+                                    coroutineContext.ensureActive()
+                                    val a = engine.generateWithConfig(toSupertonicInput(part), genConfig)
+                                    if (a.samples.isNotEmpty()) {
+                                        if (outRate <= 0 && a.sampleRate > 0) outRate = a.sampleRate
+                                        pieces += a.samples
+                                    }
+                                }
+                                val rateFinal = outRate.takeIf { it > 0 } ?: 44_100
+                                joinSentenceFloats(pieces, rateFinal) to rateFinal
+                            }
                         }
-                        LocalTtsArch.VITS_MIMIC3 -> engine.generate(cleanText, sid, effectiveSpeed)
+                        LocalTtsArch.VITS_MIMIC3 -> {
+                            val a = engine.generate(cleanText, sid, effectiveSpeed)
+                            a.samples to a.sampleRate
+                        }
                     }
+                } catch (c: kotlinx.coroutines.CancellationException) {
+                    throw c
                 } catch (e: UnsatisfiedLinkError) {
                     releaseLocked()
                     throw SpeechError("오프라인 TTS 네이티브 오류: ${e.message}")
@@ -536,7 +619,7 @@ object LocalTtsManager {
                 coroutineContext.ensureActive()
                 val genMs = System.currentTimeMillis() - genStartMs
                 lastSynthStats = "cache=miss pack=${pack.id} sid=$sid norm=NFKD spd=${String.format(Locale.US, "%.2f", effectiveSpeed)} pitch=${String.format(Locale.US, "%.2f", safePitch)} reloaded=$reloaded lockMs=${waitDoneMs - synthEnterMs} loadMs=$loadMs genMs=$genMs steps=$effectiveSteps len=${cleanText.length}"
-                val samples = audio.samples
+                val samples = synthResult.first
                 if (samples.isEmpty()) {
                     val dir = packDir(app, pack.id)
                     val mFile = File(dir, "ko_KO-kss_low.onnx")
@@ -553,7 +636,7 @@ object LocalTtsManager {
                             "d=$dCount, koLang=$koLang, koDict=$koDict, phondata=$pData)"
                     )
                 }
-                val rate = audio.sampleRate.takeIf { it > 0 } ?: 44_100
+                val rate = synthResult.second.takeIf { it > 0 } ?: 44_100
                 val durMs = (samples.size * 1000L) / rate
                 val rtf = if (durMs > 0L) genMs.toFloat() / durMs.toFloat() else 0f
                 if (durMs >= 700L) {
@@ -584,13 +667,14 @@ object LocalTtsManager {
 
     private fun applySoftTail(pcm: ShortArray, rate: Int): ShortArray {
         if (pcm.isEmpty()) return pcm
-        val fadeSamples = (rate * 12 / 1000).coerceIn(1, pcm.size)
+        val fadeSamples = (rate * 25 / 1000).coerceIn(1, pcm.size)
         val start = pcm.size - fadeSamples
         for (i in 0 until fadeSamples) {
-            val gain = (fadeSamples - 1 - i).toFloat() / fadeSamples.toFloat()
+            val phase = i.toDouble() / fadeSamples.toDouble()
+            val gain = (0.5 * (1.0 + kotlin.math.cos(kotlin.math.PI * phase))).toFloat()
             pcm[start + i] = (pcm[start + i] * gain).toInt().toShort()
         }
-        val padSamples = (rate * 40 / 1000).coerceAtLeast(0)
+        val padSamples = (rate * 80 / 1000).coerceAtLeast(0)
         return pcm.copyOf(pcm.size + padSamples)
     }
 

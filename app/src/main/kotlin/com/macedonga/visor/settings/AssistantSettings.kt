@@ -976,7 +976,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                     if (config.tts == TtsPath.LOCAL) row {
                         var speedDraft by remember(config.localTtsSpeed) { mutableStateOf(config.localTtsSpeed) }
                         var pitchDraft by remember(config.localTtsPitch) { mutableStateOf(config.localTtsPitch) }
-                        var stepsDraft by remember(config.localTtsNumSteps) { mutableStateOf(config.localTtsNumSteps.toFloat()) }
+                        var stepsDraft by remember(config.localTtsNumSteps) { mutableStateOf(config.localTtsNumSteps.coerceIn(5, 12).toFloat()) }
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1038,20 +1038,20 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                                 steps = 11,
                             )
                             Text(
-                                "품질 스텝: ${Math.round(stepsDraft)} (높을수록 또렷·느림)",
+                                "품질 스텝: ${Math.round(stepsDraft)} (최소 5 고정 · 높을수록 또렷·느림)",
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             Slider(
                                 value = stepsDraft,
                                 onValueChange = {
-                                    stepsDraft = Math.round(it).coerceIn(3, 12).toFloat()
+                                    stepsDraft = Math.round(it).coerceIn(5, 12).toFloat()
                                 },
                                 onValueChangeFinished = {
-                                    val st = Math.round(stepsDraft).coerceIn(3, 12)
+                                    val st = Math.round(stepsDraft).coerceIn(5, 12)
                                     model.store.update { it.copy(localTtsNumSteps = st) }
                                 },
-                                valueRange = 3f..12f,
-                                steps = 8,
+                                valueRange = 5f..12f,
+                                steps = 6,
                             )
                             Text(
                                 "음색 자체 변경은 위 보이스 선택(화자 SID 0~9)을 사용하세요.",

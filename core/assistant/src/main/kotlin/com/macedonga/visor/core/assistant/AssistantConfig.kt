@@ -49,7 +49,7 @@ data class AssistantConfig(
     val localTtsVoice: String = "0",
     val localTtsSpeed: Float = 1.0f,
     val localTtsPitch: Float = 1.0f,
-    val localTtsNumSteps: Int = 4,
+    val localTtsNumSteps: Int = 5,
     // Phone system TTS engine/voice/speed/pitch (used when tts == TtsPath.PHONE or phone fallback).
     val phoneTtsEngine: String = "",
     val phoneTtsVoice: String = "",
