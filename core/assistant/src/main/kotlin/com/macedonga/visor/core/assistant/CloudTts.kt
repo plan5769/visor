@@ -95,7 +95,7 @@ internal fun geminiTtsBody(text: String, voice: String): JSONObject =
             JSONArray().put(
                 JSONObject().put(
                     "parts",
-                    JSONArray().put(JSONObject().put("text", "Read the following text aloud:\n$text")),
+                    JSONArray().put(JSONObject().put("text", text)),
                 ),
             ),
         )
