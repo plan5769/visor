@@ -172,14 +172,14 @@ object NavigationEngine {
 
         if (hasKakao) {
             val key = cfg.kakaoRestApiKey.trim()
-            val catCodes = listOf("PO3", "AT4", "CT1", "SW8", "CE7", "FD6", "CS2")
+            val catCodes = listOf("PO3", "AT4", "CT1", "SW8", "CE7", "FD6", "CS2", "HP8", "PM9", "BK9", "AD5", "MT1", "SC4", "AC5")
             coroutineScope {
                 val addrJob = async { runCatching { fetchKakaoCoordAddress(key, lat, lon) }.getOrNull() }
                 val signJob = if (cleanSign.isNotEmpty()) {
                     async { runCatching { fetchKakaoSignKeyword(key, cleanSign, lat, lon, maxOf(r, 300)) }.getOrDefault(emptyList()) }
                 } else null
-                val catJobs = catCodes.map { code ->
-                    async { runCatching { fetchKakaoCategory(key, code, lat, lon, r) }.getOrDefault(emptyList()) }
+                val catJobs = catCodes.chunked(5).map { batch ->
+                    async { batch.flatMap { code -> runCatching { fetchKakaoCategory(key, code, lat, lon, r) }.getOrDefault(emptyList()) } }
                 }
                 addrJob.await()?.let {
                     address = it
@@ -197,14 +197,18 @@ object NavigationEngine {
             }
         }
 
-        if (hasGoogle && (!inKr || (!hasKakao || nearbyAll.size < 2))) {
+        val needGoogleNear = !inKr || !hasKakao || nearbyAll.size < 2
+        val needGoogleSign = cleanSign.isNotEmpty() && (!inKr || !hasKakao || signAll.isEmpty())
+        if (hasGoogle && (needGoogleNear || needGoogleSign)) {
             val key = cfg.googleMapsApiKey.trim()
             coroutineScope {
-                val nearJob = async { runCatching { fetchGoogleNearby(key, lat, lon, r) }.getOrDefault(emptyList()) }
-                val signJob = if (cleanSign.isNotEmpty()) {
+                val nearJob = if (needGoogleNear) {
+                    async { runCatching { fetchGoogleNearby(key, lat, lon, r) }.getOrDefault(emptyList()) }
+                } else null
+                val signJob = if (needGoogleSign) {
                     async { runCatching { fetchGoogleTextNearby(key, cleanSign, lat, lon, maxOf(r, 300)) }.getOrDefault(emptyList()) }
                 } else null
-                val nearHits = nearJob.await()
+                val nearHits = nearJob?.await().orEmpty()
                 if (nearHits.isNotEmpty()) {
                     nearbyAll.addAll(nearHits)
                     sources.add("google-places")
