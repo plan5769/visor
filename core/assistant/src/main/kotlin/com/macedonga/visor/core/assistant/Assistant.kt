@@ -536,7 +536,8 @@ class Assistant(
                         }
                         if (pcm != null && pcm.samples.isNotEmpty()) {
                             recordReferenceTtsRms(pcm.samples, pcm.rate, "cue")
-                            if (pcm.rate == outRate) pcm.samples else resampleMonoPcm(pcm.samples, pcm.rate, outRate)
+                            val normCue = normalizeSpeechCuePcm(pcm.samples, pcm.rate, "cue-cam")
+                            if (pcm.rate == outRate) normCue else resampleMonoPcm(normCue, pcm.rate, outRate)
                         } else null
                     } else null
                     if (ttsOut != null || (chime.isNotEmpty() && !wantSpeak)) {
@@ -4305,12 +4306,11 @@ class Assistant(
     @Volatile private var lastNormalMusicVolRatio: Double = -1.0
 
     private fun currentRefVoiceRms(): Double {
-        val cur = cachedRefVoiceRms
-        if (cur > 0.0) return cur
-        val saved = audioGainPrefs.getFloat("ref_rms", 0f).toDouble()
-        val resolved = if (saved in 2500.0..11000.0) saved else 5800.0
-        cachedRefVoiceRms = resolved
-        return resolved
+        if (cachedRefVoiceRms != UNIFIED_SPEECH_RMS) {
+            cachedRefVoiceRms = UNIFIED_SPEECH_RMS
+            audioGainPrefs.edit().putFloat("ref_rms", UNIFIED_SPEECH_RMS.toFloat()).apply()
+        }
+        return UNIFIED_SPEECH_RMS
     }
 
     private fun normalizeGainVoiceId(raw: String): String =
@@ -4362,7 +4362,7 @@ class Assistant(
         say("Audio gain ref fixed ($tag): meas=${measured.toInt()} ref=${UNIFIED_SPEECH_RMS.toInt()}")
     }
 
-    private fun normalizeSpeechCuePcm(samples: ShortArray, rate: Int): ShortArray {
+    private fun normalizeSpeechCuePcm(samples: ShortArray, rate: Int, logTag: String = ""): ShortArray {
         val minSamples = (rate.toLong() * 3L) / 10L
         val chunkSize = (rate / 5).coerceAtLeast(1024)
         var sumSq = 0.0
@@ -4384,8 +4384,11 @@ class Assistant(
         }
         if (active < minSamples) return samples
         val rms = kotlin.math.sqrt(sumSq / active)
-        val gain = (UNIFIED_SPEECH_RMS / rms).toFloat().coerceIn(0.40f, 2.00f)
+        val gain = (UNIFIED_SPEECH_RMS / rms).toFloat().coerceIn(0.35f, 2.00f)
         if (kotlin.math.abs(gain - 1.0f) < 0.04f) return samples
+        if (logTag.isNotEmpty()) {
+            say("Audio gain norm ($logTag): rms=${rms.toInt()} -> ${UNIFIED_SPEECH_RMS.toInt()} g=${String.format(Locale.US, "%.2f", gain)}")
+        }
         return applyGainSoftLimit(samples, gain)
     }
 
@@ -4427,7 +4430,12 @@ class Assistant(
     }
 
     private fun maybeBoostLiveCallVolume(am: android.media.AudioManager?, comm: Boolean, isCue: Boolean) {
-        if (!comm || isCue || am == null || callVolBoostedThisSession) return
+        if (isCue || am == null) return
+        if (!comm) {
+            callVolBoostedThisSession = false
+            return
+        }
+        if (callVolBoostedThisSession) return
         callVolBoostedThisSession = true
         runCatching {
             val callVol = am.getStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL)
@@ -4438,7 +4446,7 @@ class Assistant(
             val curRatio = musicVol.toDouble() / musicMax.toDouble()
             val target = kotlin.math.round(curRatio * callMax).toInt().coerceIn(if (curRatio > 0.0) 1 else 0, callMax)
             if (target != callVol) {
-                savedCallVol = callVol
+                if (savedCallVol == null) savedCallVol = callVol
                 am.setStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL, target, 0)
                 say("Live AI volume sync: callVol $callVol -> $target/$callMax (music $musicVol/$musicMax)")
             }
@@ -4476,7 +4484,7 @@ class Assistant(
         }
         val playSamples = if (isSpeechRef) {
             recordReferenceTtsRms(samples, rate, "cue")
-            normalizeSpeechCuePcm(samples, rate)
+            normalizeSpeechCuePcm(samples, rate, "cue")
         } else {
             samples
         }
@@ -5058,7 +5066,7 @@ class Assistant(
                     val mx = am.getStreamMaxVolume(android.media.AudioManager.STREAM_VOICE_CALL)
                     mx > 0 && am.getStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL) * 5 >= mx * 4
                 }
-                val gainVoiceId = if (isLocalTtsTurn) "local" else (activeLiveSession?.activeVoiceName ?: "default")
+                val gainVoiceId = if (isLocalTtsTurn) "local:${store.config.value.localTtsModel.ifBlank { "auto" }}:${store.config.value.localTtsVoice.ifBlank { "0" }}" else (activeLiveSession?.activeVoiceName ?: "default")
                 val gainRoute = if (comm) "COMM" else "MEDIA"
                 val turnGain = if (isCue) 1.0f else computeLiveVoiceGain(gainVoiceId, comm, callVolHigh)
                 var gainSumSq = 0.0
@@ -6174,8 +6182,9 @@ class Assistant(
                 say("Speech: early-open (ttsWait=${ttsWaitMs}ms, ttft=${ttftMs}ms, toAudio=${openedAtElapsedMs}ms) from $engineLabel (${firstPcm.synthStats}, ${firstPcm.gainStats})")
                 val refTag = if (cfg.tts == TtsPath.EDGE) "edge" else "local-${cfg.localTtsModel.ifBlank { "auto" }}"
                 recordReferenceTtsRms(firstPcm.samples, firstPcm.rate, refTag)
+                val normEarlyFirst = normalizeSpeechCuePcm(firstPcm.samples, firstPcm.rate, refTag)
                 if (firstPcm.rate > 0) pendingPackets.addAll(encoder.encode(ShortArray(firstPcm.rate * 120 / 1000)))
-                pendingPackets.addAll(encoder.encode(firstPcm.samples))
+                pendingPackets.addAll(encoder.encode(normEarlyFirst))
                 flushPairs(false)
 
                 var chunkIdx = 1
@@ -6194,8 +6203,9 @@ class Assistant(
                     }
                     if (pcm.samples.isNotEmpty()) {
                         recordReferenceTtsRms(pcm.samples, pcm.rate, refTag)
+                        val normChunk = normalizeSpeechCuePcm(pcm.samples, pcm.rate, refTag)
                         if (spacer.isNotEmpty()) pendingPackets.addAll(encoder.encode(spacer))
-                        pendingPackets.addAll(encoder.encode(pcm.samples))
+                        pendingPackets.addAll(encoder.encode(normChunk))
                     }
                     encodedChars += len
                     chunkIdx++
@@ -6617,8 +6627,9 @@ class Assistant(
                 say("Speech: streaming ${text.length} chars ($chunkCountLabel, spec=$usedSpec, ttsWait=${ttsWaitMs}ms, ttft=${ttftMs}ms, toAudio=${totalToAudioMs}ms) from $engineLabel (${firstPcm.synthStats}, ${firstPcm.gainStats})")
                 val refTag = if (c.tts == TtsPath.EDGE) "edge" else "local-${c.localTtsModel.ifBlank { "auto" }}"
                 recordReferenceTtsRms(firstPcm.samples, firstPcm.rate, refTag)
+                val normStreamFirst = normalizeSpeechCuePcm(firstPcm.samples, firstPcm.rate, refTag)
                 if (firstPcm.rate > 0) pendingPackets.addAll(encoder.encode(ShortArray(firstPcm.rate * 120 / 1000)))
-                pendingPackets.addAll(encoder.encode(firstPcm.samples)); flushPairs(false)
+                pendingPackets.addAll(encoder.encode(normStreamFirst)); flushPairs(false)
                 var chunkIdx = 1
                 var pendingPrefetch = prefetchedPair
                 val keepAliveSilence = if (c.tts == TtsPath.LOCAL && firstPcm.rate > 0) ShortArray((firstPcm.rate * 80) / 1000) else ShortArray(0)
@@ -6657,8 +6668,9 @@ class Assistant(
                     if (pcm.rate != firstPcm.rate) { say("Speech: rate changed (${firstPcm.rate} -> ${pcm.rate}); skipping chunk ${chunkIdx + 1}"); chunkIdx++; continue }
                     if (pcm.samples.isNotEmpty()) {
                         recordReferenceTtsRms(pcm.samples, pcm.rate, refTag)
+                        val normChunk = normalizeSpeechCuePcm(pcm.samples, pcm.rate, refTag)
                         if (spacer.isNotEmpty()) pendingPackets.addAll(encoder.encode(spacer))
-                        pendingPackets.addAll(encoder.encode(pcm.samples))
+                        pendingPackets.addAll(encoder.encode(normChunk))
                     }
                     encodedChars += len
                     chunkIdx++; flushPairs(false)
@@ -6787,8 +6799,9 @@ class Assistant(
                 say("Speech: streaming ${text.length} characters (${chunks.size} chunks) from local ${c.localTtsModel.ifBlank { "auto" }} (sid=${c.localTtsVoice.ifBlank { "0" }}, ${firstPcm.synthStats}, ${firstPcm.gainStats})")
                 val localRefTag = "local-${c.localTtsModel.ifBlank { "auto" }}"
                 recordReferenceTtsRms(firstPcm.samples, firstPcm.rate, localRefTag)
+                val normLocalFirst = normalizeSpeechCuePcm(firstPcm.samples, firstPcm.rate, localRefTag)
                 if (firstPcm.rate > 0) pendingPackets.addAll(encoder.encode(ShortArray(firstPcm.rate * 120 / 1000)))
-                pendingPackets.addAll(encoder.encode(firstPcm.samples)); flushPairs(false)
+                pendingPackets.addAll(encoder.encode(normLocalFirst)); flushPairs(false)
                 var chunkIdx = 1
                 for (res in pcmChannel) {
                     val err = res.exceptionOrNull()
@@ -6801,8 +6814,9 @@ class Assistant(
                     if (pcm.rate != firstPcm.rate) { say("Speech: rate changed (${firstPcm.rate} -> ${pcm.rate}); skipping chunk ${chunkIdx + 1}"); chunkIdx++; continue }
                     if (pcm.samples.isNotEmpty()) {
                         recordReferenceTtsRms(pcm.samples, pcm.rate, localRefTag)
+                        val normLocalChunk = normalizeSpeechCuePcm(pcm.samples, pcm.rate, localRefTag)
                         if (spacer.isNotEmpty()) pendingPackets.addAll(encoder.encode(spacer))
-                        pendingPackets.addAll(encoder.encode(pcm.samples))
+                        pendingPackets.addAll(encoder.encode(normLocalChunk))
                     }
                     if (chunkIdx < chunks.size) encodedChars += chunks[chunkIdx].length
                     chunkIdx++; flushPairs(false)
