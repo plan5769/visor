@@ -454,9 +454,9 @@ object NavigationEngine {
     private fun fetchOsrmRoute(origin: GeoPoint, dest: GeoPoint, mode: String): RoutePlan {
         val coordsPart = "${origin.lon},${origin.lat};${dest.lon},${dest.lat}?overview=full&geometries=geojson&steps=true"
         val candidates = if (mode == "foot") {
+            // router.project-osrm.org/route/v1/foot returns driving routes instead of pedestrian paths.
             listOf(
                 "osm-foot" to "https://routing.openstreetmap.de/routed-foot/route/v1/foot/$coordsPart",
-                "osrm-foot" to "https://router.project-osrm.org/route/v1/foot/$coordsPart",
             )
         } else {
             listOf(
@@ -517,10 +517,101 @@ object NavigationEngine {
             }
             if (plan != null) return plan
         }
+        if (mode == "foot") {
+            runCatching { fetchValhallaPedestrianRoute(origin, dest) }
+                .onSuccess { return it }
+                .onFailure { e -> lastErr = e.message ?: e.javaClass.simpleName }
+        }
         error(lastErr)
     }
 
-    private fun decodePolyline(encoded: String): List<GeoPoint> {
+    private fun fetchValhallaPedestrianRoute(origin: GeoPoint, dest: GeoPoint): RoutePlan {
+        val payload = JSONObject()
+            .put(
+                "locations",
+                JSONArray()
+                    .put(JSONObject().put("lat", origin.lat).put("lon", origin.lon))
+                    .put(JSONObject().put("lat", dest.lat).put("lon", dest.lon)),
+            )
+            .put("costing", "pedestrian")
+            .put("directions_options", JSONObject().put("units", "km"))
+        val req = Request.Builder()
+            .url("https://valhalla1.openstreetmap.de/route")
+            .header("User-Agent", "VisorSmartGlasses/1.0 (navigation)")
+            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        http.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) error("valhalla-foot HTTP ${resp.code}")
+            val trip = JSONObject(body).optJSONObject("trip") ?: error("valhalla-foot no trip")
+            val unitMeters = if (trip.optString("units").equals("miles", ignoreCase = true)) 1609.344 else 1000.0
+            val summary = trip.optJSONObject("summary") ?: error("valhalla-foot no summary")
+            val dist = (summary.optDouble("length", 0.0).takeIf { !it.isNaN() && it >= 0.0 } ?: 0.0) * unitMeters
+            val dur = (summary.optDouble("time", 0.0).takeIf { !it.isNaN() && it >= 0.0 } ?: 0.0).toInt()
+            val legs = trip.optJSONArray("legs") ?: error("valhalla-foot no legs")
+            if (legs.length() == 0) error("valhalla-foot empty legs")
+            val poly = ArrayList<GeoPoint>()
+            val steps = ArrayList<NavStep>()
+            for (l in 0 until legs.length()) {
+                val leg = legs.getJSONObject(l)
+                val shape = leg.optString("shape")
+                val legPoly = if (shape.isNotEmpty()) decodePolyline(shape, precision = 1e6) else emptyList()
+                poly.addAll(legPoly)
+                val maneuvers = leg.optJSONArray("maneuvers") ?: continue
+                for (i in 0 until maneuvers.length()) {
+                    val m = maneuvers.getJSONObject(i)
+                    val mType = m.optInt("type", 0)
+                    if (mType in 1..3 && i == 0 && maneuvers.length() > 1) continue
+                    val beginIdx = m.optInt("begin_shape_index", -1)
+                    if (beginIdx !in legPoly.indices) continue
+                    val pt = legPoly[beginIdx]
+                    val road = m.optJSONArray("street_names")?.optString(0)?.trim().orEmpty()
+                    val stepDist = (m.optDouble("length", 0.0).takeIf { !it.isNaN() && it >= 0.0 } ?: 0.0) * unitMeters
+                    val text = valhallaManeuverToKo(mType, road, m.optString("instruction").trim())
+                    if (text.isNotEmpty()) {
+                        steps += NavStep(
+                            lat = pt.lat,
+                            lon = pt.lon,
+                            distanceMeters = stepDist,
+                            instructionKo = text,
+                        )
+                    }
+                }
+            }
+            if (poly.isEmpty()) error("valhalla-foot empty shape")
+            return RoutePlan("valhalla-foot", "foot", origin, dest, dist, dur, false, steps, poly)
+        }
+    }
+
+    private fun valhallaManeuverToKo(type: Int, road: String, fallback: String): String {
+        val dir = when (type) {
+            1, 2, 3 -> "출발"
+            4, 5, 6 -> "목적지 도착"
+            7, 8, 22 -> "직진"
+            9 -> "우측 방향"
+            10 -> "우회전"
+            11 -> "급우회전"
+            12, 13 -> "유턴"
+            14 -> "급좌회전"
+            15 -> "좌회전"
+            16 -> "좌측 방향"
+            18, 20 -> "우측 진입"
+            19, 21 -> "좌측 진입"
+            23 -> "우측 유지"
+            24 -> "좌측 유지"
+            25 -> "합류"
+            26, 27 -> "회전교차로"
+            else -> ""
+        }
+        val raw = when {
+            dir.isEmpty() -> fallback
+            type in 4..6 || road.isBlank() -> dir
+            else -> "$road 방면 $dir"
+        }
+        return sanitizeForKoreanTts(raw)
+    }
+
+    private fun decodePolyline(encoded: String, precision: Double = 1e5): List<GeoPoint> {
         val poly = ArrayList<GeoPoint>()
         var index = 0
         var lat = 0
@@ -544,7 +635,7 @@ object NavigationEngine {
                 if (b < 0x20) break
             }
             lng += if (result and 1 != 0) (result shr 1).inv() else (result shr 1)
-            poly += GeoPoint(lat / 1e5, lng / 1e5)
+            poly += GeoPoint(lat / precision, lng / precision)
         }
         return poly
     }
