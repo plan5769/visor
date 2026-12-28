@@ -531,6 +531,7 @@ class Brain(
         identifyPlace: (suspend (signText: String, radiusMeters: Int) -> LiveToolOutcome)? = null,
         checkPrice: (suspend (query: String, kind: String) -> LiveToolOutcome)? = null,
         clockAction: (suspend (action: String, seconds: Int, hour: Int, minute: Int, label: String) -> LiveToolOutcome)? = null,
+        webLookup: (suspend (query: String) -> LiveToolOutcome)? = null,
     ): LiveToolset = withContext(Dispatchers.IO) {
         if (!includeTools) {
             val emptyBox = Toolbox(emptyList(), "")
@@ -546,6 +547,7 @@ class Brain(
             }
         }
         val c = config()
+        val effWebLookup = if (c.liveWebSearch) webLookup else null
         val liveMemoNames = emptySet<String>()
         val liveOciNames = liveMemoNames + "manage_schedule"
         val box = kotlinx.coroutines.withTimeoutOrNull(1_500L) {
@@ -575,6 +577,7 @@ class Brain(
             (if (hasSaveMemo) "ONLY when the wearer explicitly asks in this turn to save a memo (e.g. '메모 저장', '기록해 줘')—NEVER from unclear speech, ambient noise, or normal questions—save a photo/view memo: (1) If readable text exists (if small text is blurry/tiny, follow the confirm-gated 720p -> ev73 flow first), organize ONLY the readable text (verbatim OCR, numbers, dates, prices, key items) in save_memo content and NEVER pad with surrounding scenery or background object descriptions. (2) If NO readable text exists (or text remains illegible), do NOT describe scenery or guess text; call location first (if not already known in this session) and save ONLY current location (address/coordinates) plus current date and time in content. After save_memo succeeds, reply ONLY '저장했습니다.' with no extra explanation. Use list_memos, search_memos, and delete_memo to manage memos. " else "") +
             "Use calendar for today's or upcoming schedule, play_media to start a specific song/artist/podcast (media_control only pauses/resumes/skips), now_playing for the current track, and phone_status for phone battery, charging, network, or ringer/DND state. " +
             (if (checkPrice != null) "When asked for a product's price, lowest price, price comparison, or used/market rate (e.g. '이거 얼마야', '최저가 얼마', '중고 시세'), FIRST confirm the exact product name, model number, and capacity/option (use the confirm-gated 720p -> ev73 flow if blurry), then call check_price(query=..., kind='retail'|'used'|'market') silently before answering. State ONLY the price range in 1 short sentence under 35 Korean characters without extra disclaimers, and never invent numbers. " else "") +
+            (if (effWebLookup != null) "When asked for current web facts, store hours, news, or prices that location/get_route/weather cannot answer, call web_lookup(query=...) silently and answer briefly; NEVER call web_lookup for routes, distances, navigation, location, weather, or unclear speech. " else "") +
             (if (clockAction != null) "When asked to set a timer (e.g. '3분 타이머'), set an alarm (e.g. '내일 7시 알람'), or open timers/alarms, call clock(action='set_timer'|'set_alarm'|'show_timers'|'show_alarms', ...) immediately and never claim it is set without calling the tool. " else "") +
             (if (manageScheduleTool != null) "For persistent OCI alarms and schedules with Telegram reminders (list, add, toggle ON/OFF or done, delete — e.g. '내 일정 목록', '알람 삭제', '스케줄 등록'), call $manageScheduleTool(action='list'|'add_alarm'|'toggle_alarm'|'delete_alarm'|'add_schedule'|'toggle_schedule'|'delete_schedule', ...). For toggle/delete, call action='list' first to confirm the exact id if unknown. Use clock for immediate phone timers/ringing alarms, calendar for reading phone calendars, and $manageScheduleTool for OCI alarms/schedules with reminders. " else "") +
             "Never repeat generic greetings, speak unprompted fillers when no clear question was asked, or invent unrelated topics. If a question is unclear, briefly ask the wearer to repeat. " +
@@ -689,6 +692,25 @@ class Brain(
                     .apply { geminiSchema(JSONObject(clockSchema.toString()))?.let { put("parameters", it) } },
             )
         }
+        if (effWebLookup != null) {
+            val webSchema = JSONObject()
+                .put("type", "object")
+                .put(
+                    "properties",
+                    JSONObject()
+                        .put("query", JSONObject().put("type", "string").put("description", "Concise search query (prefer Korean for KR places/facts).")),
+                )
+                .put("required", JSONArray().put("query"))
+            val webHelp = "Web search for current facts, hours, news, or prices. Not for routes, distances, location, or weather."
+            openAi.put(
+                JSONObject().put("type", "function").put("name", "web_lookup").put("description", webHelp)
+                    .put("parameters", JSONObject(webSchema.toString())),
+            )
+            gemini.put(
+                JSONObject().put("name", "web_lookup").put("description", webHelp.take(MAX_TOOL_HELP))
+                    .apply { geminiSchema(JSONObject(webSchema.toString()))?.let { put("parameters", it) } },
+            )
+        }
         LiveToolset(
             system,
             openAi,
@@ -729,6 +751,9 @@ class Brain(
                         input.optInt("minute", 0),
                         input.optString("label", "").trim(),
                     )
+                }
+                if (name == "web_lookup" && effWebLookup != null) {
+                    return@withContext effWebLookup(input.optString("query", "").trim())
                 }
                 val turn = Turn(box, photo = latestFrame, glasses = described, capturePhoto = capturePhoto, cameraAction = cameraAction, apps = apps)
                 turn.userText = userText
@@ -917,6 +942,155 @@ class Brain(
         if (queries.isNotEmpty()) sb.appendLine("Search queries: ${queries.joinToString(", ").take(140)}")
         sb.append("Guidance: State ONLY the core price range in 1 short spoken sentence (under 35 Korean characters). Omit shipping/coupon disclaimers unless asked.")
         ToolResult(sb.toString().take(1500), false)
+    }
+
+    internal suspend fun webLookup(
+        query: String,
+        locale: Locale = Locale.KOREAN,
+    ): ToolResult = withContext(Dispatchers.IO) {
+        val cleanQuery = query.trim().take(120)
+        if (cleanQuery.isEmpty()) {
+            return@withContext ToolResult("Missing search query.", true)
+        }
+        val raw = config()
+        val chatCfg = if (isFreeFirstConfig(raw)) raw else raw.activeChatConfig
+        if (chatCfg.provider.search != WebSearch.GEMINI || store.cannotSearch(chatCfg) || !chatCfg.hasModel) {
+            return@withContext ToolResult(
+                "Web search is unavailable for the current chat config (${chatCfg.provider.name}). Do NOT invent facts; say so briefly.",
+                true,
+            )
+        }
+        val paidMain = chatCfg.answerModel.trim().removePrefix("models/")
+        val paidLines = chatCfg.linesModel.trim().removePrefix("models/")
+        val freeMain = chatCfg.freeModel.trim().removePrefix("models/")
+        val baseModel = paidMain.ifBlank { paidLines }.ifBlank { freeMain }
+        if (baseModel.isBlank()) {
+            return@withContext ToolResult(
+                "No Gemini search model is configured. Do NOT invent facts; say web search is unavailable.",
+                true,
+            )
+        }
+        val today = ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.ENGLISH))
+        val replyLang = if (locale.language == "ko") "Korean" else locale.getDisplayLanguage(Locale.ENGLISH).ifBlank { "Korean" }
+        val sys = "You are a concise web search helper for smart glasses. Today is $today. " +
+            "Always use Google Search before answering. Reply in $replyLang in 1 short plain-text spoken sentence " +
+            "(under 50 Korean characters, no markdown, no URLs). Never invent facts or prices; if unverified, say so briefly."
+        val baseBody = JSONObject()
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
+            .put("contents", JSONArray().put(geminiTurn("user", JSONArray().put(JSONObject().put("text", cleanQuery)))))
+            .put("tools", JSONArray().put(JSONObject().put("googleSearch", JSONObject())))
+            .put("generationConfig", JSONObject().put("temperature", 0.1).put("maxOutputTokens", 1024))
+        val panelBase = FreeUsageReporter.resolvePanelBase(chatCfg.baseUrl, chatCfg.phraseBaseUrl)
+        val freeFirst = isFreeFirstConfig(chatCfg)
+        val (res, meta) = try {
+            ApiKeyFailover.execute(chatCfg) { k ->
+                val kt = k.trim()
+                val freeKey = (!freeFirst && chatCfg.isManualFree) ||
+                    (chatCfg.freeApiKey.isNotBlank() && kt == chatCfg.freeApiKey.trim()) ||
+                    (chatCfg.backupApiKey.isNotBlank() && kt == chatCfg.backupApiKey.trim())
+                val effectiveModel = if (freeKey && (freeFirst || !chatCfg.isManualFree) && freeMain.isNotEmpty()) {
+                    freeMain
+                } else {
+                    baseModel
+                }
+                val reqBody = withThinkingFor(baseBody, effectiveModel, preferLowOnly = true)
+                val targetUrl = "$GEMINI_API/models/$effectiveModel:generateContent"
+                val t0 = System.currentTimeMillis()
+                try {
+                    val out = post(targetUrl, mapOf("x-goog-api-key" to kt), reqBody, readTimeoutMs = 9_500)
+                    Pair(out, Triple(System.currentTimeMillis() - t0, freeKey, effectiveModel))
+                } catch (e: ModelRefused) {
+                    val fullErr = e.detail.ifBlank { e.message.orEmpty() }
+                    val failTier = if (freeKey) "free" else "paid"
+                    onUsage?.invoke("Live AI web_lookup err ($failTier/$effectiveModel ${System.currentTimeMillis() - t0}ms): HTTP ${e.code} ${fullErr.take(180)}")
+                    if (freeKey && panelBase.isNotEmpty() && (e.code == 429 || e.why == Refusal.LIMIT)) {
+                        val qScope = FreeUsageReporter.inferExhaustedScope(fullErr)
+                        FreeUsageReporter.report(
+                            panelBase,
+                            tokens = 0,
+                            requests = if (qScope == "turn") 1 else 0,
+                            exhausted = true,
+                            authToken = chatCfg.phraseApiKey,
+                            exhaustedScope = qScope,
+                            detail = "src=web_lookup ex",
+                        )
+                    }
+                    throw e
+                }
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (e: Exception) {
+            onUsage?.invoke("Live AI web_lookup failed (q='$cleanQuery'): ${e.message?.take(160)}")
+            return@withContext ToolResult(
+                "Web search failed (${e.message?.take(80) ?: e.javaClass.simpleName}). Do NOT invent facts; say so briefly.",
+                true,
+            )
+        }
+        val (callMs, isFreeKey, effectiveModel) = meta
+        val tier = if (isFreeKey) "free" else "paid"
+        val u = res.optJSONObject("usageMetadata")
+        val pTok = u?.optInt("promptTokenCount", 0) ?: 0
+        val cTok = u?.optInt("candidatesTokenCount", 0) ?: 0
+        val thTok = u?.optInt("thoughtsTokenCount", 0) ?: 0
+        val tok = u?.optInt("totalTokenCount", 0) ?: 0
+        if (isFreeKey && panelBase.isNotEmpty()) {
+            FreeUsageReporter.report(
+                panelBase,
+                tokens = tok,
+                requests = 1,
+                exhausted = false,
+                authToken = chatCfg.phraseApiKey,
+                detail = "src=web_lookup in=$pTok out=$cTok th=$thTok tot=$tok ms=$callMs",
+            )
+        }
+        val cand = res.optJSONArray("candidates")?.optJSONObject(0)
+        val parts = cand?.optJSONObject("content")?.optJSONArray("parts")
+        val ansBuf = StringBuilder()
+        if (parts != null) {
+            for (i in 0 until parts.length()) {
+                val p = parts.optJSONObject(i) ?: continue
+                if (p.optBoolean("thought", false)) continue
+                val t = p.optString("text")
+                if (t.isNotEmpty()) ansBuf.append(t)
+            }
+        }
+        val answer = ansBuf.toString().replace(Regex("\\s+"), " ").trim()
+        val gm = cand?.optJSONObject("groundingMetadata")
+        val queries = ArrayList<String>()
+        gm?.optJSONArray("webSearchQueries")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val sq = arr.optString(i).trim()
+                if (sq.isNotEmpty()) queries += sq
+            }
+        }
+        val sources = ArrayList<String>()
+        val seenSrc = LinkedHashSet<String>()
+        gm?.optJSONArray("groundingChunks")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val web = arr.optJSONObject(i)?.optJSONObject("web") ?: continue
+                val title = web.optString("title").trim()
+                val uri = web.optString("uri").trim()
+                val host = runCatching { java.net.URI(uri).host?.removePrefix("www.").orEmpty() }.getOrDefault("")
+                val label = title.ifBlank { host }.take(36)
+                if (label.isNotEmpty() && seenSrc.add(label.lowercase(Locale.ROOT))) {
+                    sources += label
+                }
+                if (sources.size >= 5) break
+            }
+        }
+        onUsage?.invoke(
+            "Live AI web_lookup ($tier/$effectiveModel ${callMs}ms in=$pTok out=$cTok th=$thTok tot=$tok): " +
+                "q='$cleanQuery' queries=[${queries.joinToString(", ").take(120)}] " +
+                "sources=[${sources.joinToString(", ").take(120)}] ansLen=${answer.length}",
+        )
+        if (answer.isEmpty()) {
+            return@withContext ToolResult("Web search returned no answer for '$cleanQuery'. Do NOT guess; say it could not be verified.", true)
+        }
+        if (queries.isEmpty() && sources.isEmpty()) {
+            return@withContext ToolResult("UNGROUNDED: Web search returned no sources for '$cleanQuery'. Do NOT invent current facts; say it could not be verified.", true)
+        }
+        ToolResult("Result: ${answer.take(500)}", false)
     }
 
     private fun ready(): AssistantConfig {

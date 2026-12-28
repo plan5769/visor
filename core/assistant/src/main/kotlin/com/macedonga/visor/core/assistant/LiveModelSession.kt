@@ -153,7 +153,7 @@ internal class LiveModelSession(
     @Volatile private var key = config.effectiveLiveKey
     @Volatile private var api = config.effectiveLiveApi
     private val vision = config.vision && provider != Provider.GROK
-    private val webSearch = !isTranslateSession && (config.liveWebSearch || provider == Provider.GEMINI) && (provider == Provider.GEMINI || provider == Provider.OPENAI || provider == Provider.GROK)
+    private val webSearch = !isTranslateSession && config.liveWebSearch && (provider == Provider.GEMINI || provider == Provider.OPENAI || provider == Provider.GROK)
     @Volatile private var isFreeGeminiKey: Boolean =
         provider == Provider.GEMINI && (
             config.isManualFree ||
@@ -1131,7 +1131,6 @@ internal class LiveModelSession(
         }
         val tools = JSONArray()
         if (!isLiveTranslate) {
-            if (webSearch) tools.put(JSONObject().put("googleSearch", JSONObject()))
             val decls = JSONArray()
             for (i in 0 until toolset.geminiDeclarations.length()) {
                 val d = toolset.geminiDeclarations.optJSONObject(i) ?: continue
@@ -1149,7 +1148,7 @@ internal class LiveModelSession(
                 toolset.instructions
             }
         val instructions = if (!isLiveTranslate && !isTranslateSession && webSearch) {
-            baseInstructions + " When asked for stores, directions, or up-to-date facts, run googleSearch immediately in the same turn and speak the answer directly; never say you will check later and end the turn. For product price comparisons, lowest prices, or used/market rates, first confirm the exact product name, model number, and capacity/option (if looking at a physical product with blurry text or barcode, use the confirm-gated 720p/ev73 flow before searching), then call check_price(query, kind) immediately when available (use googleSearch only if check_price is unavailable or returns an error). When asked to set a timer or alarm or open timers/alarms, call clock immediately. Briefly state price ranges, note that actual cost varies by shipping/options/coupons, and say honestly if reliable current pricing is not found. Keep recent visual and location context when interpreting ambiguous words."
+            baseInstructions + " Keep recent visual and location context when interpreting ambiguous words."
         } else {
             baseInstructions
         }

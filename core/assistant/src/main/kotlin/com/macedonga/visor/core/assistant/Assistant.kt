@@ -4425,7 +4425,10 @@ class Assistant(
             }
             LiveToolOutcome(outcome, null, emptyList(), emptyList())
         }
-        val toolset = brain.liveTools(locale, note, hasCamera = hasCamera, capturePhoto = capturePhoto, cameraAction = cameraAction, setCameraResolution = null, readOriginalPhoto = null, identifyPlace = null, checkPrice = null, clockAction = null)
+        val webLookup: (suspend (String) -> LiveToolOutcome) = { query ->
+            LiveToolOutcome(brain.webLookup(query, locale), null, emptyList(), emptyList())
+        }
+        val toolset = brain.liveTools(locale, note, hasCamera = hasCamera, capturePhoto = capturePhoto, cameraAction = cameraAction, setCameraResolution = null, readOriginalPhoto = null, identifyPlace = null, checkPrice = null, clockAction = null, webLookup = webLookup)
         val livePlayout = LiveAudioPlayout()
         val gatedFrame: suspend () -> ByteArray? = {
             if (liveAi.active && !_translateMode.value && liveCameraOn) {
