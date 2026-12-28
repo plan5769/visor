@@ -520,6 +520,7 @@ class Brain(
         cameraAction: (suspend (CameraAction) -> Boolean)? = null,
         includeTools: Boolean = true,
         setCameraResolution: (suspend (action: String, confirmed: Boolean) -> LiveToolOutcome)? = null,
+        readOriginalPhoto: (suspend (confirmed: Boolean) -> LiveToolOutcome)? = null,
     ): LiveToolset = withContext(Dispatchers.IO) {
         if (!includeTools) {
             val emptyBox = Toolbox(emptyList(), "")
@@ -545,7 +546,7 @@ class Brain(
             "Call location for current address/coordinates, get_route for travel time or distance from here to any destination worldwide (leave origin empty for current GPS), start_navigation for turn-by-turn voice guidance, navigation_status for remaining time/next turn, and stop_navigation to end guidance. Invoke navigation/location tools silently without speaking a filler sentence first, then answer once after the result arrives. NEVER call location unprompted, and never say you lack location without calling the tool first. " +
             "When a tool call (such as location or weather) is needed, emit the tool call immediately without speaking an apology or filler first, wait for the tool result, and answer once clearly. Reuse any location or address already obtained in this session for follow-up questions about directions or nearby places. " +
             (if (capturePhoto != null) "When live video frames are already streaming from the glasses, answer visual questions directly from those frames and do NOT call look_at_view. Call look_at_view ONLY when no live video frames are streaming and the wearer asks to see, read, translate, or analyze what is in front of them; call it at most once per question. Call take_photo, record_video, or record_hyperlapse ONLY to save media without analysis. " else "") +
-            (if (setCameraResolution != null) "At default 360p, tiny or blurry text/numbers cannot be read reliably. NEVER guess unreadable text. Ask briefly '글씨가 잘 안 보여요. 720p로 올려서 볼까요?' (or call set_camera_resolution with action='boost', confirmed=false first), and call set_camera_resolution(action='boost', confirmed=true) ONLY after the wearer confirms or explicitly asks to raise resolution. When asked to reset/lower resolution, call set_camera_resolution(action='normal', confirmed=true). If already boosted to 720p/504p and still unreadable, do NOT ask to boost again; advise moving closer/holding still or offering take_photo. " else "") +
+            (if (setCameraResolution != null) "At default 360p, tiny or blurry text/numbers cannot be read reliably. NEVER guess unreadable text. Ask briefly '글씨가 잘 안 보여요. 720p로 올려서 볼까요?' (or call set_camera_resolution with action='boost', confirmed=false first), and call set_camera_resolution(action='boost', confirmed=true) ONLY after the wearer confirms or explicitly asks to raise resolution. When asked to reset/lower resolution, call set_camera_resolution(action='normal', confirmed=true). If already boosted to 720p/504p and text is STILL unreadable, do NOT ask to boost again and do NOT guess; automatically offer briefly '720p로도 글씨가 작아서 안 보여요. 원본 사진으로 찍어 확인해 드릴까요?' and call read_original_photo(confirmed=true) ONLY after the wearer confirms (never use take_photo to read text, because take_photo only saves without returning an image). Offer read_original_photo at most once per question. " else "") +
             "Never repeat generic greetings, speak unprompted fillers when no clear question was asked, or invent unrelated topics. If a question is unclear, briefly ask the wearer to repeat. " +
             (if (note.isNotBlank()) note.take(260) else "")
         val openAi = JSONArray()
@@ -577,6 +578,25 @@ class Brain(
                     .apply { geminiSchema(JSONObject(resSchema.toString()))?.let { put("parameters", it) } },
             )
         }
+        if (readOriginalPhoto != null) {
+            val ocrSchema = JSONObject()
+                .put("type", "object")
+                .put(
+                    "properties",
+                    JSONObject()
+                        .put("confirmed", JSONObject().put("type", "boolean").put("description", "true ONLY after the wearer confirmed taking an original photo to read text.")),
+                )
+                .put("required", JSONArray().put("confirmed"))
+            val ocrHelp = "Capture an original ev73 still photo and attach it to read tiny text. Use ONLY after confirmation when 720p/504p is still unreadable. Not save-only take_photo."
+            openAi.put(
+                JSONObject().put("type", "function").put("name", "read_original_photo").put("description", ocrHelp)
+                    .put("parameters", JSONObject(ocrSchema.toString())),
+            )
+            gemini.put(
+                JSONObject().put("name", "read_original_photo").put("description", ocrHelp.take(MAX_TOOL_HELP))
+                    .apply { geminiSchema(JSONObject(ocrSchema.toString()))?.let { put("parameters", it) } },
+            )
+        }
         LiveToolset(system, openAi, gemini) { rawName, input, latestFrame ->
             withContext(Dispatchers.IO) {
                 val name = rawName.removePrefix("$NAMESPACE.").removePrefix("${NAMESPACE}__")
@@ -585,6 +605,9 @@ class Brain(
                         input.optString("action", "boost").trim().lowercase(Locale.ROOT),
                         input.optBoolean("confirmed", false),
                     )
+                }
+                if (name == "read_original_photo" && readOriginalPhoto != null) {
+                    return@withContext readOriginalPhoto(input.optBoolean("confirmed", false))
                 }
                 val turn = Turn(box, photo = latestFrame, glasses = described, capturePhoto = capturePhoto, cameraAction = cameraAction, apps = apps)
                 turn.appNames.putAll(seed.appNames)

@@ -1051,6 +1051,57 @@ class Assistant(
         say("Live AI camera OFF ($reason) -> camera.off(keepWarm=$keepWarm) requested")
     }
 
+    private suspend fun captureEv73Photo(waitMs: Long = 5_000L, maxSide: Int = 1600, quality: Int = 88): ByteArray? {
+        val inFlight = pending
+        if (inFlight != null && !inFlight.image.isCompleted) {
+            say("Live AI ocr-ev73: reusing in-flight req=${inFlight.interaction}")
+            val reused = withTimeoutOrNull(waitMs) { inFlight.image.await() }
+            if (reused != null) {
+                val enc = toModelJpeg(reused, maxSide = maxSide, quality = quality) ?: reused
+                say("Live AI ocr-ev73: reused ok (${reused.size / 1000}KB -> ${jpegLongSide(enc)}px ${enc.size / 1000}KB)")
+                return enc
+            }
+        }
+        val l = link
+        val m0 = l?.m0 ?: run {
+            say("Live AI ocr-ev73: no active link/m0")
+            return null
+        }
+        val airId = liveAi.activeAirId
+        val interaction = airId.ifBlank { UUID.randomUUID().toString() }
+        val killswitch = l.onFrameKillswitch[interaction]?.toString()
+            ?: l.onFrameKillswitch[liveAi.interaction]?.toString()
+            ?: "absent"
+        val waiting = PendingImage(interaction)
+        pending = waiting
+        try {
+            val req = ThriftWriter()
+                .bool(1, false).bool(2, true).bool(3, false).str(4, interaction).done()
+            val failed = runCatching {
+                l.mux.send(m0, netEvent(EV_REMOTE_IMAGE_CAPTURE_REQUEST, req), messageType = MT_NET_EVENT)
+            }.exceptionOrNull()
+            if (failed != null) {
+                say("Live AI ocr-ev73: send failed: ${failed.message}")
+                return null
+            }
+            say("Live AI ocr-ev73: req=$interaction airId=${airId.ifEmpty { "empty" }} ks=$killswitch")
+            val image = withTimeoutOrNull(waitMs) { waiting.image.await() }
+            if (image != null) {
+                val enc = toModelJpeg(image, maxSide = maxSide, quality = quality) ?: image
+                say("Live AI ocr-ev73: captured (${image.size / 1000}KB -> ${jpegLongSide(enc)}px ${enc.size / 1000}KB)")
+                return enc
+            }
+            say(
+                "Live AI ocr-ev73: missed in ${waitMs}ms " +
+                    "(svc53=${waiting.count("svc53")}, airship=${waiting.count("airship")}, " +
+                    "ev74=${waiting.count("ev74")}, ev65=${waiting.count("ev65")})"
+            )
+            return null
+        } finally {
+            if (pending === waiting) pending = null
+        }
+    }
+
     private suspend fun captureLivePhoto(): ByteArray? {
         if (liveCameraOn && liveCameraJob?.isActive != true) {
             resetLiveCameraState()
@@ -4157,9 +4208,9 @@ class Assistant(
                         is HighResOutcome.Ready -> {
                             val label = if (res.quality == "HIGH") "720p" else "504p"
                             val noteMsg = if (res.reused) {
-                                "Camera is already at $label (auto-resets to 360p after 15s idle). Read the attached fresh $label frame now. If still unreadable, do NOT ask to boost again; advise moving closer or taking a photo."
+                                "Camera is already at $label (auto-resets to 360p after 15s idle). Read the attached fresh $label frame now. If text is STILL unreadable, do NOT ask to boost again and do NOT guess; automatically offer briefly: '720p로도 글씨가 작아서 안 보여요. 원본 사진으로 찍어 확인해 드릴까요?' Call read_original_photo(confirmed=true) ONLY after the wearer confirms (never use take_photo to read text)."
                             } else {
-                                "Camera raised to $label (auto-resets to 360p after 15s idle). Read the attached fresh $label frame carefully."
+                                "Camera raised to $label (auto-resets to 360p after 15s idle). Read the attached fresh $label frame carefully. If text is STILL unreadable at $label, do NOT ask to boost again and do NOT guess; automatically offer briefly: '720p로도 글씨가 작아서 안 보여요. 원본 사진으로 찍어 확인해 드릴까요?' Call read_original_photo(confirmed=true) ONLY after the wearer confirms (never use take_photo to read text)."
                             }
                             LiveToolOutcome(ToolResult(noteMsg, false), res.jpeg, emptyList(), emptyList())
                         }
@@ -4170,12 +4221,12 @@ class Assistant(
                             )
                         HighResOutcome.ThermalBlocked ->
                             LiveToolOutcome(
-                                ToolResult("Glasses are warm, so resolution cannot be raised right now. Advise holding closer instead.", true),
+                                ToolResult("Glasses are warm, so resolution cannot be raised right now. Briefly tell the wearer, advise holding closer, and offer read_original_photo(confirmed=true) only after confirmation to capture and read an original photo.", true),
                                 null, emptyList(), emptyList(),
                             )
                         HighResOutcome.ContinuousCapReached ->
                             LiveToolOutcome(
-                                ToolResult("High resolution hit its 45s continuous limit and reset to 360p. Ask the wearer to wait a few seconds or move closer.", true),
+                                ToolResult("High resolution hit its 45s continuous limit and reset to 360p. Briefly tell the wearer, advise moving closer, and offer read_original_photo(confirmed=true) only after confirmation to capture and read an original photo.", true),
                                 null, emptyList(), emptyList(),
                             )
                         HighResOutcome.CameraOff ->
@@ -4192,7 +4243,32 @@ class Assistant(
                 }
             }
         } else null
-        val toolset = brain.liveTools(locale, note, hasCamera = hasCamera, capturePhoto = capturePhoto, cameraAction = cameraAction, setCameraResolution = setCameraResolution)
+        val readOriginalPhoto: (suspend (Boolean) -> LiveToolOutcome)? = if (hasCamera) {
+            { confirmed ->
+                if (!liveAi.active || _translateMode.value) {
+                    LiveToolOutcome(ToolResult("Live AI is not active right now.", true), null, emptyList(), emptyList())
+                } else if (!confirmed) {
+                    LiveToolOutcome(
+                        ToolResult("NEEDS_CONFIRMATION: Do NOT guess blurry text. Ask briefly: '720p로도 글씨가 작아서 안 보여요. 원본 사진으로 찍어 확인해 드릴까요?' Call read_original_photo(confirmed=true) only after the wearer agrees.", false),
+                        null, emptyList(), emptyList(),
+                    )
+                } else {
+                    val jpeg = captureEv73Photo(waitMs = 5_000L, maxSide = 1600, quality = 88)
+                    if (jpeg != null) {
+                        LiveToolOutcome(
+                            ToolResult("Original high-resolution still photo captured and attached. Read the text directly from this attached photo now. Do NOT guess any characters that remain blurry.", false),
+                            jpeg, emptyList(), emptyList(),
+                        )
+                    } else {
+                        LiveToolOutcome(
+                            ToolResult("Could not capture an original ev73 photo right now (timed out or blocked while streaming). Do NOT guess the text; advise holding closer, staying still, or pausing live video briefly.", true),
+                            null, emptyList(), emptyList(),
+                        )
+                    }
+                }
+            }
+        } else null
+        val toolset = brain.liveTools(locale, note, hasCamera = hasCamera, capturePhoto = capturePhoto, cameraAction = cameraAction, setCameraResolution = setCameraResolution, readOriginalPhoto = readOriginalPhoto)
         val livePlayout = LiveAudioPlayout()
         val gatedFrame: suspend () -> ByteArray? = {
             if (liveAi.active && !_translateMode.value && liveCameraOn) {
