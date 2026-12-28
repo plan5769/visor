@@ -42,6 +42,10 @@ interface Handset {
 
     /** The weather now and for [days] days from today, in [place], or where the phone is when [place] is empty. */
     suspend fun weather(place: String, days: Int): HandsetDone
+    suspend fun route(origin: String, destination: String, mode: String): HandsetDone = HandsetDone("Route unavailable", failed = true)
+    suspend fun startNavigation(destination: String, mode: String): HandsetDone = HandsetDone("Navigation unavailable", failed = true)
+    fun navigationStatus(): HandsetDone = HandsetDone("No active navigation.")
+    fun stopNavigation(reason: String = "user"): HandsetDone = HandsetDone("No active navigation.")
 }
 
 /**
@@ -139,6 +143,27 @@ internal class HandsetTools(private val handset: Handset, private val messaging:
                 "days" to prop("integer", "How many days from today, 1 to 7: 1 for today, 2 to include tomorrow. 1 when the wearer did not say."),
             ),
         ),
+        Triple(
+            "get_route",
+            "Calculate travel distance and duration from current location (or origin) to destination worldwide (Korea + abroad).",
+            schema(
+                "destination" to text("Destination place, station, address, or landmark."),
+                "origin" to text("Origin place or empty for current GPS location."),
+                "mode" to text("Travel mode.", "car", "walk"),
+                required = listOf("destination"),
+            ),
+        ),
+        Triple(
+            "start_navigation",
+            "Start real-time turn-by-turn voice navigation to destination from current GPS location worldwide.",
+            schema(
+                "destination" to text("Destination place, station, address, or landmark."),
+                "mode" to text("Travel mode.", "car", "walk"),
+                required = listOf("destination"),
+            ),
+        ),
+        Triple("navigation_status", "Check remaining distance, ETA, and next turn of active navigation.", schema()),
+        Triple("stop_navigation", "Stop active turn-by-turn navigation.", schema()),
     )
 
     /** Runs [name] when it is one of these tools: what the model is told, and the diary's line for it. Null for another tool. */
@@ -166,6 +191,14 @@ internal class HandsetTools(private val handset: Handset, private val messaging:
         "weather" -> handset.weather(input.optString("place").trim(), input.optInt("days", 1).coerceIn(1, 7)).let {
             ToolResult(it.text, it.failed) to null
         }
+        "get_route" -> handset.route(input.optString("origin").trim(), input.optString("destination").trim(), input.optString("mode", "car").trim()).let {
+            ToolResult(it.text, it.failed) to null
+        }
+        "start_navigation" -> handset.startNavigation(input.optString("destination").trim(), input.optString("mode", "car").trim()).let {
+            ToolResult(it.text, it.failed) to ToolAction("Nav", "길안내 시작", !it.failed, kind = "start_navigation")
+        }
+        "navigation_status" -> handset.navigationStatus().let { ToolResult(it.text, it.failed) to null }
+        "stop_navigation" -> handset.stopNavigation("voice").let { ToolResult(it.text, it.failed) to null }
         "find_phone" -> {
             val stop = input.optBoolean("stop")
             val done = handset.findPhone(stop)

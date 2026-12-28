@@ -80,6 +80,8 @@ data class AssistantConfig(
     // Questions the wearer's own wake phrase starts go to this OpenAI-compatible server instead (#100); off while empty.
     val phraseBaseUrl: String = "",
     val phraseApiKey: String = "",
+    val kakaoRestApiKey: String = "",
+    val googleMapsApiKey: String = "",
     val phraseModel: String = "",
     // Home quick-switching routing mode and external OCI model slot (does not re-register svc15).
     val routingMode: RoutingMode = RoutingMode.GEMINI_DIRECT,
