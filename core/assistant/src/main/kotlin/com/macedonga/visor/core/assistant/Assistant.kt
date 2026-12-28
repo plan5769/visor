@@ -1182,27 +1182,46 @@ class Assistant(
         }
     }
 
-    /** Rule 2: intercept local stop words only while speaking, thinking, waiting for a reply, or in follow-up window. */
+    private data class PendingToolFallback(
+        val originalQuery: String,
+        val failedTool: String,
+        val fallbackTool: String,
+        val expiresAtMs: Long,
+    )
+
+    @Volatile private var pendingToolFallback: PendingToolFallback? = null
+
+    /** Rule 2: intercept local stop words during listening, speaking, thinking, pending confirmation, or follow-up window. */
     private fun shouldInterceptStop(l: Link, interaction: String, text: String): Boolean {
         val cleaned = withoutWakeWord(text).trim()
         if (!STOP_WORDS_ONLY.matches(cleaned)) return false
         val now = System.currentTimeMillis()
         return l.isTtsStreaming ||
+            l.listening != null ||
             activeTurnJob?.isActive == true ||
+            _phase.value == AssistantPhase.LISTENING ||
             _phase.value == AssistantPhase.SPEAKING ||
             _phase.value == AssistantPhase.THINKING ||
             interaction in l.answered ||
+            pendingToolFallback?.takeIf { now < it.expiresAtMs } != null ||
             (l.ttsFinishedAtMs > 0L && now - l.ttsFinishedAtMs < FOLLOW_UP_STOP_WINDOW_MS) ||
             awaitingReply?.takeIf { now < it.until } != null
     }
 
-    private fun handleLocalStop(l: Link, interaction: String, rawWords: String) {
+    private fun handleLocalStop(l: Link, interaction: String, rawWords: String, knownSessionId: String = "") {
+        val sid = knownSessionId.ifEmpty { l.sessionOf[interaction].orEmpty().ifEmpty { l.partnerSession(interaction)?.id.orEmpty() } }
+        val isPartner = interaction in l.partnerTurns || l.partnerSession(interaction) != null || (sid.isNotEmpty() && l.partnerSessions.containsKey(sid))
+        if (!l.closed.add(interaction)) return
         awaitingReply = null
+        pendingToolFallback = null
         l.claimed.add(interaction)
-        l.closed.add(interaction)
         l.partnerSession(interaction)?.let(l::end)
+        if (sid.isNotEmpty()) l.partnerSessions[sid]?.let(l::end)
+        if (l.listening == interaction || (sid.isNotEmpty() && l.listening == sid)) l.listening = null
         ears?.stop()
         ears = null
+        l.earsOf.remove(interaction)?.stop()
+        if (sid.isNotEmpty() && sid != interaction) l.earsOf.remove(sid)?.stop()
         cancelActiveTurn(l, "local stop: $rawWords")
         if (diary.turn(interaction) == null) {
             record(TurnRecord(interaction, System.currentTimeMillis(), rawWords, answer = "", problem = STOPPED_LOCALLY))
@@ -1211,6 +1230,15 @@ class Assistant(
         scope.launch {
             l.m0?.let { m0 ->
                 runCatching { sendNetEvent(l, m0, voiceComplete(interaction, "", listen = false, card = null)) }
+                if (isPartner && sid.isNotEmpty()) {
+                    if (sid != interaction) {
+                        runCatching { sendNetEvent(l, m0, voiceComplete(sid, "", listen = false, card = null)) }
+                    }
+                    val drop = ThriftWriter().str(1, "TurnEnded").i32(2, 0).i32(3, 1)
+                    if (display()) drop.str(4, sid)
+                    runCatching { l.mux.send(m0, netEvent(EV_KEEP_AIR_SESSION_ALIVE, drop.done()), messageType = MT_NET_EVENT) }
+                    say("3p: closed session $sid on local stop")
+                }
             }
         }
     }
@@ -1683,6 +1711,9 @@ class Assistant(
         // first piece can be the wake word heard as words of the wearer's language.
         val words = CopyOnWriteArrayList<String>().also { l.words[micInteraction] = it }
         val asked = { words.joinToString(" ").trim() }
+        val stopFired = java.util.concurrent.atomic.AtomicBoolean(false)
+        var partialStopJob: Job? = null
+        var partialStopText = ""
         lateinit var turnEars: GlassesEars
         turnEars = GlassesEars(
             context, listenLocale,
@@ -1696,7 +1727,10 @@ class Assistant(
                 if (isWakeWordOnly(trimmed)) return@utterance
                 val interactionPreview = l.partnerInteraction(micInteraction)
                 if (shouldInterceptStop(l, interactionPreview, trimmed)) {
-                    handleLocalStop(l, interactionPreview, trimmed)
+                    partialStopJob?.cancel()
+                    if (stopFired.compareAndSet(false, true)) {
+                        handleLocalStop(l, interactionPreview, trimmed)
+                    }
                     return@utterance
                 }
                 if (shouldStartLiveAi(trimmed)) {
@@ -1769,6 +1803,44 @@ class Assistant(
                 // With a speech language set, the question waits for these words instead of the glasses'.
                 if (store.config.value.speechLanguage.isNotEmpty() && chosenLocale() == null) {
                     l.heard.getOrPut(micInteraction) { CompletableDeferred() }.complete(asked())
+                }
+            },
+            onPartial = partial@ { text ->
+                if (link !== l) return@partial
+                val trimmed = text.trim()
+                val cleaned = withoutWakeWord(trimmed).trim()
+                if (cleaned.isEmpty() || isWakeWordOnly(trimmed)) {
+                    partialStopJob?.cancel()
+                    partialStopJob = null
+                    partialStopText = ""
+                    return@partial
+                }
+                val partner = l.partnerSessions[micInteraction]
+                val targetId = partner?.interaction ?: l.partnerInteraction(micInteraction)
+                if (targetId in l.closed) return@partial
+                if (shouldInterceptStop(l, targetId, trimmed)) {
+                    val sid = partner?.id.orEmpty()
+                    if (STOP_WORDS_IMMEDIATE.matches(cleaned)) {
+                        partialStopJob?.cancel()
+                        partialStopJob = null
+                        partialStopText = ""
+                        if (stopFired.compareAndSet(false, true)) {
+                            scope.launch { handleLocalStop(l, targetId, trimmed, knownSessionId = sid) }
+                        }
+                    } else if (cleaned != partialStopText || partialStopJob?.isActive != true) {
+                        partialStopJob?.cancel()
+                        partialStopText = cleaned
+                        partialStopJob = scope.launch {
+                            delay(PARTIAL_STOP_DEBOUNCE_MS)
+                            if (link === l && targetId !in l.closed && stopFired.compareAndSet(false, true)) {
+                                handleLocalStop(l, targetId, trimmed, knownSessionId = sid)
+                            }
+                        }
+                    }
+                } else {
+                    partialStopJob?.cancel()
+                    partialStopJob = null
+                    partialStopText = ""
                 }
             },
             keepAudio = wantAudio(),
@@ -3411,22 +3483,38 @@ class Assistant(
                     complete = !l.sessionTurn,
                 )
             } else null
-            if (useSpecTts) specTts = SpeculativeTtsPipeline(cfgTurn, spoken(l), earlyTarget = earlyTarget)
-            withTimeout(left) {
-                brain.answer(
-                    routedQuestion, spoken(l), pastOf(turn), image, note, glasses = glasses,
-                    canEnd = interaction !in l.partnerTurns, capturePhoto = capturePhoto, cameraAction = cameraForTurn,
-                    audio = audio, fallbackQuestion = withoutWakeWord(fallbackTranscript), byPhrase = byPhrase,
-                    budgetMs = (left - 400L).coerceAtLeast(4_500L),
-                    onTextDelta = if (useSpecTts) { delta ->
-                        if (specTtftMs < 0L) specTtftMs = System.currentTimeMillis() - started
-                        specTts?.onDelta(delta)
-                    } else null,
-                    onStreamReset = if (useSpecTts) { ->
-                        if (specTts?.hasOpenedStream != true) specTtftMs = -1L
-                        specTts?.reset()
-                    } else null,
-                )
+            val pf = pendingToolFallback?.takeIf { System.currentTimeMillis() < it.expiresAtMs }
+            if (pf != null) pendingToolFallback = null
+            val activeFallback = pf?.takeIf { TOOL_FALLBACK_YES.matches(bareNorm) }
+            val fallbackForcedTool = activeFallback?.fallbackTool
+            val fallbackRejected = pf != null && activeFallback == null && TOOL_FALLBACK_NO.matches(bareNorm)
+            val queryForBrain = activeFallback?.originalQuery ?: routedQuestion
+            if (activeFallback != null) say("Tool fallback confirmed: ${activeFallback.failedTool} -> ${activeFallback.fallbackTool} for \"$queryForBrain\"")
+            else if (fallbackRejected) say("Tool fallback declined by \"$bareNorm\"")
+            val specEnabled = useSpecTts && !fallbackRejected
+            if (specEnabled) specTts = SpeculativeTtsPipeline(cfgTurn, spoken(l), earlyTarget = earlyTarget)
+            if (fallbackRejected) {
+                Reply(if (spoken(l).language == "ko") "알겠어요." else "Okay.", ends = true)
+            } else {
+                withTimeout(left) {
+                    brain.answer(
+                        queryForBrain, spoken(l), pastOf(turn), image, note, glasses = glasses,
+                        canEnd = interaction !in l.partnerTurns, capturePhoto = capturePhoto, cameraAction = cameraForTurn,
+                        audio = if (fallbackForcedTool != null) null else audio,
+                        fallbackQuestion = if (fallbackForcedTool != null) "" else withoutWakeWord(fallbackTranscript),
+                        byPhrase = byPhrase,
+                        budgetMs = (left - 400L).coerceAtLeast(4_500L),
+                        onTextDelta = if (specEnabled) { delta ->
+                            if (specTtftMs < 0L) specTtftMs = System.currentTimeMillis() - started
+                            specTts?.onDelta(delta)
+                        } else null,
+                        onStreamReset = if (specEnabled) { ->
+                            if (specTts?.hasOpenedStream != true) specTtftMs = -1L
+                            specTts?.reset()
+                        } else null,
+                        forcedTool = fallbackForcedTool,
+                    )
+                }
             }
         } catch (timeout: TimeoutCancellationException) {
             val waited = System.currentTimeMillis() - started
@@ -3442,6 +3530,15 @@ class Assistant(
             Reply(fallback(spoken(l)))
         } finally {
             if (turnSeq.get() == turnToken) isToolInFlight = false
+        }
+        if (problem.isEmpty() && reply.fallback != null) {
+            pendingToolFallback = PendingToolFallback(
+                reply.fallback.originalQuery,
+                reply.fallback.failedTool,
+                reply.fallback.fallbackTool,
+                System.currentTimeMillis() + TOOL_FALLBACK_WINDOW_MS,
+            )
+            say("Tool fallback awaiting confirmation: ${reply.fallback.failedTool} -> ${reply.fallback.fallbackTool}")
         }
         val text = reply.text
         val diaryText = text.ifEmpty { reply.actions.asAnswer() }
@@ -7106,12 +7203,26 @@ class Assistant(
         val FIRST_CLAUSE_KO_REGEX = Regex("(?<=(?:는데|지만|하며|하고|이라서|라서|여서|아서|어서|니까|거든))\\s+")
         val KO_PREDICATE_END = Regex("(?:요|다|까|니|야|어|아|지|네|래|봐|줘|해|돼|와|가|고|나|죠)$")
         const val INCOMPLETE_PAUSE_EXTRA_MS = 1_000L
-        const val TURN_STOP_TIMEOUT_MS = 7_500L
+        const val TURN_STOP_TIMEOUT_MS = 2_000L
         const val TURN_MAX_WAIT_MS = 55_000L
         const val STOPPED_LOCALLY = "stopped locally"
         const val PREEMPTED_NOTE = "interrupted by new turn"
+        const val PARTIAL_STOP_DEBOUNCE_MS = 220L
+        const val TOOL_FALLBACK_WINDOW_MS = 18_000L
         val STOP_WORDS_ONLY = Regex(
-            """^(그만|그만해|그만해줘|그만할게|그만하자|종료|대화\s*종료|대화\s*끝|끝|끝내|끝내줘|멈춰|멈춰줘|중지|중지해|취소|취소해|조용히|조용|됐어|됐어요|stop|cancel|quiet|never\s*mind|bye|goodbye)[.!?,~\s]*$""",
+            """^(그만|그만해(?:\s*줘|\s*주세요)?|그만할게|그만하자|종료|종료해(?:\s*줘|\s*주세요|\s*요)?|종료할게|종료하자|종료요|대화\s*종료(?:해(?:\s*줘|\s*주세요|\s*요)?)?|대화\s*끝(?:내(?:\s*줘|\s*주세요)?)?|끝|끝내(?:\s*줘|\s*주세요)?|멈춰(?:\s*줘|\s*주세요)?|중지|중지해(?:\s*줘|\s*주세요)?|취소|취소해(?:\s*줘|\s*주세요)?|조용히|조용|됐어|됐어요|stop|cancel|quiet|never\s*mind|bye|goodbye)[.!?,~\s]*$""",
+            RegexOption.IGNORE_CASE,
+        )
+        val STOP_WORDS_IMMEDIATE = Regex(
+            """^(그만해(?:\s*줘|\s*주세요)?|그만할게|그만하자|종료해(?:\s*줘|\s*주세요|\s*요)?|종료할게|종료하자|대화\s*종료(?:해(?:\s*줘|\s*주세요|\s*요)?)?|대화\s*끝(?:내(?:\s*줘|\s*주세요)?)?|끝내(?:\s*줘|\s*주세요)?|멈춰(?:\s*줘|\s*주세요)?|중지해(?:\s*줘|\s*주세요)?|취소해(?:\s*줘|\s*주세요)?|never\s*mind|goodbye)[.!?,~\s]*$""",
+            RegexOption.IGNORE_CASE,
+        )
+        val TOOL_FALLBACK_YES = Regex(
+            """^(?:응|어|어어|네|예|그래|좋아|좋아요|해|해\s*줘|해\s*주세요|찾아|찾아\s*줘|찾아\s*봐|검색|검색해|검색해\s*줘|검색해\s*주세요|웹\s*검색|다시|다시\s*해\s*줘|한\s*번\s*더|확인해|확인해\s*줘|부탁해|부탁해요|오케이|ok|okay|yes|yeah|sure|please|go\s+ahead)[.!?,~\s]*$""",
+            RegexOption.IGNORE_CASE,
+        )
+        val TOOL_FALLBACK_NO = Regex(
+            """^(?:아니|아니야|아니요|아뇨|싫어|괜찮아|괜찮아요|필요\s*없어|필요\s*없어요|안\s*해|안\s*해도\s*돼|됐어|됐어요|말고|취소|취소해|그만|종료|no|nope|cancel|never\s*mind)[.!?,~\s]*$""",
             RegexOption.IGNORE_CASE,
         )
         val TRANSLATE_START_TRIGGER = Regex(

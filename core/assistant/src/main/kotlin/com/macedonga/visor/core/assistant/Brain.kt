@@ -66,9 +66,16 @@ private fun JSONArray.putPast(past: List<Exchange>): JSONArray = apply {
  * model ended the conversation, so the glasses should stop listening after the answer. [heardAudio]: the model answered
  * from the recorded question rather than a transcript.
  */
+data class ToolFallback(
+    val originalQuery: String,
+    val failedTool: String,
+    val fallbackTool: String,
+)
+
 data class Reply(
     val text: String, val remembered: List<String> = emptyList(), val actions: List<ToolAction> = emptyList(), val ends: Boolean = false,
     val heardAudio: Boolean = false,
+    val fallback: ToolFallback? = null,
 )
 
 internal class LiveToolOutcome(
@@ -92,8 +99,10 @@ private class Turn(
     val cameraAction: (suspend (CameraAction) -> Boolean)? = null,
     val apps: List<AppTool> = emptyList(),
     val synthesis: Boolean = false,
+    val skipFunctions: Boolean = false,
 ) {
     val remembered = ArrayList<String>()
+    var pendingFallback: ToolFallback? = null
     val actions = ArrayList<ToolAction>()
     // Apps' tools by the name the model sees, which [Brain.specs] gives them.
     val appNames = HashMap<String, AppTool>()
@@ -193,6 +202,7 @@ class Brain(
         budgetMs: Long = 0L,
         onTextDelta: ((String) -> Unit)? = null,
         onStreamReset: (() -> Unit)? = null,
+        forcedTool: String? = null,
     ): Reply = withContext(Dispatchers.IO) {
         // With the camera off only a stop goes without the model; the model answers the rest, its camera tools withheld.
         val localQuestion = question.ifBlank { fallbackQuestion }
@@ -225,6 +235,121 @@ class Brain(
             val summary = describeActiveModel(baseCfg, includeRemoteOci = true, spoken = audience == Audience.GLASSES)
             return@withContext Reply(summary, actions = listOf(ToolAction("Visor", "현재 모델 확인", true)))
         }
+        val isKoLang = locale.language == "ko" || localQuestion.any { it in '가'..'힣' }
+        val defaultBudgetMs = if (image != null) 20_000L else 15_500L
+        val effectiveBudgetMs = if (budgetMs > 0L) minOf(budgetMs, defaultBudgetMs) else defaultBudgetMs
+        val turnDeadlineMs = System.currentTimeMillis() + effectiveBudgetMs
+        val nowStamp = " It is ${ZonedDateTime.now().format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH))}."
+        val fastTokens = if (audience == Audience.PHONE) PHONE_TOKENS else GLASSES_TOKENS
+        val hasDirectText = localQuestion.isNotBlank() && !KoreanTurnPolicy.isKoreanVisualRequest(localQuestion) && image == null
+
+        suspend fun runSearchOnlyFast(qText: String, failedOrig: String? = null): Reply {
+            val cFast = (if (byPhrase || baseCfg.routingMode == RoutingMode.OCI_EXTERNAL) baseCfg.ociConfig else null) ?: ready()
+            val canSearchFast = cFast.provider.search != null && !store.cannotSearch(cFast)
+            if (!canSearchFast) {
+                val msg = if (isKoLang) "웹 검색을 사용할 수 없는 설정입니다." else "Web search is unavailable with the current model."
+                return Reply(msg, ends = true)
+            }
+            val fastSys = (if (audience == Audience.PHONE) PHONE_PROMPT else SYSTEM_PROMPT) +
+                (if (audience == Audience.GLASSES) " The glasses are set to ${locale.getDisplayLanguage(Locale.ENGLISH)}." else "") +
+                (if (note.isNotBlank()) " $note" else "") +
+                (if (cFast.instructions.isNotBlank()) " " + cFast.instructions.take(300) else "") +
+                nowStamp + " Answer directly using web search in 1-2 short spoken sentences."
+            val fastTurn = Turn(Toolbox(emptyList(), ""), skipFunctions = true)
+            onUsage?.invoke("Brain fast: search-only ${cFast.provider.name}/${cFast.answerModel} forced=${forcedTool != null}")
+            val ans = try {
+                ask(cFast, fastSys, past.takeLast(MAX_EXCHANGES), qText, null, null, fastTokens, true, fastTurn, turnDeadlineMs, onTextDelta = onTextDelta, onStreamReset = onStreamReset)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (e: Exception) {
+                onUsage?.invoke("Brain fast search-only failed: ${e.message}")
+                val fb = ToolFallback(qText, failedOrig ?: "google_search", "google_search")
+                val msg = if (isKoLang) "검색 응답이 없어요. 한 번 더 검색해 볼까요?" else "Web search didn't respond. Try again?"
+                return Reply(msg, ends = false, fallback = fb)
+            }
+            val cleaned = spoken(ans).replace(VISOR_NOTE, "").trim()
+            if (cleaned.isEmpty()) {
+                val fb = ToolFallback(qText, failedOrig ?: "google_search", "google_search")
+                val msg = if (isKoLang) "검색 결과가 비어 있어요. 한 번 더 검색해 볼까요?" else "Web search returned nothing. Try again?"
+                return Reply(msg, ends = false, fallback = fb)
+            }
+            return Reply(cleaned, ends = false)
+        }
+
+        suspend fun runLocationFast(): Reply {
+            val fastTurn = Turn(Toolbox(emptyList(), ""), skipFunctions = true)
+            val t0 = System.currentTimeMillis()
+            val out = kotlinx.coroutines.withTimeoutOrNull(3_500L) {
+                runTool("location", JSONObject(), fastTurn)
+            }
+            onUsage?.invoke("Brain fast: location (${System.currentTimeMillis() - t0}ms err=${out == null || out.isError})")
+            if (out == null || out.isError) {
+                val msg = if (isKoLang) "위치 응답이 없어요. 한 번 더 확인해 볼까요?" else "Location didn't respond. Try again?"
+                return Reply(msg, ends = false, fallback = ToolFallback(localQuestion, "location", "location"))
+            }
+            val formatted = if (isKoLang) formatFastLocationKo(out.text) else null
+            if (formatted != null) return Reply(formatted, ends = false)
+            val cFast = (if (byPhrase || baseCfg.routingMode == RoutingMode.OCI_EXTERNAL) baseCfg.ociConfig else null) ?: ready()
+            val sys = (if (audience == Audience.PHONE) PHONE_PROMPT else SYSTEM_PROMPT) + nowStamp +
+                " Summarize the user's current location briefly in one spoken sentence."
+            val ans = (try {
+                ask(cFast, sys, emptyList(), "$localQuestion\nLocation data: ${out.text}", null, null, fastTokens, false, Turn(Toolbox(emptyList(), ""), skipFunctions = true), turnDeadlineMs)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                ""
+            }).replace(VISOR_NOTE, "").trim()
+            return Reply(ans.ifEmpty { out.text.substringBefore(" (").trim() }, ends = false)
+        }
+
+        if (forcedTool == "google_search" && localQuestion.isNotBlank()) {
+            return@withContext runSearchOnlyFast(localQuestion, failedOrig = "google_search")
+        }
+        if (forcedTool == "location" || (hasDirectText && isDirectLocationQuery(localQuestion))) {
+            return@withContext runLocationFast()
+        }
+        val weatherPlan = if (forcedTool == null && hasDirectText) extractWeatherFastPlan(localQuestion) else null
+        if (weatherPlan != null) {
+            val fastTurn = Turn(Toolbox(emptyList(), ""), skipFunctions = true)
+            val wArgs = JSONObject()
+            val wProps = handsetTools.tools.firstOrNull { it.first == "weather" }?.third?.optJSONObject("properties")
+            if (weatherPlan.place.isNotEmpty()) {
+                val pKey = listOf("place", "location", "city", "query").firstOrNull { wProps == null || wProps.has(it) } ?: "place"
+                wArgs.put(pKey, weatherPlan.place)
+            }
+            if (wProps == null || wProps.has("days")) {
+                wArgs.put("days", weatherPlan.days)
+            }
+            val t0 = System.currentTimeMillis()
+            val out = kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+                runTool("weather", wArgs, fastTurn)
+            }
+            onUsage?.invoke("Brain fast: weather (${System.currentTimeMillis() - t0}ms err=${out == null || out.isError} place='${weatherPlan.place}' days=${weatherPlan.days})")
+            if (out == null || out.isError) {
+                val msg = if (isKoLang) "날씨 응답이 없어요. 웹 검색으로 찾을까요?" else "Weather didn't respond. Search the web instead?"
+                return@withContext Reply(msg, ends = false, fallback = ToolFallback(localQuestion, "weather", "google_search"))
+            }
+            val formatted = if (isKoLang && weatherPlan.simple) formatFastWeatherKo(out.text, wantsTomorrow = weatherPlan.days == 2 && "내일" in localQuestion) else null
+            if (formatted != null) return@withContext Reply(formatted, ends = false)
+            val cFast = (if (byPhrase || baseCfg.routingMode == RoutingMode.OCI_EXTERNAL) baseCfg.ociConfig else null) ?: ready()
+            val sumSys = (if (audience == Audience.PHONE) PHONE_PROMPT else SYSTEM_PROMPT) +
+                (if (audience == Audience.GLASSES) " The glasses are set to ${locale.getDisplayLanguage(Locale.ENGLISH)}." else "") +
+                nowStamp + " Answer in 1-2 short natural spoken sentences using only the weather data provided."
+            val sumAns = (try {
+                ask(cFast, sumSys, emptyList(), "$localQuestion\nWeather data: ${out.text}", null, null, fastTokens, false, Turn(Toolbox(emptyList(), ""), skipFunctions = true), turnDeadlineMs, onTextDelta = onTextDelta, onStreamReset = onStreamReset)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                ""
+            }).replace(VISOR_NOTE, "").trim()
+            if (sumAns.isNotEmpty()) return@withContext Reply(sumAns, ends = false)
+            val fallbackMsg = if (isKoLang) "날씨 정보를 정리하지 못했어요. 웹 검색으로 찾을까요?" else "Could not summarize weather. Search the web instead?"
+            return@withContext Reply(fallbackMsg, ends = false, fallback = ToolFallback(localQuestion, "weather", "google_search"))
+        }
+        if (forcedTool == null && hasDirectText && baseCfg.webSearch && isSearchOnlyQuery(localQuestion)) {
+            return@withContext runSearchOnlyFast(localQuestion)
+        }
+
         val useOci = byPhrase || baseCfg.routingMode == RoutingMode.OCI_EXTERNAL
         val c = (if (useOci) baseCfg.ociConfig else null) ?: ready()
         val isSynthesis = false
@@ -237,7 +362,6 @@ class Brain(
             Toolbox(emptyList(), "")
         }
         val turn = Turn(box, image, glasses?.described(), canEnd, capturePhoto, cameraAction, appTools.tools(), synthesis = isSynthesis)
-        val nowStamp = " It is ${ZonedDateTime.now().format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH))}."
         val baseSystem = (if (audience == Audience.PHONE) PHONE_PROMPT else SYSTEM_PROMPT) +
             (if (audience == Audience.GLASSES) " The glasses are set to ${locale.getDisplayLanguage(Locale.ENGLISH)}." else "") +
             (if (isSynthesis) SYNTHESIS_PROMPT else "") +
@@ -258,9 +382,6 @@ class Brain(
         var usedAudio = sentAudio != null
         val prompt = if (usedAudio) question.ifBlank { AUDIO_TURN_TEXT } else question.ifBlank { fallbackQuestion }
         check(usedAudio || prompt.isNotBlank()) { "no question was heard" }
-        val defaultBudgetMs = if (image != null) 20_000L else 15_500L
-        val effectiveBudgetMs = if (budgetMs > 0L) minOf(budgetMs, defaultBudgetMs) else defaultBudgetMs
-        val turnDeadlineMs = System.currentTimeMillis() + effectiveBudgetMs
         fun attemptedConfigForCapability(): AssistantConfig {
             val attempted = lastAttemptedModel.trim()
             return if (attempted.isNotEmpty()) c.copy(keySwitchMode = KeySwitchMode.MANUAL_PAID, model = attempted) else c
@@ -287,6 +408,10 @@ class Brain(
             val fallback = question.ifBlank { fallbackQuestion }.trim()
             if (fallback.isEmpty()) throw error
             tryAsk(systemFor(false), fallback, null, search && !store.cannotSearch(c))
+        }
+        turn.pendingFallback?.let { fb ->
+            val msg = fallbackPromptFor(fb.failedTool, isKoLang)
+            return@withContext Reply(msg, actions = turn.actions, ends = false, fallback = fb, heardAudio = usedAudio)
         }
         val searched = search && !store.cannotSearch(c)
         var text = (if (searched) spoken(said) else said).replace(VISOR_NOTE, "").trim()
@@ -625,7 +750,9 @@ class Brain(
     private fun cameraTools(c: AssistantConfig) = CameraAction.entries.filter { c.vision || it == CameraAction.STOP_RECORDING }
 
     /** Every tool [turn] offers the model, as name, help and input schema, in the order it sees them. */
-    private fun specs(c: AssistantConfig, turn: Turn): List<Triple<String, String, JSONObject>> = buildList {
+    private fun specs(c: AssistantConfig, turn: Turn): List<Triple<String, String, JSONObject>> {
+        if (turn.skipFunctions) return emptyList()
+        return buildList {
         add(Triple("remember", REMEMBER_HELP, schema("fact", FACT_HELP)))
         add(Triple("forget", FORGET_HELP, schema("id", "The fact's id.")))
         if (turn.synthesis && config().hasOciServer) {
@@ -646,7 +773,8 @@ class Brain(
             turn.appNames[name] = app
             add(Triple(name, app.help, app.schema))
         }
-    }.map { (n, h, s) -> Triple(n, h.take(MAX_TOOL_HELP), s) }
+        }.map { (n, h, s) -> Triple(n, h.take(MAX_TOOL_HELP), s) }
+    }
 
     private suspend fun claude(
         c: AssistantConfig, model: String, system: String, past: List<Exchange>, question: String, image: ByteArray?,
@@ -1019,7 +1147,7 @@ class Brain(
                 val reqBody = when (thinkingMode) {
                     "NONE" -> withoutThinking(baseBody)
                     "LOW" -> withThinkingFor(baseBody, effectiveModel, preferLowOnly = true)
-                    else -> withThinkingFor(baseBody, effectiveModel, preferLowOnly = effectiveModel.contains("3.8", ignoreCase = true))
+                    else -> withThinkingFor(baseBody, effectiveModel, preferLowOnly = false)
                 }
                 lastUsedThinkingLevel = reqBody.optJSONObject("generationConfig")
                     ?.optJSONObject("thinkingConfig")
@@ -1029,7 +1157,7 @@ class Brain(
                 val tierCapMs = when {
                     currentImgPresent() -> 12_500L
                     isFallbackModel -> 5_000L
-                    baseBody.optJSONArray("tools")?.toString()?.contains("googleSearch") == true -> if (isFreeKey && freeFirst) 8_500L else 10_000L
+                    baseBody.optJSONArray("tools")?.toString()?.contains("googleSearch") == true -> if (isFreeKey && freeFirst) 6_000L else 7_000L
                     isFreeKey && freeFirst -> 3_500L
                     else -> 4_200L
                 }
@@ -1235,6 +1363,10 @@ class Brain(
                 val toolT0 = System.currentTimeMillis()
                 val out = runTool(name, call.optJSONObject("args") ?: JSONObject(), turn)
                 onUsage?.invoke("Brain tool: $name (${System.currentTimeMillis() - toolT0}ms err=${out.isError})")
+                if (out.isError && name in CONFIRM_FALLBACK_TOOLS) {
+                    turn.pendingFallback = ToolFallback(question.trim(), name, "google_search")
+                    return ""
+                }
                 val response = JSONObject().put("name", name).put("response", JSONObject().put(if (out.isError) "error" else "result", out.text.take(MAX_TOOL_OUTPUT)))
                 call.optString("id").takeIf { it.isNotEmpty() }?.let { response.put("id", it) }
                 results.put(JSONObject().put("functionResponse", response))
@@ -1448,7 +1580,134 @@ class Brain(
         JSONObject().put("data", Base64.encodeToString(wav, Base64.NO_WRAP)).put("format", "wav"),
     )
 
+    private data class WeatherFastPlan(val place: String, val days: Int, val simple: Boolean)
+
+    private fun fallbackPromptFor(failedTool: String, isKo: Boolean): String = when (failedTool) {
+        "weather" -> if (isKo) "날씨 응답이 없어요. 웹 검색으로 찾을까요?" else "Weather didn't respond. Search the web instead?"
+        "get_route" -> if (isKo) "길찾기 응답이 없어요. 웹 검색으로 찾을까요?" else "Route lookup didn't respond. Search the web instead?"
+        "start_navigation" -> if (isKo) "길안내 연결 응답이 없어요. 웹 검색으로 찾을까요?" else "Navigation didn't respond. Search the web instead?"
+        "location" -> if (isKo) "위치 응답이 없어요. 한 번 더 확인해 볼까요?" else "Location didn't respond. Try again?"
+        else -> if (isKo) "도구 응답이 없어요. 웹 검색으로 찾을까요?" else "Tool didn't respond. Search the web instead?"
+    }
+
+    private fun isDirectLocationQuery(raw: String): Boolean = DIRECT_LOCATION_RX.matches(raw.trim())
+
+    private fun isSearchOnlyQuery(raw: String): Boolean {
+        val q = raw.trim()
+        if (q.length < 2) return false
+        if (TOOL_OR_VISUAL_GUARD_RX.containsMatchIn(q)) return false
+        return SEARCH_ONLY_RX.containsMatchIn(q)
+    }
+
+    private fun extractWeatherFastPlan(raw: String): WeatherFastPlan? {
+        val q = raw.trim()
+        if (q.isEmpty()) return null
+        if (WEATHER_EXCLUDE_RX.containsMatchIn(q) || TOOL_OR_VISUAL_GUARD_RX.containsMatchIn(q)) return null
+        if (!WEATHER_CORE_RX.containsMatchIn(q)) return null
+        val days = when {
+            "이번 주" in q || "이번주" in q || "주간" in q -> 5
+            "모레" in q -> 3
+            "내일" in q || "tomorrow" in q.lowercase(Locale.US) -> 2
+            else -> 1
+        }
+        val simple = !WEATHER_COMPLEX_RX.containsMatchIn(q)
+        val enPlace = EN_WEATHER_PLACE_RX.find(q)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        if (enPlace.isNotEmpty()) return WeatherFastPlan(enPlace, days, simple)
+        val stripped = q
+            .replace(Regex("""[?!.,~。？！]"""), " ")
+            .replace(WEATHER_STOPWORDS_RX, " ")
+            .trim()
+            .split(Regex("""\s+"""))
+            .filter { it.isNotBlank() }
+            .map { tok ->
+                if (tok.length >= 3) tok.replace(Regex("""(?:에서|으로|쪽|근처)$"""), "")
+                    .replace(Regex("""(?:은|는|이|가|의)$"""), "")
+                else tok
+            }
+            .filter { it.length >= 2 && it !in WEATHER_RESIDUAL_STOP }
+        val place = stripped.firstOrNull().orEmpty()
+        return WeatherFastPlan(place, days, simple)
+    }
+
+    private fun formatFastLocationKo(raw: String): String? {
+        val clean = raw.substringBefore(" (").trim().removeSuffix(".")
+        if (clean.isEmpty() || clean.startsWith("No address", ignoreCase = true)) return null
+        return "현재 위치는 ${clean} 부근입니다."
+    }
+
+    private fun koSubjectParticle(word: String): String {
+        val last = word.lastOrNull() ?: return "은"
+        if (last !in '가'..'힣') return "은"
+        return if ((last.code - 0xAC00) % 28 != 0) "은" else "는"
+    }
+
+    private fun koSky(en: String): String = when (en.trim().lowercase(Locale.US)) {
+        "clear" -> "맑음"
+        "partly cloudy" -> "구름 조금"
+        "cloudy" -> "흐림"
+        "fog" -> "안개"
+        "drizzle" -> "이슬비"
+        "rain" -> "비"
+        "snow" -> "눈"
+        "thunderstorms" -> "천둥번개"
+        else -> en
+    }
+
+    private fun koTemp(numStr: String, unitStr: String): String {
+        val v = numStr.toDoubleOrNull()?.let { Math.round(it).toInt() } ?: return "${numStr}도"
+        val prefix = if ("F" in unitStr.uppercase(Locale.US)) "화씨 " else ""
+        return if (v < 0) "${prefix}영하 ${-v}도" else "${prefix}${v}도"
+    }
+
+    private fun formatFastWeatherKo(raw: String, wantsTomorrow: Boolean): String? {
+        val placeRaw = raw.substringBefore(", from Open-Meteo:").trim().ifEmpty { "현재 위치" }
+        val placeShort = placeRaw.substringBefore(",").trim().ifEmpty { "현재 위치" }
+        val nowM = WEATHER_NOW_RX.find(raw) ?: return null
+        val feelsM = WEATHER_FEELS_RX.find(raw)
+        val skyM = WEATHER_NOW_SKY_RX.find(raw)
+        val dayKey = if (wantsTomorrow) "Tomorrow" else "Today"
+        val dayM = Regex("""$dayKey:\s*([^,]+),\s*high\s*(-?\d+(?:\.\d+)?)\s*(°?[CF]|degrees?\s*[CF]?)?,\s*low\s*(-?\d+(?:\.\d+)?)\s*(°?[CF]|degrees?\s*[CF]?)?(?:,\s*rain chance\s*(\d+)%)?""", RegexOption.IGNORE_CASE).find(raw)
+        val pSub = koSubjectParticle(placeShort)
+        val nowTemp = koTemp(nowM.groupValues[1], nowM.groupValues[2])
+        val feelsPart = feelsM?.let { ", 체감 ${koTemp(it.groupValues[1], it.groupValues[2])}" }.orEmpty()
+        val skyKo = skyM?.let { koSky(it.groupValues[1]) }.orEmpty()
+        val dayPart = dayM?.let { dm ->
+            val dSky = koSky(dm.groupValues[1])
+            val high = koTemp(dm.groupValues[2], dm.groupValues[3])
+            val low = koTemp(dm.groupValues[4], dm.groupValues[5])
+            val rain = dm.groupValues[6].takeIf { it.isNotBlank() && it != "0" }?.let { ", 강수 확률 ${it}퍼센트" }.orEmpty()
+            Triple(dSky, high, "$low$rain")
+        }
+        if (wantsTomorrow && dayPart != null) {
+            return "내일 ${placeShort}${pSub} ${dayPart.first}, 최고 ${dayPart.second}, 최저 ${dayPart.third}입니다."
+        }
+        val first = if (skyKo.isNotEmpty()) {
+            "현재 ${placeShort}${pSub} ${skyKo}, 기온 ${nowTemp}${feelsPart}입니다."
+        } else {
+            "현재 ${placeShort}${pSub} ${nowTemp}${feelsPart}입니다."
+        }
+        if (dayPart == null) return first
+        val rainOnly = if ("강수 확률" in dayPart.third) ", " + dayPart.third.substringAfter(", ") else ""
+        return "$first 오늘 최고 ${dayPart.second}, 최저 ${dayPart.third.substringBefore(", ")}$rainOnly."
+    }
+
+
     private companion object {
+        private val CONFIRM_FALLBACK_TOOLS = setOf("weather", "get_route", "start_navigation")
+        private val DIRECT_LOCATION_RX = Regex(
+            """^(?:지금\s*|현재\s*)?(?:여기\s*어디(?:야|예요|인가요|인지)?|내\s*위치(?:\s*알려\s*줘|\s*어디(?:야|예요)?)?|현재\s*위치(?:\s*알려\s*줘|\s*어디(?:야|예요)?)?)[.!?,~\s]*$""",
+        )
+        private val WEATHER_CORE_RX = Regex("""(?:날씨|기온|온도|일기예보|강수\s*확률|비\s*(?:오|와|올|내리)|눈\s*(?:오|와|올|내리)|weather|forecast)""", RegexOption.IGNORE_CASE)
+        private val WEATHER_EXCLUDE_RX = Regex("""(?:미세먼지|초미세먼지|황사|자외선|옷차림|옷\s*뭐|입을|입고|여행|축제|캠핑|등산|빨래|세차|언제|달이|몇\s*월)""")
+        private val WEATHER_COMPLEX_RX = Regex("""(?:왜|비교|차이|우산|챙겨|괜찮|좋을까|추천|이번\s*주|이번주|주간|주말|모레)""")
+        private val WEATHER_STOPWORDS_RX = Regex("""(?:오늘|지금|현재|내일|모레|글피|이번\s*주|이번주|주간|주말|여기|이곳|현재\s*위치|우리\s*동네|우리|동네|밖|바깥|실시간|요즘|아침|점심|저녁|밤|오전|오후|새벽|헤이|메타|바이저|좀|혹시|알려\s*줘|알려\s*주세요|알려줘요|어때|어때요|어떨까|어떨까요|어떻게|되나요|돼|있어|있을까|확인|검색|체크|날씨|기온|온도|일기예보|예보|강수\s*확률|강수|습도|바람|비\s*와|비\s*오나요|비\s*올까|비\s*올까요|눈\s*와|눈\s*오나요|눈\s*올까|춥|추워|추울까|덥|더워|더울까|따뜻|선선|쌀쌀|weather|forecast|today|tomorrow|now|in|at|the|is|what's|what|like)""", RegexOption.IGNORE_CASE)
+        private val WEATHER_RESIDUAL_STOP = setOf("오늘", "내일", "모레", "지금", "현재", "여기", "날씨", "기온", "온도", "어때", "어때요", "있어", "오나", "오나요", "올까", "내려", "인가", "인가요")
+        private val EN_WEATHER_PLACE_RX = Regex("""\bin\s+([A-Za-z][A-Za-z\s'-]{1,28}?)(?:\s+(?:today|tomorrow|now|weather)|[?!.,]|$)""", RegexOption.IGNORE_CASE)
+        private val WEATHER_NOW_RX = Regex("""\bnow\s+(-?\d+(?:\.\d+)?)\s*(°?[CF]|degrees?\s*[CF]?)?""", RegexOption.IGNORE_CASE)
+        private val WEATHER_FEELS_RX = Regex("""\bfeels\s+like\s+(-?\d+(?:\.\d+)?)\s*(°?[CF]|degrees?\s*[CF]?)?""", RegexOption.IGNORE_CASE)
+        private val WEATHER_NOW_SKY_RX = Regex("""\bfeels\s+like\s+[^,]+,\s*([^,]+),""", RegexOption.IGNORE_CASE)
+        private val TOOL_OR_VISUAL_GUARD_RX = Regex("""(?:보여|보고|봐줘|앞에|이거|이건|저거|사진|찍어|촬영|녹화|영상|카메라|네비|내비|길\s*안내|길안내|길\s*찾|경로|얼마나\s*걸려|소요\s*시간|기억|잊어|알람|타이머|문자|전화|메시지|카톡|음악|노래|볼륨|배터리|일정|캘린더|현재\s*위치|내\s*위치|여기\s*어디|집\s*까지)""")
+        private val SEARCH_ONLY_RX = Regex("""(?:미세먼지|초미세먼지|황사|자외선|뉴스|속보|헤드라인|주가|주식|코스피|코스닥|나스닥|환율|달러|엔화|비트코인|코인|시세|경기\s*결과|스코어|순위|영업\s*시간|몇\s*시까지|휴무|가격|얼마(?:야|인지|예요|인가요|\s*\?)|검색|찾아봐|인터넷|웹)""")
         const val AUDIO_PROMPT = " The wearer's spoken question is attached as audio from the glasses' microphone. It may " +
             "begin with the wake phrase \"Hey Meta\"; ignore the wake phrase and answer what follows, in the language the wearer spoke."
         const val AUDIO_TURN_TEXT = "Answer what the wearer says in this audio."

@@ -85,7 +85,7 @@ internal object OpenMeteo {
     }
 
     const val HOURS = 5
-    private const val TIMEOUT_MS = 10_000
+    private const val TIMEOUT_MS = 3_500
 }
 
 /** The sky as the Display draws it, from a WMO weather code. [words] is for the model, [label] for the wearer. */

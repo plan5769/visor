@@ -606,7 +606,7 @@ class GlassesEars(
         @Volatile
         var defaultMaxNoMatchRestarts = 2
         const val RATE = 16_000
-        const val SPEECH_END_WATCHDOG_MS = 3_000L
+        const val SPEECH_END_WATCHDOG_MS = 2_000L
         const val RESTARTS = 5
         const val RESTART_WINDOW_MS = 5_000L
         const val MIN_AUDIO_MS = 200L
