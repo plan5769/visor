@@ -1336,6 +1336,7 @@ class Assistant(
     @Volatile private var activeTurnId: String? = null
     @Volatile private var activeTurnLink: Link? = null
     @Volatile private var isToolInFlight = false
+    @Volatile private var toolInFlightAtMs = 0L
     private var lastAcceptedText = ""
     private var lastAcceptedAtMs = 0L
 
@@ -1355,6 +1356,7 @@ class Assistant(
             activeTurnId = null
             activeTurnLink = null
             isToolInFlight = false
+            toolInFlightAtMs = 0L
             turnSeq.incrementAndGet()
         }
         if (prevId != null && prevLink != null && !prevLink.partnerSessions.containsKey(prevId)) {
@@ -1395,6 +1397,7 @@ class Assistant(
                                 activeTurnId = null
                                 activeTurnLink = null
                                 isToolInFlight = false
+                                toolInFlightAtMs = 0L
                             }
                         }
                         if (link === l && !liveAi.active && !liveModeSwitching && store.config.value.enabled) {
@@ -1894,7 +1897,13 @@ class Assistant(
             say("Dropped echo in cooldown: \"$text\"")
             return true
         }
-        if (isToolInFlight && !isFreshWake && !shouldStartLiveAi(text) && !isLiveExitCommand(cleaned)) {
+        val isSubstantiveEarlyFollowUp = toolInFlightAtMs > 0L &&
+            now - toolInFlightAtMs in 0..2_500L &&
+            !KO_BACKCHANNEL_ONLY.matches(cleaned) &&
+            !KoreanTurnPolicy.isMisheardWake(cleaned) &&
+            cleaned.split(Regex("\\s+")).size >= 2 &&
+            cleaned.filter(Char::isLetterOrDigit).length >= 5
+        if (isToolInFlight && !isFreshWake && !shouldStartLiveAi(text) && !isLiveExitCommand(cleaned) && !isSubstantiveEarlyFollowUp) {
             say("Dropped noise during tool execution: \"$text\"")
             return true
         }
@@ -2272,7 +2281,12 @@ class Assistant(
                         delay(JOIN_POLL_MS)
                         continue
                     }
-                    val tier = KoreanTurnPolicy.classify(joinedSoFar, isInitialSingleWord = lone && curCount == 1)
+                    val isElevInitial = interaction == session.initialInteraction && curCount == 1 && ELEVATOR_ONLY_RX.matches(joinedSoFar)
+                    val tier = if (isElevInitial) {
+                        TurnCompleteness.MISHEARD_WAKE
+                    } else {
+                        KoreanTurnPolicy.classify(joinedSoFar, isInitialSingleWord = lone && curCount == 1)
+                    }
                     val neededSilenceMs = when (tier) {
                         TurnCompleteness.MISHEARD_WAKE -> 1_600L
                         TurnCompleteness.COMPLETE -> if (lastCount > 1) 220L else 180L
@@ -2286,12 +2300,23 @@ class Assistant(
                 val (question, speechEnd) = synchronized(session) {
                     session.joining = null
                     val firstWord = held.firstOrNull()?.trim().orEmpty()
-                    val dropMisheardWake = (lone || firstWord.length <= 3) && held.size > 1 && MISHEARD_WAKE_WORD.matches(firstWord)
+                    val restJoined = if (held.size > 1) held.drop(1).joinToString(" ") else ""
+                    val isFirstElevWake = interaction == session.initialInteraction &&
+                        ELEVATOR_ONLY_RX.matches(firstWord) &&
+                        !ELEVATOR_CONT_RX.containsMatchIn(restJoined)
+                    val dropMisheardWake = held.size > 1 && (
+                        MISHEARD_WAKE_WORD.matches(firstWord) ||
+                            KoreanTurnPolicy.isMisheardWake(firstWord) ||
+                            isFirstElevWake
+                        )
                     val parts = if (dropMisheardWake) held.drop(1) else held
                     parts.joinToString(" ").trim() to session.lastSpeechEnd.coerceAtLeast(endMs)
                 }
                 if (link !== l || l.ended(session) || interaction in l.preempted) return@launch
-                if (question.isEmpty() || isWakeWordOnly(question) || (lone && MISHEARD_WAKE_WORD.matches(question))) {
+                val isMisheardWakeOnly = KoreanTurnPolicy.isMisheardWake(question) ||
+                    (interaction == session.initialInteraction && ELEVATOR_ONLY_RX.matches(question)) ||
+                    (lone && MISHEARD_WAKE_WORD.matches(question))
+                if (question.isEmpty() || isWakeWordOnly(question) || isMisheardWakeOnly) {
                     if (interaction == session.initialInteraction) {
                         synchronized(session) { if (session.interaction == interaction) l.claimed.remove(interaction) }
                     } else {
@@ -3433,6 +3458,7 @@ class Assistant(
         val budget = (processingTimeoutS() ?: FACTORY_PROCESSING_S) * 1000 - DELIVERY_MS
         val reply = try {
             isToolInFlight = true
+            toolInFlightAtMs = System.currentTimeMillis()
             apps.answer(claim, interaction, transcript, intent, budget)
         } catch (e: CancellationException) {
             cancelHoldOn(turnToken)
@@ -3441,7 +3467,10 @@ class Assistant(
             say("${claim.app} failed to answer: ${e.message}")
             null
         } finally {
-            if (turnSeq.get() == turnToken) isToolInFlight = false
+            if (turnSeq.get() == turnToken) {
+                isToolInFlight = false
+                toolInFlightAtMs = 0L
+            }
         }
         if (reply == null) {
             cancelHoldOn(turnToken)
@@ -3645,7 +3674,7 @@ class Assistant(
         val normalizedCmd = withoutWakeWord(rawCommandText)
         val bareRaw = rawCommandText.trim().trimEnd('.', '!', '?', '~', ',', '…', '。', '！', '？').trim()
         val bareNorm = normalizedCmd.trim().trimEnd('.', '!', '?', '~', ',', '…', '。', '！', '？').trim()
-        val standaloneWakes = setOf("에메타", "에미터", "헤이미터", "헤이 미터", "매매타", "매매타 베타", "해임했다", "혜미타", "메타야", "메타")
+        val standaloneWakes = setOf("에메타", "에미터", "헤이미터", "헤이 미터", "매매타", "매매타 베타", "해임했다", "혜미타", "메타야", "메타", "헬멧타", "헬멧 타", "헬메타", "헬메 타")
         if (bareRaw in standaloneWakes || bareNorm in standaloneWakes) {
             cancelHoldOn(turnToken)
             say("0-token dropped standalone misheard wake: \"$rawCommandText\"")
@@ -3752,6 +3781,7 @@ class Assistant(
             val budget = (processingTimeoutS() ?: FACTORY_PROCESSING_S) * 1000 - DELIVERY_MS
             val left = (budget - (System.currentTimeMillis() - started)).coerceIn(MIN_MODEL_MS, TURN_MAX_WAIT_MS)
             isToolInFlight = true
+            toolInFlightAtMs = System.currentTimeMillis()
             val cfgTurn = store.config.value
             val writtenTurn = l.typedOf.containsKey(interaction) || interaction in l.written
             val sameLangTurn = spoken(l).language == l.glassesLocale.language
@@ -3815,7 +3845,10 @@ class Assistant(
             problem = error.why() + lanHint(error)
             Reply(fallback(spoken(l)))
         } finally {
-            if (turnSeq.get() == turnToken) isToolInFlight = false
+            if (turnSeq.get() == turnToken) {
+                isToolInFlight = false
+                toolInFlightAtMs = 0L
+            }
         }
         if (problem.isEmpty() && reply.fallback != null) {
             pendingToolFallback = PendingToolFallback(
@@ -7655,6 +7688,8 @@ class Assistant(
         const val DUPLICATE_TURN_WINDOW_MS = 2_500L
         const val ECHO_COOLDOWN_MS = 1_200L
         const val LIVE_TRIGGER_DEBOUNCE_MS = 2_500L
+        private val ELEVATOR_ONLY_RX = Regex("^엘리베이터[.?!,~]*$")
+        private val ELEVATOR_CONT_RX = Regex("(?:어디|몇\\s*층|위치|고장|버튼|타야|있어|있나|보여)")
         val MISHEARD_WAKE_WORD = Regex("^(?:(?:헤이|하이|에이|오케이|이|일|해이)?\\s*(?:메타|매타|메따|메다|베타|네타)|(?:hey|hi|ok|okay)\\s+meta|hey|meta|[12]\\s*m)[.?!,~]*$", RegexOption.IGNORE_CASE)
         const val FOLLOW_UP_STOP_WINDOW_MS = 25_000L
         const val MIN_UTTERANCE_CHARS = 2
