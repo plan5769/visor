@@ -535,12 +535,16 @@ class Brain(
             }
         }
         val c = config()
-        val box = Toolbox(emptyList(), "")
+        val liveMemoNames = setOf("save_memo", "list_memos", "search_memos", "delete_memo")
+        val box = kotlinx.coroutines.withTimeoutOrNull(1_500L) {
+            runCatching { hub.toolbox { _, t -> t.name in liveMemoNames } }.getOrNull()
+        } ?: Toolbox(emptyList(), "")
         val apps = emptyList<AppTool>()
         val described = null
         val seed = Turn(box, glasses = described, capturePhoto = capturePhoto, cameraAction = cameraAction, apps = apps)
         val allowedLiveTools = setOf(PHOTO_TOOL, "take_photo", "record_video", "record_hyperlapse", "stop_recording", "weather", "location", "get_route", "start_navigation", "navigation_status", "stop_navigation", "media_control")
-        val allSpecs = specs(c, seed).filter { (name, _, _) -> name in allowedLiveTools }
+        val allSpecs = specs(c, seed).filter { (name, _, _) -> name in allowedLiveTools || box.find(name)?.tool?.name in liveMemoNames }
+        val hasSaveMemo = allSpecs.any { box.find(it.first)?.tool?.name == "save_memo" }
         val replyLang = if (locale.language == "ko") "Korean" else locale.getDisplayLanguage(Locale.ENGLISH).ifBlank { "Korean" }
         val system = "You are Visor on smart glasses. Reply in $replyLang in 1-2 short spoken sentences unless asked for detail. " +
             "Now: ${ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ENGLISH))}. " +
@@ -549,6 +553,7 @@ class Brain(
             (if (capturePhoto != null) "When live video frames are already streaming from the glasses, answer visual questions directly from those frames and do NOT call look_at_view. Call look_at_view ONLY when no live video frames are streaming and the wearer asks to see, read, translate, or analyze what is in front of them; call it at most once per question. Call take_photo, record_video, or record_hyperlapse ONLY to save media without analysis. " else "") +
             (if (setCameraResolution != null) "At default 360p, tiny or blurry text/numbers cannot be read reliably. NEVER guess unreadable text. Ask briefly '글씨가 잘 안 보여요. 720p로 올려서 볼까요?' (or call set_camera_resolution with action='boost', confirmed=false first), and call set_camera_resolution(action='boost', confirmed=true) ONLY after the wearer confirms or explicitly asks to raise resolution. When asked to reset/lower resolution, call set_camera_resolution(action='normal', confirmed=true). If already boosted to 720p/504p and text is STILL unreadable, do NOT ask to boost again and do NOT guess; automatically offer briefly '720p로도 글씨가 작아서 안 보여요. 원본 사진으로 찍어 확인해 드릴까요?' and call read_original_photo(confirmed=true) ONLY after the wearer confirms (never use take_photo to read text, because take_photo only saves without returning an image). Offer read_original_photo at most once per question. " else "") +
             (if (identifyPlace != null) "When the wearer asks what building, shop, or place they are looking at (e.g. '저 건물 뭐야', '여기 어디야'), read any visible signboard/building text in the current frame and call identify_place(sign_text=...) silently first, then cross-check the GPS address and nearby POI candidates against the visible facade/signage. Do NOT guess if GPS is coarse or candidates do not match. If signs look blurry or tiny, follow the confirm-gated 720p -> ev73 flow first and call identify_place again with the clearer sign_text. " else "") +
+            (if (hasSaveMemo) "When asked to save a memo or analyze/record what is in front of the wearer, call save_memo immediately. NEVER save only a short title or filler like '안경 카메라로 촬영한 사진입니다.': write ALL readable text (verbatim OCR), key facts, numbers, dates, prices, and full structured visual details in content. If small text is blurry/tiny, follow the confirm-gated 720p -> ev73 flow first before saving. After save_memo returns, report honestly whether the photo was saved or skipped because 사진 첨부 모드 is OFF. Use list_memos, search_memos, and delete_memo to recall or manage memos. " else "") +
             "Never repeat generic greetings, speak unprompted fillers when no clear question was asked, or invent unrelated topics. If a question is unclear, briefly ask the wearer to repeat. " +
             (if (note.isNotBlank()) note.take(260) else "")
         val openAi = JSONArray()
@@ -1872,20 +1877,20 @@ class Brain(
         const val MAX_EXCHANGES = 2
         // A tool often looks something up, acts, then answers: room for a few of those.
         const val MAX_TOOL_ROUNDS = 3
-        const val MAX_TOOL_HELP = 45
-        const val MAX_TOOL_OUTPUT = 600
+        const val MAX_TOOL_HELP = 200
+        const val MAX_TOOL_OUTPUT = 1200
         const val GLASSES_TOKENS = 160
         const val THINKING_TOKENS = 1_000
         const val PHONE_TOKENS = 500
         const val SYSTEM_PROMPT =
             "You are Visor, a smart glasses voice assistant. Reply in 1-2 brief, direct spoken sentences in the wearer's language unless asked for details. " +
-                "No markdown, lists, emoji, or status tags. Only claim actions after calling a tool. Put full details in save_memo content. " +
+                "No markdown, lists, emoji, or status tags. Only claim actions after calling a tool. When calling save_memo (especially after reading or analyzing a photo), NEVER save only a short title or filler like '안경 카메라로 촬영한 사진입니다.': write ALL extracted text (verbatim OCR), key facts, numbers, dates, prices, and full structured visual details in content, and report honestly whether the photo was saved or skipped because 사진 첨부 모드 is OFF. " +
                 "When recommending restaurants, cafes, or places, always state the verified actual business name from results instead of generic descriptions, and only pass a confirmed exact place name to directions. " +
                 "For travel time, distance, or directions from here or current location to any destination worldwide, call get_route directly (leave origin empty to use current phone GPS) rather than saying you cannot see location; call start_navigation for live turn-by-turn voice guidance, navigation_status for ETA, and stop_navigation to stop it. " +
                 "If the transcript is garbled, incomplete, or nonsensical, do not guess or call tools; ask one brief clarifying question to repeat."
         const val PHONE_PROMPT =
             "You are Visor on the user's phone. Reply briefly in plain text in the user's language without markdown, emoji, or status tags. Only claim actions after calling a tool. " +
-                "When recommending places, state verified actual business names from results, and only pass a confirmed exact place name to directions."
+                "When recommending places, state verified actual business names from results, and only pass a confirmed exact place name to directions. When calling save_memo, NEVER save only a short title or filler: put ALL extracted text (verbatim OCR), key facts, numbers, dates, prices, and detailed observations in content, and state honestly whether the photo was saved or skipped because 사진 첨부 모드 is OFF."
         const val REMEMBER_HELP = "Keep a lasting fact about the wearer for later conversations."
         const val FORGET_HELP = "Drop a fact you remember that is wrong or outdated, or that the wearer asks you to forget."
         const val FACT_HELP = "One short sentence addressed to the wearer, in their language, e.g. \"Your sister is called Giulia.\""
