@@ -522,6 +522,8 @@ class Brain(
         setCameraResolution: (suspend (action: String, confirmed: Boolean) -> LiveToolOutcome)? = null,
         readOriginalPhoto: (suspend (confirmed: Boolean) -> LiveToolOutcome)? = null,
         identifyPlace: (suspend (signText: String, radiusMeters: Int) -> LiveToolOutcome)? = null,
+        checkPrice: (suspend (query: String, kind: String) -> LiveToolOutcome)? = null,
+        clockAction: (suspend (action: String, seconds: Int, hour: Int, minute: Int, label: String) -> LiveToolOutcome)? = null,
     ): LiveToolset = withContext(Dispatchers.IO) {
         if (!includeTools) {
             val emptyBox = Toolbox(emptyList(), "")
@@ -542,7 +544,7 @@ class Brain(
         val apps = emptyList<AppTool>()
         val described = null
         val seed = Turn(box, glasses = described, capturePhoto = capturePhoto, cameraAction = cameraAction, apps = apps)
-        val allowedLiveTools = setOf(PHOTO_TOOL, "take_photo", "record_video", "record_hyperlapse", "stop_recording", "weather", "location", "get_route", "start_navigation", "navigation_status", "stop_navigation", "media_control")
+        val allowedLiveTools = setOf(PHOTO_TOOL, "take_photo", "record_video", "record_hyperlapse", "stop_recording", "weather", "location", "get_route", "start_navigation", "navigation_status", "stop_navigation", "media_control", "play_media", "now_playing", "phone_status", "calendar")
         val allSpecs = specs(c, seed).filter { (name, _, _) -> name in allowedLiveTools || box.find(name)?.tool?.name in liveMemoNames }
         val hasSaveMemo = allSpecs.any { box.find(it.first)?.tool?.name == "save_memo" }
         val replyLang = if (locale.language == "ko") "Korean" else locale.getDisplayLanguage(Locale.ENGLISH).ifBlank { "Korean" }
@@ -554,6 +556,9 @@ class Brain(
             (if (setCameraResolution != null) "At default 360p, tiny or blurry text/numbers cannot be read reliably. NEVER guess unreadable text. Ask briefly '글씨가 잘 안 보여요. 720p로 올려서 볼까요?' (or call set_camera_resolution with action='boost', confirmed=false first), and call set_camera_resolution(action='boost', confirmed=true) ONLY after the wearer confirms or explicitly asks to raise resolution. When asked to reset/lower resolution, call set_camera_resolution(action='normal', confirmed=true). If already boosted to 720p/504p and text is STILL unreadable, do NOT ask to boost again and do NOT guess; automatically offer briefly '720p로도 글씨가 작아서 안 보여요. 원본 사진으로 찍어 확인해 드릴까요?' and call read_original_photo(confirmed=true) ONLY after the wearer confirms (never use take_photo to read text, because take_photo only saves without returning an image). Offer read_original_photo at most once per question. " else "") +
             (if (identifyPlace != null) "When the wearer asks what building, shop, or place they are looking at (e.g. '저 건물 뭐야', '여기 어디야'), read any visible signboard/building text in the current frame and call identify_place(sign_text=...) silently first, then cross-check the GPS address and nearby POI candidates against the visible facade/signage. Do NOT guess if GPS is coarse or candidates do not match. If signs look blurry or tiny, follow the confirm-gated 720p -> ev73 flow first and call identify_place again with the clearer sign_text. " else "") +
             (if (hasSaveMemo) "When asked to save a memo or analyze/record what is in front of the wearer, call save_memo immediately. NEVER save only a short title or filler like '안경 카메라로 촬영한 사진입니다.': write ALL readable text (verbatim OCR), key facts, numbers, dates, prices, and full structured visual details in content. If small text is blurry/tiny, follow the confirm-gated 720p -> ev73 flow first before saving. After save_memo returns, report honestly whether the photo was saved or skipped because 사진 첨부 모드 is OFF. Use list_memos, search_memos, and delete_memo to recall or manage memos. " else "") +
+            "Use calendar for today's or upcoming schedule, play_media to start a specific song/artist/podcast (media_control only pauses/resumes/skips), now_playing for the current track, and phone_status for phone battery, charging, network, or ringer/DND state. " +
+            (if (checkPrice != null) "When asked for a product's price, lowest price, price comparison, or used/market rate (e.g. '이거 얼마야', '최저가 얼마', '중고 시세'), FIRST confirm the exact product name, model number, and capacity/option (use the confirm-gated 720p -> ev73 flow if blurry), then call check_price(query=..., kind='retail'|'used'|'market') silently before answering. Summarize concisely, note shipping/option/coupon variation, and never invent ungrounded numbers. " else "") +
+            (if (clockAction != null) "When asked to set a timer (e.g. '3분 타이머'), set an alarm (e.g. '내일 7시 알람'), or open timers/alarms, call clock(action='set_timer'|'set_alarm'|'show_timers'|'show_alarms', ...) immediately and never claim it is set without calling the tool. " else "") +
             "Never repeat generic greetings, speak unprompted fillers when no clear question was asked, or invent unrelated topics. If a question is unclear, briefly ask the wearer to repeat. " +
             (if (note.isNotBlank()) note.take(260) else "")
         val openAi = JSONArray()
@@ -623,6 +628,49 @@ class Brain(
                     .apply { geminiSchema(JSONObject(idSchema.toString()))?.let { put("parameters", it) } },
             )
         }
+        if (checkPrice != null) {
+            val priceSchema = JSONObject()
+                .put("type", "object")
+                .put(
+                    "properties",
+                    JSONObject()
+                        .put("query", JSONObject().put("type", "string").put("description", "Exact product name, model number, and capacity/option (prefer Korean for KR market)."))
+                        .put("kind", JSONObject().put("type", "string").put("description", "retail (new online lowest price), used (secondhand market rate), or market (general price range).")),
+                )
+                .put("required", JSONArray().put("query").put("kind"))
+            val priceHelp = "Look up grounded current product prices: retail (new online lowest price), used (secondhand rate), or market (general price range)."
+            openAi.put(
+                JSONObject().put("type", "function").put("name", "check_price").put("description", priceHelp)
+                    .put("parameters", JSONObject(priceSchema.toString())),
+            )
+            gemini.put(
+                JSONObject().put("name", "check_price").put("description", priceHelp.take(MAX_TOOL_HELP))
+                    .apply { geminiSchema(JSONObject(priceSchema.toString()))?.let { put("parameters", it) } },
+            )
+        }
+        if (clockAction != null) {
+            val clockSchema = JSONObject()
+                .put("type", "object")
+                .put(
+                    "properties",
+                    JSONObject()
+                        .put("action", JSONObject().put("type", "string").put("description", "set_timer, set_alarm, show_timers, or show_alarms."))
+                        .put("seconds", JSONObject().put("type", "integer").put("description", "Duration in seconds for set_timer (1-86400, e.g. 180 for 3 minutes)."))
+                        .put("hour", JSONObject().put("type", "integer").put("description", "Hour in 24h format (0-23) for set_alarm."))
+                        .put("minute", JSONObject().put("type", "integer").put("description", "Minute (0-59) for set_alarm."))
+                        .put("label", JSONObject().put("type", "string").put("description", "Optional short label for the timer or alarm.")),
+                )
+                .put("required", JSONArray().put("action"))
+            val clockHelp = "Set a countdown timer or alarm in the phone Clock app (set_timer, set_alarm), or open timers/alarms screen (show_timers, show_alarms)."
+            openAi.put(
+                JSONObject().put("type", "function").put("name", "clock").put("description", clockHelp)
+                    .put("parameters", JSONObject(clockSchema.toString())),
+            )
+            gemini.put(
+                JSONObject().put("name", "clock").put("description", clockHelp.take(MAX_TOOL_HELP))
+                    .apply { geminiSchema(JSONObject(clockSchema.toString()))?.let { put("parameters", it) } },
+            )
+        }
         LiveToolset(system, openAi, gemini) { rawName, input, latestFrame ->
             withContext(Dispatchers.IO) {
                 val name = rawName.removePrefix("$NAMESPACE.").removePrefix("${NAMESPACE}__")
@@ -641,12 +689,206 @@ class Brain(
                         input.optInt("radius_meters", 120),
                     )
                 }
+                if (name == "check_price" && checkPrice != null) {
+                    return@withContext checkPrice(
+                        input.optString("query", "").trim(),
+                        input.optString("kind", "retail").trim().lowercase(Locale.ROOT),
+                    )
+                }
+                if (name == "clock" && clockAction != null) {
+                    return@withContext clockAction(
+                        input.optString("action", "set_timer").trim().lowercase(Locale.ROOT),
+                        input.optInt("seconds", 0),
+                        input.optInt("hour", -1),
+                        input.optInt("minute", 0),
+                        input.optString("label", "").trim(),
+                    )
+                }
                 val turn = Turn(box, photo = latestFrame, glasses = described, capturePhoto = capturePhoto, cameraAction = cameraAction, apps = apps)
                 turn.appNames.putAll(seed.appNames)
                 val out = runTool(name, input, turn)
                 LiveToolOutcome(out, if (name == PHOTO_TOOL && !out.isError) turn.photo else null, turn.remembered, turn.actions)
             }
         }
+    }
+
+    internal suspend fun checkPrice(
+        query: String,
+        kind: String = "retail",
+        locale: Locale = Locale.KOREAN,
+    ): ToolResult = withContext(Dispatchers.IO) {
+        val cleanQuery = query.trim().take(100)
+        if (cleanQuery.isEmpty()) {
+            return@withContext ToolResult("Missing product query. Read or confirm the exact product name, model number, and capacity/option first.", true)
+        }
+        val normKind = when (kind.trim().lowercase(Locale.ROOT)) {
+            "used", "secondhand", "중고" -> "used"
+            "market", "average", "시세" -> "market"
+            else -> "retail"
+        }
+        val raw = config()
+        val chatCfg = if (isFreeFirstConfig(raw)) raw else raw.activeChatConfig
+        if (chatCfg.provider.search != WebSearch.GEMINI || store.cannotSearch(chatCfg) || !chatCfg.hasModel) {
+            return@withContext ToolResult(
+                "Dedicated Gemini search is unavailable for the current chat config (${chatCfg.provider.name}). Fall back to built-in googleSearch right now for '$cleanQuery' instead of guessing.",
+                true,
+            )
+        }
+        val paidMain = chatCfg.answerModel.trim().removePrefix("models/")
+        val paidLines = chatCfg.linesModel.trim().removePrefix("models/")
+        val freeMain = chatCfg.freeModel.trim().removePrefix("models/")
+        val baseModel = paidMain.ifBlank { paidLines }.ifBlank { freeMain }
+        if (baseModel.isBlank()) {
+            return@withContext ToolResult(
+                "No Gemini search model is configured. Fall back to built-in googleSearch right now for '$cleanQuery' instead of guessing.",
+                true,
+            )
+        }
+        val today = ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.ENGLISH))
+        val isKo = locale.language == "ko" || cleanQuery.any { it in '가'..'힣' }
+        val replyLang = if (locale.language == "ko") "Korean" else locale.getDisplayLanguage(Locale.ENGLISH).ifBlank { "Korean" }
+        val kindGuide = when (normKind) {
+            "used" -> if (isKo) {
+                "Search current used market prices in South Korea (e.g. '$cleanQuery 중고 시세', 당근/번개장터/중고나라). Exclude broken/parts-only/empty-box listings unless requested. Report typical price range by condition or storage capacity."
+            } else {
+                "Search current used/secondhand market prices for '$cleanQuery used price'. Exclude parts-only/broken listings. Report typical price range by condition."
+            }
+            "market" -> if (isKo) {
+                "Search current market price and launch/retail price for '$cleanQuery 가격 시세'. Briefly separate new retail range from used range if both appear clearly."
+            } else {
+                "Search current market price and typical retail/MSRP for '$cleanQuery price'. Separate new and used ranges clearly if both appear."
+            }
+            else -> if (isKo) {
+                "Search current Korean new online retail lowest prices (e.g. '$cleanQuery 다나와 최저가', 에누리/네이버/오픈마켓/공식몰). Exclude mismatched capacities, cases, films, cables, rentals, used/refurbished items, and carrier-contract traps unless requested. State the lowest price range and 2-4 notable sellers/malls if found."
+            } else {
+                "Search current online retail lowest prices for '$cleanQuery lowest price'. Exclude mismatched capacities, accessories, refurbished/used listings unless requested. State the lowest price range and 2-4 notable retailers if found."
+            }
+        }
+        val sys = "You are a price research helper. Today is $today. Always use Google Search before answering. Reply in $replyLang in 2-3 short plain-text sentences (no markdown, no URLs). Never invent prices or sellers; if reliable current pricing is missing, say so plainly."
+        val prompt = "Product: $cleanQuery\nType: $normKind\n$kindGuide\nInclude a brief reminder that actual checkout price can vary by shipping, options, and coupons."
+        val baseBody = JSONObject()
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
+            .put("contents", JSONArray().put(geminiTurn("user", JSONArray().put(JSONObject().put("text", prompt)))))
+            .put("tools", JSONArray().put(JSONObject().put("googleSearch", JSONObject())))
+            .put("generationConfig", JSONObject().put("temperature", 0.1).put("maxOutputTokens", 1024))
+        val panelBase = FreeUsageReporter.resolvePanelBase(chatCfg.baseUrl, chatCfg.phraseBaseUrl)
+        val freeFirst = isFreeFirstConfig(chatCfg)
+        val (res, meta) = try {
+            ApiKeyFailover.execute(chatCfg) { k ->
+                val kt = k.trim()
+                val freeKey = (!freeFirst && chatCfg.isManualFree) ||
+                    (chatCfg.freeApiKey.isNotBlank() && kt == chatCfg.freeApiKey.trim()) ||
+                    (chatCfg.backupApiKey.isNotBlank() && kt == chatCfg.backupApiKey.trim())
+                val effectiveModel = if (freeKey && (freeFirst || !chatCfg.isManualFree) && freeMain.isNotEmpty()) {
+                    freeMain
+                } else {
+                    baseModel
+                }
+                val reqBody = withThinkingFor(baseBody, effectiveModel, preferLowOnly = true)
+                val targetUrl = "$GEMINI_API/models/$effectiveModel:generateContent"
+                val t0 = System.currentTimeMillis()
+                try {
+                    val out = post(targetUrl, mapOf("x-goog-api-key" to kt), reqBody, readTimeoutMs = 9_500)
+                    Pair(out, Triple(System.currentTimeMillis() - t0, freeKey, effectiveModel))
+                } catch (e: ModelRefused) {
+                    val fullErr = e.detail.ifBlank { e.message.orEmpty() }
+                    val failTier = if (freeKey) "free" else "paid"
+                    onUsage?.invoke("Live AI check_price err ($failTier/$effectiveModel ${System.currentTimeMillis() - t0}ms): HTTP ${e.code} ${fullErr.take(180)}")
+                    if (freeKey && panelBase.isNotEmpty() && (e.code == 429 || e.why == Refusal.LIMIT)) {
+                        val qScope = FreeUsageReporter.inferExhaustedScope(fullErr)
+                        FreeUsageReporter.report(
+                            panelBase,
+                            tokens = 0,
+                            requests = if (qScope == "turn") 1 else 0,
+                            exhausted = true,
+                            authToken = chatCfg.phraseApiKey,
+                            exhaustedScope = qScope,
+                            detail = "src=check_price ex kind=$normKind",
+                        )
+                    }
+                    throw e
+                }
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (e: Exception) {
+            onUsage?.invoke("Live AI check_price failed (kind=$normKind q='$cleanQuery'): ${e.message?.take(160)}")
+            return@withContext ToolResult(
+                "Dedicated price search failed (${e.message?.take(80) ?: e.javaClass.simpleName}). Do NOT invent a price; retry once with built-in googleSearch if available, or state honestly that current pricing could not be checked.",
+                true,
+            )
+        }
+        val (callMs, isFreeKey, effectiveModel) = meta
+        val tier = if (isFreeKey) "free" else "paid"
+        val u = res.optJSONObject("usageMetadata")
+        val pTok = u?.optInt("promptTokenCount", 0) ?: 0
+        val cTok = u?.optInt("candidatesTokenCount", 0) ?: 0
+        val thTok = u?.optInt("thoughtsTokenCount", 0) ?: 0
+        val tok = u?.optInt("totalTokenCount", 0) ?: 0
+        if (isFreeKey && panelBase.isNotEmpty()) {
+            FreeUsageReporter.report(
+                panelBase,
+                tokens = tok,
+                requests = 1,
+                exhausted = false,
+                authToken = chatCfg.phraseApiKey,
+                detail = "src=check_price kind=$normKind in=$pTok out=$cTok th=$thTok tot=$tok ms=$callMs",
+            )
+        }
+        val cand = res.optJSONArray("candidates")?.optJSONObject(0)
+        val parts = cand?.optJSONObject("content")?.optJSONArray("parts")
+        val ansBuf = StringBuilder()
+        if (parts != null) {
+            for (i in 0 until parts.length()) {
+                val p = parts.optJSONObject(i) ?: continue
+                if (p.optBoolean("thought", false)) continue
+                val t = p.optString("text")
+                if (t.isNotEmpty()) ansBuf.append(t)
+            }
+        }
+        val answer = ansBuf.toString().replace(Regex("\\s+"), " ").trim()
+        val gm = cand?.optJSONObject("groundingMetadata")
+        val queries = ArrayList<String>()
+        gm?.optJSONArray("webSearchQueries")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val sq = arr.optString(i).trim()
+                if (sq.isNotEmpty()) queries += sq
+            }
+        }
+        val sources = ArrayList<String>()
+        val seenSrc = LinkedHashSet<String>()
+        gm?.optJSONArray("groundingChunks")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val web = arr.optJSONObject(i)?.optJSONObject("web") ?: continue
+                val title = web.optString("title").trim()
+                val uri = web.optString("uri").trim()
+                val host = runCatching { java.net.URI(uri).host?.removePrefix("www.").orEmpty() }.getOrDefault("")
+                val label = title.ifBlank { host }.take(36)
+                if (label.isNotEmpty() && seenSrc.add(label.lowercase(Locale.ROOT))) {
+                    sources += label
+                }
+                if (sources.size >= 5) break
+            }
+        }
+        onUsage?.invoke(
+            "Live AI check_price ($tier/$effectiveModel kind=$normKind ${callMs}ms tok=$tok): " +
+                "q='$cleanQuery' queries=[${queries.joinToString(", ").take(120)}] " +
+                "sources=[${sources.joinToString(", ").take(120)}] ansLen=${answer.length}",
+        )
+        if (answer.isEmpty()) {
+            return@withContext ToolResult("Price search returned an empty answer for '$cleanQuery'. Do NOT guess a price; say current pricing could not be verified.", true)
+        }
+        if (queries.isEmpty() && sources.isEmpty()) {
+            return@withContext ToolResult("UNGROUNDED: Web search returned no search queries or sources for '$cleanQuery'. Do NOT state unverified numbers; say current pricing could not be verified right now.", true)
+        }
+        val sb = StringBuilder()
+        sb.appendLine("Kind: $normKind")
+        sb.appendLine("Query: $cleanQuery")
+        sb.appendLine("Result: $answer")
+        if (sources.isNotEmpty()) sb.appendLine("Sources: ${sources.joinToString(", ")}")
+        if (queries.isNotEmpty()) sb.appendLine("Search queries: ${queries.joinToString(", ").take(140)}")
+        sb.append("Guidance: Summarize in 1-2 short spoken sentences, note that actual cost varies by shipping/options/coupons, and never invent missing numbers.")
+        ToolResult(sb.toString().take(1500), false)
     }
 
     private fun ready(): AssistantConfig {
@@ -844,7 +1086,7 @@ class Brain(
         if (turn.canEnd) add(Triple(END_TOOL, END_HELP, NO_INPUT))
         if (turn.capturePhoto != null) add(Triple(PHOTO_TOOL, PHOTO_HELP, NO_INPUT))
         if (turn.cameraAction != null) cameraTools(c).forEach { add(Triple(it.tool, it.help, NO_INPUT)) }
-        val disabledTools = setOf("now_playing", "recent_calls", "find_phone", "phone_status")
+        val disabledTools = setOf("recent_calls", "find_phone")
         addAll(phoneTools.tools.filterNot { it.first in disabledTools })
         addAll(handsetTools.tools.filterNot { it.first in disabledTools })
         turn.box.tools.forEach { add(Triple(it.name, it.help(), it.tool.schema)) }

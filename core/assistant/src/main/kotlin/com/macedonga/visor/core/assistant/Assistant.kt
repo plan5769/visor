@@ -4272,7 +4272,72 @@ class Assistant(
             val (text, isErr) = NavigationEngine.identifyNearbyPlaces(context, signText, radiusMeters)
             LiveToolOutcome(ToolResult(text, isErr), null, emptyList(), emptyList())
         }
-        val toolset = brain.liveTools(locale, note, hasCamera = hasCamera, capturePhoto = capturePhoto, cameraAction = cameraAction, setCameraResolution = setCameraResolution, readOriginalPhoto = readOriginalPhoto, identifyPlace = identifyPlace)
+        val checkPrice: (suspend (String, String) -> LiveToolOutcome) = { query, kind ->
+            val res = brain.checkPrice(query, kind, locale)
+            LiveToolOutcome(res, null, emptyList(), emptyList())
+        }
+        val clockAction: (suspend (String, Int, Int, Int, String) -> LiveToolOutcome) = { action, seconds, hour, minute, label ->
+            val outcome = try {
+                when (action) {
+                    "set_timer" -> {
+                        if (seconds !in 1..86_400) {
+                            ToolResult("Invalid timer duration. Provide seconds between 1 and 86400.", true)
+                        } else {
+                            val intent = android.content.Intent(android.provider.AlarmClock.ACTION_SET_TIMER)
+                                .putExtra(android.provider.AlarmClock.EXTRA_LENGTH, seconds)
+                                .putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true)
+                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            if (label.isNotBlank()) intent.putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, label.take(60))
+                            context.startActivity(intent)
+                            val h = seconds / 3600
+                            val m = (seconds % 3600) / 60
+                            val sec = seconds % 60
+                            val dur = listOfNotNull(
+                                if (h > 0) "${h}h" else null,
+                                if (m > 0) "${m}m" else null,
+                                if (sec > 0) "${sec}s" else null,
+                            ).joinToString(" ")
+                            ToolResult("Timer started on phone for $dur${if (label.isNotBlank()) " ($label)" else ""}.", false)
+                        }
+                    }
+                    "set_alarm" -> {
+                        if (hour !in 0..23 || minute !in 0..59) {
+                            ToolResult("Invalid alarm time. Provide hour (0-23) and minute (0-59).", true)
+                        } else {
+                            val intent = android.content.Intent(android.provider.AlarmClock.ACTION_SET_ALARM)
+                                .putExtra(android.provider.AlarmClock.EXTRA_HOUR, hour)
+                                .putExtra(android.provider.AlarmClock.EXTRA_MINUTES, minute)
+                                .putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true)
+                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            if (label.isNotBlank()) intent.putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, label.take(60))
+                            context.startActivity(intent)
+                            val hh = hour.toString().padStart(2, '0')
+                            val mm = minute.toString().padStart(2, '0')
+                            ToolResult("Alarm set on phone for $hh:$mm${if (label.isNotBlank()) " ($label)" else ""}.", false)
+                        }
+                    }
+                    "show_timers" -> {
+                        val intent = android.content.Intent("android.intent.action.SHOW_TIMERS")
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        context.startActivity(intent)
+                        ToolResult("Opened timers screen on the phone. Android does not return active timer values to third-party apps.", false)
+                    }
+                    "show_alarms" -> {
+                        val intent = android.content.Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS)
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        context.startActivity(intent)
+                        ToolResult("Opened alarms screen on the phone. Android does not return the alarm list to third-party apps.", false)
+                    }
+                    else -> ToolResult("Unknown clock action '$action'. Use set_timer, set_alarm, show_timers, or show_alarms.", true)
+                }
+            } catch (e: android.content.ActivityNotFoundException) {
+                ToolResult("No clock app on the phone could handle '$action'.", true)
+            } catch (e: Exception) {
+                ToolResult("Failed to run clock action '$action': ${e.message?.take(100) ?: e.javaClass.simpleName}", true)
+            }
+            LiveToolOutcome(outcome, null, emptyList(), emptyList())
+        }
+        val toolset = brain.liveTools(locale, note, hasCamera = hasCamera, capturePhoto = capturePhoto, cameraAction = cameraAction, setCameraResolution = setCameraResolution, readOriginalPhoto = readOriginalPhoto, identifyPlace = identifyPlace, checkPrice = checkPrice, clockAction = clockAction)
         val livePlayout = LiveAudioPlayout()
         val gatedFrame: suspend () -> ByteArray? = {
             if (liveAi.active && !_translateMode.value && liveCameraOn) {
