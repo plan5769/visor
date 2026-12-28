@@ -7616,7 +7616,7 @@ class Assistant(
         )
         // Stage 2 control constants
         const val DUPLICATE_TURN_WINDOW_MS = 2_500L
-        const val ECHO_COOLDOWN_MS = 400L
+        const val ECHO_COOLDOWN_MS = 1_200L
         val MISHEARD_WAKE_WORD = Regex("^(?:(?:헤이|하이|에이|오케이|이|일|해이)?\\s*(?:메타|매타|메따|메다|베타|네타)|(?:hey|hi|ok|okay)\\s+meta|hey|meta|[12]\\s*m)[.?!,~]*$", RegexOption.IGNORE_CASE)
         const val FOLLOW_UP_STOP_WINDOW_MS = 25_000L
         const val MIN_UTTERANCE_CHARS = 2
