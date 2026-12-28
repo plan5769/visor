@@ -4354,19 +4354,44 @@ class Assistant(
             off = end
         }
         if (active < minSamples) return
-        val measured = kotlin.math.sqrt(sumSq / active).coerceIn(2500.0, 11000.0)
-        val prev = audioGainPrefs.getFloat("ref_rms", 0f).toDouble()
-        val updated = if (prev in 2500.0..11000.0) prev * 0.8 + measured * 0.2 else measured
-        cachedRefVoiceRms = updated
-        audioGainPrefs.edit().putFloat("ref_rms", updated.toFloat()).apply()
-        say("Audio gain ref updated ($tag): meas=${measured.toInt()} ref=${updated.toInt()}")
+        val measured = kotlin.math.sqrt(sumSq / active)
+        if (cachedRefVoiceRms != UNIFIED_SPEECH_RMS) {
+            cachedRefVoiceRms = UNIFIED_SPEECH_RMS
+            audioGainPrefs.edit().putFloat("ref_rms", UNIFIED_SPEECH_RMS.toFloat()).apply()
+        }
+        say("Audio gain ref fixed ($tag): meas=${measured.toInt()} ref=${UNIFIED_SPEECH_RMS.toInt()}")
+    }
+
+    private fun normalizeSpeechCuePcm(samples: ShortArray, rate: Int): ShortArray {
+        val minSamples = (rate.toLong() * 3L) / 10L
+        val chunkSize = (rate / 5).coerceAtLeast(1024)
+        var sumSq = 0.0
+        var active = 0L
+        var off = 0
+        while (off < samples.size) {
+            val end = minOf(samples.size, off + chunkSize)
+            var cSq = 0.0
+            for (i in off until end) {
+                val d = samples[i].toDouble()
+                cSq += d * d
+            }
+            val len = end - off
+            if (kotlin.math.sqrt(cSq / len) >= 400.0) {
+                sumSq += cSq
+                active += len.toLong()
+            }
+            off = end
+        }
+        if (active < minSamples) return samples
+        val rms = kotlin.math.sqrt(sumSq / active)
+        val gain = (UNIFIED_SPEECH_RMS / rms).toFloat().coerceIn(0.40f, 2.00f)
+        if (kotlin.math.abs(gain - 1.0f) < 0.04f) return samples
+        return applyGainSoftLimit(samples, gain)
     }
 
     private fun computeLiveVoiceGain(voiceId: String, comm: Boolean, callVolHigh: Boolean = false): Float {
-        val ref = currentRefVoiceRms()
         val stored = readStoredVoiceRms(voiceId) ?: 4500.0
-        val routeBoost = if (comm) (if (callVolHigh) 1.15 else 1.35) else 1.0
-        return ((ref / stored) * routeBoost).toFloat().coerceIn(0.80f, 2.50f)
+        return (UNIFIED_SPEECH_RMS / stored).toFloat().coerceIn(0.35f, 2.00f)
     }
 
     private fun updateLiveVoiceRms(voiceId: String, route: String, measuredRms: Double, callVolHigh: Boolean = false) {
@@ -4374,9 +4399,7 @@ class Assistant(
         val clamped = measuredRms.coerceIn(1500.0, 14000.0)
         val prev = readStoredVoiceRms(key)
         val updated = if (prev != null) prev * 0.75 + clamped * 0.25 else clamped
-        val ref = currentRefVoiceRms()
-        val routeBoost = if (route == "COMM") (if (callVolHigh) 1.15 else 1.35) else 1.0
-        val nextGain = ((ref / updated) * routeBoost).toFloat().coerceIn(0.80f, 2.50f)
+        val nextGain = (UNIFIED_SPEECH_RMS / updated).toFloat().coerceIn(0.35f, 2.00f)
         audioGainPrefs.edit()
             .putFloat("rms_$key", updated.toFloat())
             .putFloat("gain_${key}_$route", nextGain)
@@ -4413,10 +4436,8 @@ class Assistant(
             val musicMax = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
             if (callMax <= 0 || musicMax <= 0) return
             val curRatio = musicVol.toDouble() / musicMax.toDouble()
-            val cachedRatio = lastNormalMusicVolRatio
-            val targetRatio = if (cachedRatio > 0.0) maxOf(curRatio, cachedRatio) else curRatio
-            val target = kotlin.math.ceil(targetRatio * callMax).toInt().coerceIn(0, callMax)
-            if (target > callVol) {
+            val target = kotlin.math.round(curRatio * callMax).toInt().coerceIn(if (curRatio > 0.0) 1 else 0, callMax)
+            if (target != callVol) {
                 savedCallVol = callVol
                 am.setStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL, target, 0)
                 say("Live AI volume sync: callVol $callVol -> $target/$callMax (music $musicVol/$musicMax)")
@@ -4453,7 +4474,12 @@ class Assistant(
                 if (mMax > 0) lastNormalMusicVolRatio = mVol.toDouble() / mMax.toDouble()
             }
         }
-        if (isSpeechRef) recordReferenceTtsRms(samples, rate, "cue")
+        val playSamples = if (isSpeechRef) {
+            recordReferenceTtsRms(samples, rate, "cue")
+            normalizeSpeechCuePcm(samples, rate)
+        } else {
+            samples
+        }
         val minBuf = AudioTrack.getMinBufferSize(
             rate,
             AudioFormat.CHANNEL_OUT_MONO,
@@ -4484,7 +4510,7 @@ class Assistant(
             val wakePad = ShortArray(rate * 200 / 1000)
             withContext(Dispatchers.IO) {
                 track.write(wakePad, 0, wakePad.size, AudioTrack.WRITE_BLOCKING)
-                track.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
+                track.write(playSamples, 0, playSamples.size, AudioTrack.WRITE_BLOCKING)
             }
             kotlinx.coroutines.delay(260L)
         } finally {
@@ -7207,6 +7233,7 @@ class Assistant(
         const val TURN_MAX_WAIT_MS = 55_000L
         const val STOPPED_LOCALLY = "stopped locally"
         const val PREEMPTED_NOTE = "interrupted by new turn"
+        const val UNIFIED_SPEECH_RMS = 3200.0
         const val PARTIAL_STOP_DEBOUNCE_MS = 220L
         const val TOOL_FALLBACK_WINDOW_MS = 18_000L
         val STOP_WORDS_ONLY = Regex(
