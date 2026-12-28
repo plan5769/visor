@@ -3601,7 +3601,7 @@ class Assistant(
         setPhase(l, AssistantPhase.THINKING)
         var problem = ""
         // During the Live every question comes with the picture: the wearer is showing it.
-        val live = if (store.config.value.vision) runCatching { liveFrame() }.getOrNull()?.let { toModelJpeg(it) } else null
+        val live = if (store.config.value.vision) runCatching { liveFrame() }.getOrNull()?.let { toModelJpeg(it, maxSide = 1280, quality = 85) } else null
         if (live != null) say("Answering with the Live view's picture")
         val partner = interaction in l.partnerTurns
         val rawCommandText = transcript.ifBlank { fallbackTranscript }
@@ -3899,7 +3899,7 @@ class Assistant(
         val initialQuestion = if (audio != null) "" else question
         record(TurnRecord(sub, started, initialQuestion, source = TurnSource.LIVE_AI, session = session, conversation = "live-$session"))
         if (audio != null) keepAudio(sub, audio)
-        val image = runCatching { liveFrame() }.getOrNull()?.let { toModelJpeg(it) }
+        val image = runCatching { liveFrame() }.getOrNull()?.let { toModelJpeg(it, maxSide = 1280, quality = 85) }
         if (image != null) keepPhoto(sub, image)
         var problem = ""
         val reply = try {
@@ -5918,13 +5918,13 @@ class Assistant(
         say("Photo for the question: imageUuid ${present(visual.imageUuid)}, captureHandle ${present(visual.captureHandle)}, " +
             "inline ${visual.inline?.let { "${it.size} bytes" } ?: "none"}, MMAI_ONFRAME_KILLSWITCH $killswitch")
         glassesPhotos.take(visual.imageUuid)?.let { bytes ->
-            toModelJpeg(bytes)?.let {
+            toModelJpeg(bytes, maxSide = 2048, quality = 90)?.let {
                 say("The photo had come already on svc53, ${bytes.size / 1000} KB")
                 return it
             }
         }
         visual.inline?.let { bytes ->
-            toModelJpeg(bytes)?.let {
+            toModelJpeg(bytes, maxSide = 2048, quality = 90)?.let {
                 say("The photo came inside the request, ${bytes.size / 1000} KB")
                 return it
             }
@@ -5968,7 +5968,7 @@ class Assistant(
     private fun offerImage(bytes: ByteArray, from: String): Boolean {
         val waiting = pending ?: return false
         if (waiting.image.isCompleted) return true
-        val jpeg = toModelJpeg(bytes)
+        val jpeg = toModelJpeg(bytes, maxSide = 2048, quality = 90)
         if (jpeg == null) {
             say("A file of ${bytes.size / 1000} KB from $from is not an image I can read: ${hex(bytes)}")
             return false
