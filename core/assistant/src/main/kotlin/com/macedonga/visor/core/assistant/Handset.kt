@@ -145,7 +145,7 @@ internal class HandsetTools(private val handset: Handset, private val messaging:
         ),
         Triple(
             "get_route",
-            "Calculate travel distance and duration from current location (or origin) to destination worldwide (Korea + abroad).",
+            "Calculate travel distance and duration from current phone GPS (leave origin empty) or named origin to any destination worldwide (Korea + abroad). Use whenever asked how long/far from here to a place.",
             schema(
                 "destination" to text("Destination place, station, address, or landmark."),
                 "origin" to text("Origin place or empty for current GPS location."),
@@ -155,7 +155,7 @@ internal class HandsetTools(private val handset: Handset, private val messaging:
         ),
         Triple(
             "start_navigation",
-            "Start real-time turn-by-turn voice navigation to destination from current GPS location worldwide.",
+            "Start real-time turn-by-turn voice navigation from current phone GPS to any destination worldwide (car or walk).",
             schema(
                 "destination" to text("Destination place, station, address, or landmark."),
                 "mode" to text("Travel mode.", "car", "walk"),

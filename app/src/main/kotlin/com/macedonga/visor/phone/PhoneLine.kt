@@ -29,7 +29,9 @@ import com.macedonga.visor.connection.PhoneMessages
 import com.macedonga.visor.connection.PhonePosition
 import com.macedonga.visor.core.assistant.Handset
 import com.macedonga.visor.R
+import com.macedonga.visor.core.assistant.GeoPoint
 import com.macedonga.visor.core.assistant.HandsetDone
+import com.macedonga.visor.core.assistant.NavigationEngine
 import com.macedonga.visor.log.EventLog
 import com.macedonga.visor.ui.allows
 import com.macedonga.visor.ui.temperatureWords
@@ -163,10 +165,31 @@ class PhoneLine @Inject constructor(
         val place = geocoded(fix)?.let(::addressOf)
         val minutes = (System.currentTimeMillis() - fix.time) / 60_000
         log.add("Phone: location ok (${minutes}m ago, ${if (place != null) "addr" else "coords"})")
+        NavigationEngine.recordFix(fix.latitude, fix.longitude, place.orEmpty(), fix.time)
         val where = "%.5f, %.5f, within %d m".format(Locale.ROOT, fix.latitude, fix.longitude, fix.accuracy.toInt()) +
             if (minutes > 0) ", $minutes min ago" else ""
         return HandsetDone(if (place != null) "$place ($where)." else "No address is known for it ($where).")
     }
+
+    private suspend fun freshNavFix(recentMs: Long): Result<GeoPoint> {
+        val fix = here(recentMs = recentMs).getOrElse { return Result.failure(it) }
+        val label = geocoded(fix)?.let(::addressOf).orEmpty()
+        return Result.success(GeoPoint(fix.latitude, fix.longitude, label, fix.time))
+    }
+
+    override suspend fun route(origin: String, destination: String, mode: String): HandsetDone = withContext(Dispatchers.IO) {
+        val (text, failed) = NavigationEngine.getRouteSummary(context, origin, destination, mode) { freshNavFix(20_000L) }
+        HandsetDone(text, failed = failed)
+    }
+
+    override suspend fun startNavigation(destination: String, mode: String): HandsetDone = withContext(Dispatchers.IO) {
+        val (text, failed) = NavigationEngine.startGuidance(context, destination, mode) { freshNavFix(5_000L) }
+        HandsetDone(text, failed = failed, subject = destination)
+    }
+
+    override fun navigationStatus(): HandsetDone = HandsetDone(NavigationEngine.statusSummary())
+
+    override fun stopNavigation(reason: String): HandsetDone = HandsetDone(NavigationEngine.stopGuidance(reason).first)
 
     override suspend fun weather(place: String, days: Int): HandsetDone = withContext(Dispatchers.IO) {
         val spot = if (place.isNotEmpty()) {
