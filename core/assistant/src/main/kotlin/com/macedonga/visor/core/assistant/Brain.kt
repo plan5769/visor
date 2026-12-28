@@ -321,10 +321,10 @@ class Brain(
                 wArgs.put("days", weatherPlan.days)
             }
             val t0 = System.currentTimeMillis()
-            val out = kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+            val out = kotlinx.coroutines.withTimeoutOrNull(7_000L) {
                 runTool("weather", wArgs, fastTurn)
             }
-            onUsage?.invoke("Brain fast: weather (${System.currentTimeMillis() - t0}ms err=${out == null || out.isError} place='${weatherPlan.place}' days=${weatherPlan.days})")
+            onUsage?.invoke("Brain fast: weather (${System.currentTimeMillis() - t0}ms err=${out == null || out.isError} place='${weatherPlan.place}' days=${weatherPlan.days} detail='${out?.text?.take(90)?.replace('\n', ' ') ?: "timeout"}')")
             if (out == null || out.isError) {
                 val msg = if (isKoLang) "날씨 응답이 없어요. 웹 검색으로 찾을까요?" else "Weather didn't respond. Search the web instead?"
                 return@withContext Reply(msg, ends = false, fallback = ToolFallback(localQuestion, "weather", "google_search"))
@@ -1701,7 +1701,7 @@ class Brain(
         private val WEATHER_EXCLUDE_RX = Regex("""(?:미세먼지|초미세먼지|황사|자외선|옷차림|옷\s*뭐|입을|입고|여행|축제|캠핑|등산|빨래|세차|언제|달이|몇\s*월)""")
         private val WEATHER_COMPLEX_RX = Regex("""(?:왜|비교|차이|우산|챙겨|괜찮|좋을까|추천|이번\s*주|이번주|주간|주말|모레)""")
         private val WEATHER_STOPWORDS_RX = Regex("""(?:오늘|지금|현재|내일|모레|글피|이번\s*주|이번주|주간|주말|여기|이곳|현재\s*위치|우리\s*동네|우리|동네|밖|바깥|실시간|요즘|아침|점심|저녁|밤|오전|오후|새벽|헤이|메타|바이저|좀|혹시|알려\s*줘|알려\s*주세요|알려줘요|어때|어때요|어떨까|어떨까요|어떻게|되나요|돼|있어|있을까|확인|검색|체크|날씨|기온|온도|일기예보|예보|강수\s*확률|강수|습도|바람|비\s*와|비\s*오나요|비\s*올까|비\s*올까요|눈\s*와|눈\s*오나요|눈\s*올까|춥|추워|추울까|덥|더워|더울까|따뜻|선선|쌀쌀|weather|forecast|today|tomorrow|now|in|at|the|is|what's|what|like)""", RegexOption.IGNORE_CASE)
-        private val WEATHER_RESIDUAL_STOP = setOf("오늘", "내일", "모레", "지금", "현재", "여기", "날씨", "기온", "온도", "어때", "어때요", "있어", "오나", "오나요", "올까", "내려", "인가", "인가요")
+        private val WEATHER_RESIDUAL_STOP = setOf("오늘", "내일", "모레", "지금", "현재", "여기", "날씨", "기온", "온도", "어때", "어때요", "어떠니", "어떨지", "있어", "있나", "있니", "오나", "오나요", "오니", "올까", "올것", "내려", "내리나", "내리니", "인가", "인가요", "알려줄래", "알려주라", "궁금해", "궁금", "추운가", "더운가", "같아", "것", "맞아", "오늘의", "내일의", "모레의", "지금은", "오늘은", "내일은", "모레는", "여기는", "밖은", "날씨는", "기온은", "온도는", "비는", "눈은", "비올", "눈올")
         private val EN_WEATHER_PLACE_RX = Regex("""\bin\s+([A-Za-z][A-Za-z\s'-]{1,28}?)(?:\s+(?:today|tomorrow|now|weather)|[?!.,]|$)""", RegexOption.IGNORE_CASE)
         private val WEATHER_NOW_RX = Regex("""\bnow\s+(-?\d+(?:\.\d+)?)\s*(°?[CF]|degrees?\s*[CF]?)?""", RegexOption.IGNORE_CASE)
         private val WEATHER_FEELS_RX = Regex("""\bfeels\s+like\s+(-?\d+(?:\.\d+)?)\s*(°?[CF]|degrees?\s*[CF]?)?""", RegexOption.IGNORE_CASE)

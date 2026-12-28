@@ -1826,6 +1826,9 @@ class Assistant(
                         partialStopJob = null
                         partialStopText = ""
                         if (stopFired.compareAndSet(false, true)) {
+                            turnEars.stop()
+                            ears?.stop()
+                            say("Local stop immediate (partial): \"$trimmed\"")
                             scope.launch { handleLocalStop(l, targetId, trimmed, knownSessionId = sid) }
                         }
                     } else if (cleaned != partialStopText || partialStopJob?.isActive != true) {
@@ -7251,11 +7254,11 @@ class Assistant(
         const val PARTIAL_STOP_DEBOUNCE_MS = 220L
         const val TOOL_FALLBACK_WINDOW_MS = 18_000L
         val STOP_WORDS_ONLY = Regex(
-            """^(그만|그만해(?:\s*줘|\s*주세요)?|그만할게|그만하자|종료|종료해(?:\s*줘|\s*주세요|\s*요)?|종료할게|종료하자|종료요|대화\s*종료(?:해(?:\s*줘|\s*주세요|\s*요)?)?|대화\s*끝(?:내(?:\s*줘|\s*주세요)?)?|끝|끝내(?:\s*줘|\s*주세요)?|멈춰(?:\s*줘|\s*주세요)?|중지|중지해(?:\s*줘|\s*주세요)?|취소|취소해(?:\s*줘|\s*주세요)?|조용히|조용|됐어|됐어요|stop|cancel|quiet|never\s*mind|bye|goodbye)[.!?,~\s]*$""",
+            """^(?:(?:어|음|아|자|이제|그럼|응|네|예|바이저|보이저|오케이|메타|헤이\s*메타)[,\s]+)*(그만|그만해(?:\s*줘|\s*주세요)?|그만할게|그만하자|그만둘게|종료|종료좀|종료해(?:\s*줘|\s*주세요|\s*요)?|종료합니다|종료할게|종료할래|종료하자|종료하라고|종료시켜(?:\s*줘)?|종료요|종요|중료|대화\s*종료(?:\s*좀|\s*요|\s*해(?:\s*줘|\s*주세요|\s*요)?)?|대화\s*끝(?:내(?:\s*줘|\s*주세요)?)?|끝|끝내(?:\s*줘|\s*주세요)?|멈춰(?:\s*줘|\s*주세요)?|중지|중지해(?:\s*줘|\s*주세요)?|취소|취소해(?:\s*줘|\s*주세요)?|바이저\s*꺼(?:\s*줘)?|보이저\s*꺼(?:\s*줘)?|조용히|조용|됐어|됐어요|stop|cancel|quiet|never\s*mind|bye|goodbye)[.!?,~\s]*$""",
             RegexOption.IGNORE_CASE,
         )
         val STOP_WORDS_IMMEDIATE = Regex(
-            """^(그만해(?:\s*줘|\s*주세요)?|그만할게|그만하자|종료해(?:\s*줘|\s*주세요|\s*요)?|종료할게|종료하자|대화\s*종료(?:해(?:\s*줘|\s*주세요|\s*요)?)?|대화\s*끝(?:내(?:\s*줘|\s*주세요)?)?|끝내(?:\s*줘|\s*주세요)?|멈춰(?:\s*줘|\s*주세요)?|중지해(?:\s*줘|\s*주세요)?|취소해(?:\s*줘|\s*주세요)?|never\s*mind|goodbye)[.!?,~\s]*$""",
+            """^(?:(?:어|음|아|자|이제|그럼|응|네|예|바이저|보이저|오케이|메타|헤이\s*메타)[,\s]+)*(그만|그만해(?:\s*줘|\s*주세요)?|그만할게|그만하자|그만둘게|종료|종료좀|종료해(?:\s*줘|\s*주세요|\s*요)?|종료합니다|종료할게|종료할래|종료하자|종료하라고|종료시켜(?:\s*줘)?|종료요|종요|중료|대화\s*종료(?:\s*좀|\s*요|\s*해(?:\s*줘|\s*주세요|\s*요)?)?|대화\s*끝(?:내(?:\s*줘|\s*주세요)?)?|끝내(?:\s*줘|\s*주세요)?|멈춰(?:\s*줘|\s*주세요)?|중지|중지해(?:\s*줘|\s*주세요)?|취소해(?:\s*줘|\s*주세요)?|바이저\s*꺼(?:\s*줘)?|보이저\s*꺼(?:\s*줘)?|stop|never\s*mind|goodbye)[.!?,~\s]*$""",
             RegexOption.IGNORE_CASE,
         )
         val TOOL_FALLBACK_YES = Regex(
