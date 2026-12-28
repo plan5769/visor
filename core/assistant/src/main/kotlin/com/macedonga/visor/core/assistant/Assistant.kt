@@ -2474,6 +2474,9 @@ class Assistant(
             announceSession(mux, m0)
             setPhase(l, AssistantPhase.LISTENING)
             say("Registered as the glasses' assistant (protocol ${l.protocol}): \"Hey Meta\" now comes to Visor")
+            if (store.config.value.tts == TtsPath.LOCAL) {
+                LocalTtsManager.preloadAsync(context, store.config.value.localTtsModel)
+            }
         } catch (cancelled: CancellationException) {
             // The session went away while registering, such as a Wi-Fi one ending: not a failure.
             throw cancelled

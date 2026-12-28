@@ -502,14 +502,30 @@ object LocalTtsManager {
     internal fun isCpuThrottled(nowMs: Long = System.currentTimeMillis()): Boolean =
         lastObservedRtf >= 1.15f && (nowMs - lastObservedRtfAtMs) in 0..120_000L
 
-    private val pcmCache = object : java.util.LinkedHashMap<String, SpeechPcm>(32, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SpeechPcm>?): Boolean = size > 24
+    private val pcmCache = object : java.util.LinkedHashMap<String, SpeechPcm>(48, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SpeechPcm>?): Boolean = size > 36
     }
 
     fun prewarmAsync(context: Context, modelId: String, voiceId: String, phrases: List<String>) {
         val app = context.applicationContext
         ioScope.launch {
             for (p in phrases) runCatching { synthesize(app, modelId, voiceId, p, allowFallback = true) }
+        }
+    }
+
+    fun preloadAsync(context: Context, modelId: String) {
+        val app = context.applicationContext
+        ioScope.launch {
+            val requested = LocalTtsCatalog.find(modelId)
+            val pack = when {
+                requested != null && isInstalled(app, requested) -> requested
+                else -> firstInstalledPack(app)
+            } ?: return@launch
+            runCatching {
+                engineMutex.withLock {
+                    ensureLoadedLocked(app, pack)
+                }
+            }
         }
     }
 
@@ -544,7 +560,7 @@ object LocalTtsManager {
         val minSteps = if (pack.arch == LocalTtsArch.SUPERTONIC) 5 else 3
         val effectiveSteps = requestedSteps.coerceAtLeast(minSteps)
         val cacheKey = "${pack.id}:${pack.defaultLang}:$baseSpeed:$safePitch:$effectiveSteps:${voiceId.trim().ifEmpty { "0" }}:$cleanText"
-        if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] }?.let {
+        if (cleanText.length <= 96) synchronized(pcmCache) { pcmCache[cacheKey] }?.let {
             val hitStats = "cache=hit pack=${pack.id} steps=$effectiveSteps len=${cleanText.length}"
             lastSynthStats = hitStats
             return SpeechPcm(it.samples, it.rate, gainStats = it.gainStats, synthStats = hitStats)
@@ -559,7 +575,13 @@ object LocalTtsManager {
                         acquire(25_000L)
                     }
                 }.getOrNull()
-                val boostedPrio = false
+                val synthTid = android.os.Process.myTid()
+                val prevPrio = runCatching { android.os.Process.getThreadPriority(synthTid) }.getOrNull()
+                val boostedPrio = prevPrio != null && prevPrio > android.os.Process.THREAD_PRIORITY_FOREGROUND &&
+                    runCatching {
+                        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_FOREGROUND)
+                        true
+                    }.getOrDefault(false)
                 try {
                 val waitDoneMs = System.currentTimeMillis()
                 val wasLoadedId = loadedPackId
@@ -568,7 +590,13 @@ object LocalTtsManager {
                 val loadMs = System.currentTimeMillis() - loadStartMs
                 val reloaded = wasLoadedId != pack.id
                 val count = engine.numSpeakers().coerceAtLeast(1)
-                runCatching { File(packDir(app, pack.id), SPEAKERS_MARKER).writeText(count.toString()) }
+                if (reloaded) {
+                    runCatching {
+                        val marker = File(packDir(app, pack.id), SPEAKERS_MARKER)
+                        val countText = count.toString()
+                        if (!marker.exists() || marker.readText().trim() != countText) marker.writeText(countText)
+                    }
+                }
                 val sid = parseLocalSpeakerId(voiceId, count)
                 val genStartMs = System.currentTimeMillis()
                 val synthResult: Pair<FloatArray, Int> = try {
@@ -647,9 +675,12 @@ object LocalTtsManager {
                 lastSynthStats = statsWithRtf
                 val (cleaned, gainStats) = removeBoomAndNormalize(applyPitchShift(samples, safePitch), rate)
                 SpeechPcm(applySoftTail(floatToPcm16(cleaned), rate), rate, gainStats = gainStats, synthStats = statsWithRtf).also { pcm ->
-                    if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] = pcm }
+                    if (cleanText.length <= 96) synchronized(pcmCache) { pcmCache[cacheKey] = pcm }
                 }
                 } finally {
+                    if (boostedPrio && prevPrio != null && android.os.Process.myTid() == synthTid) {
+                        runCatching { android.os.Process.setThreadPriority(prevPrio) }
+                    }
                     runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
                 }
             }
