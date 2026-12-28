@@ -1117,7 +1117,7 @@ internal class LiveModelSession(
                 toolset.instructions
             }
         val instructions = if (!isLiveTranslate && !isTranslateSession && webSearch) {
-            baseInstructions + " When asked for prices, stores, directions, or up-to-date facts, run googleSearch immediately in the same turn and speak the answer directly; never say you will check later and end the turn. Keep recent visual and location context when interpreting ambiguous words."
+            baseInstructions + " When asked for prices, stores, directions, or up-to-date facts, run googleSearch immediately in the same turn and speak the answer directly; never say you will check later and end the turn. For product price comparisons or market rates, first confirm the exact product name, model number, and capacity/option (if looking at a physical product with blurry text or barcode, use the confirm-gated 720p/ev73 flow before searching). Distinguish new online lowest price from used market price (e.g. search with exact model name plus '최저가' or '중고 시세'), ignore mismatched accessories/capacities, briefly state the price range and note that actual cost varies by shipping/options/coupons, and say honestly if reliable current pricing is not found. Keep recent visual and location context when interpreting ambiguous words."
         } else {
             baseInstructions
         }
