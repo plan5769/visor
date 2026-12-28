@@ -1391,6 +1391,42 @@ class Brain(
      * the model's turns going back exactly as they came, with their thought signatures; an older model refuses the pair,
      * and answer() then asks without search.
      */
+    private fun fastThinkingConfigFor(targetId: String, preferLowOnly: Boolean = false): JSONObject? {
+        val low = targetId.lowercase(Locale.US)
+        if ("gemini $targetId" in refused) return null
+        val lowOnly = preferLowOnly || ("gemini-minimal $low" in refused)
+        return when {
+            low.startsWith("gemini-2.5-flash") -> JSONObject().put("thinkingBudget", 0)
+            low.startsWith("gemini-2.5-pro") -> JSONObject().put("thinkingBudget", 128)
+            low.startsWith("gemini-4") -> JSONObject().put(
+                "thinkingLevel",
+                if (!lowOnly && (
+                    "helium" in low || "hydrogen" in low || "flash" in low ||
+                    "lite" in low)) "MINIMAL" else "LOW",
+            )
+            !low.startsWith("gemini-2") && !lowOnly && ("flash" in low || "lite" in low) -> JSONObject().put("thinkingLevel", "MINIMAL")
+            !low.startsWith("gemini-2") -> JSONObject().put("thinkingLevel", "LOW")
+            else -> null
+        }
+    }
+    private fun shallowCopyWithThinking(base: JSONObject, targetId: String?, preferLowOnly: Boolean = false): JSONObject {
+        val copy = JSONObject()
+        val keys = base.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            if (k != "generationConfig") copy.put(k, base.get(k))
+        }
+        val origGen = base.optJSONObject("generationConfig")
+        val gen = if (origGen != null) JSONObject(origGen.toString()) else JSONObject()
+        gen.remove("thinkingConfig")
+        if (targetId != null) fastThinkingConfigFor(targetId, preferLowOnly)?.let { gen.put("thinkingConfig", it) }
+        copy.put("generationConfig", gen)
+        return copy
+    }
+    private fun withThinkingFor(base: JSONObject, targetId: String, preferLowOnly: Boolean = false): JSONObject =
+        shallowCopyWithThinking(base, targetId, preferLowOnly)
+    private fun withoutThinking(base: JSONObject): JSONObject = shallowCopyWithThinking(base, null)
+
     private suspend fun gemini(
         c: AssistantConfig, model: String, system: String, past: List<Exchange>, question: String, image: ByteArray?,
         audio: ByteArray?, tokens: Int, search: Boolean, turn: Turn?, deadlineOverrideMs: Long = 0L,
@@ -1404,41 +1440,6 @@ class Brain(
         val hasModelFallbacks = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite").any { !it.equals(id, ignoreCase = true) }
         var lastEffectiveModel = id
         var lastUsedThinkingLevel = ""
-        fun fastThinkingConfigFor(targetId: String, preferLowOnly: Boolean = false): JSONObject? {
-            val low = targetId.lowercase(Locale.US)
-            if ("gemini $targetId" in refused) return null
-            val lowOnly = preferLowOnly || ("gemini-minimal $low" in refused)
-            return when {
-                low.startsWith("gemini-2.5-flash") -> JSONObject().put("thinkingBudget", 0)
-                low.startsWith("gemini-2.5-pro") -> JSONObject().put("thinkingBudget", 128)
-                low.startsWith("gemini-4") -> JSONObject().put(
-                    "thinkingLevel",
-                    if (!lowOnly && (
-                        "helium" in low || "hydrogen" in low || "flash" in low ||
-                        "lite" in low)) "MINIMAL" else "LOW",
-                )
-                !low.startsWith("gemini-2") && !lowOnly && ("flash" in low || "lite" in low) -> JSONObject().put("thinkingLevel", "MINIMAL")
-                !low.startsWith("gemini-2") -> JSONObject().put("thinkingLevel", "LOW")
-                else -> null
-            }
-        }
-        fun shallowCopyWithThinking(base: JSONObject, targetId: String?, preferLowOnly: Boolean = false): JSONObject {
-            val copy = JSONObject()
-            val keys = base.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                if (k != "generationConfig") copy.put(k, base.get(k))
-            }
-            val origGen = base.optJSONObject("generationConfig")
-            val gen = if (origGen != null) JSONObject(origGen.toString()) else JSONObject()
-            gen.remove("thinkingConfig")
-            if (targetId != null) fastThinkingConfigFor(targetId, preferLowOnly)?.let { gen.put("thinkingConfig", it) }
-            copy.put("generationConfig", gen)
-            return copy
-        }
-        fun withThinkingFor(base: JSONObject, targetId: String, preferLowOnly: Boolean = false): JSONObject =
-            shallowCopyWithThinking(base, targetId, preferLowOnly)
-        fun withoutThinking(base: JSONObject): JSONObject = shallowCopyWithThinking(base, null)
         var reqMeta = ""
         suspend fun postGeminiOnce(
             targetId: String,
