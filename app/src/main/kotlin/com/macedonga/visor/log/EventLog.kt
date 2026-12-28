@@ -67,7 +67,7 @@ class EventLog @Inject constructor(@ApplicationContext context: Context) {
     fun text(): String = _lines.value.joinToString("\n")
 
     private companion object {
-        const val LIMIT = 1000
+        const val LIMIT = 4000
         val TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss.SSS")
     }
 }
@@ -107,9 +107,23 @@ class LogFeed @Inject constructor(
             }
         }
         scope.launch {
+            var lastSvc4LogMs = 0L
+            var svc4Suppressed = 0
             connection.serviceData.collect { data ->
                 // svc15 logs itself; the tunnel, the fetcher and screencast chunks are too many to list.
                 if (data.serviceId in QUIET) return@collect
+                if (data.serviceId == 4 && data.messageType == 0 && data.payload.size == 4) {
+                    val now = System.currentTimeMillis()
+                    if (lastSvc4LogMs > 0L && now - lastSvc4LogMs < 60_000L) {
+                        svc4Suppressed++
+                        return@collect
+                    }
+                    val suffix = if (svc4Suppressed > 0) " (+$svc4Suppressed suppressed)" else ""
+                    svc4Suppressed = 0
+                    lastSvc4LogMs = now
+                    add("Message from service 4, type 0, 4 bytes$suffix")
+                    return@collect
+                }
                 add("Message from service ${data.serviceId}, type ${data.messageType}, ${data.payload.size} bytes")
                 // Debug builds also print the bytes, so a service Visor does not answer can be read over adb.
                 if (BuildConfig.DEBUG) {

@@ -135,7 +135,7 @@ class Assistant(
     private val writing: MutableSet<LocalDate> = Collections.newSetFromMap(ConcurrentHashMap())
     private val linesFailed = ConcurrentHashMap<LocalDate, Long>()
 
-    private val _notes = MutableSharedFlow<String>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private val _notes = MutableSharedFlow<String>(extraBufferCapacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val notes: SharedFlow<String> = _notes.asSharedFlow()
 
     /** The wearer's own wake phrase, enrolled on the glasses: the phone hears it and leaves it out like "Hey Meta". */
