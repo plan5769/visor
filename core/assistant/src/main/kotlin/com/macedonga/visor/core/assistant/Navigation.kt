@@ -1262,6 +1262,11 @@ object NavigationEngine {
         val initialPlan = runCatching { computeRoute(origin, dest, mode, cfg) }
             .getOrElse { return "경로 탐색에 실패했습니다: ${it.message ?: it.javaClass.simpleName}" to true }
 
+        if (initialPlan.mode == "foot" && initialPlan.distanceMeters > 20_000) {
+            val destLabel = dest.label.ifBlank { destinationQuery }
+            return "${destLabel}까지 도보 약 ${formatDistanceKo(initialPlan.distanceMeters)}(${formatDurationKo(initialPlan.durationSeconds)})로 너무 멉니다. 목적지 이름이 잘못 인식됐을 수 있으니 다시 확인하거나 차량 안내로 요청해 주세요." to true
+        }
+
         activeJob.getAndSet(null)?.cancel()
 
         val destLabel = dest.label.ifBlank { destinationQuery }

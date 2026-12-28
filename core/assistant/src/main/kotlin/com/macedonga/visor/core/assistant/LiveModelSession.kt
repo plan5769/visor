@@ -1124,7 +1124,7 @@ internal class LiveModelSession(
             if ("thinking" in modelLower) {
                 genConfig.put("thinkingConfig", JSONObject().put("thinkingLevel", "low"))
                 sentThinkingConfig = true
-            } else if ("3.8-live" !in modelLower) {
+            } else if ("3.8-live" !in modelLower && "4-live" !in modelLower) {
                 genConfig.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
                 sentThinkingConfig = true
             }

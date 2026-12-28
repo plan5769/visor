@@ -1620,6 +1620,11 @@ class Assistant(
         val preTriggerTurn = synchronized(turnLock) { activeTurnId }
         val openEv61Turn = listOfNotNull(preTriggerTurn, interaction).firstOrNull { ev61PartnerTurns.remove(it) }
         val openEv61Sid = openEv61Turn?.let { l.sessionOf[it].orEmpty() }.orEmpty()
+        val triggerSid = if (interaction in l.partnerTurns || l.partnerSession(interaction) != null) {
+            l.sessionOf[interaction].orEmpty().ifEmpty { l.partnerSession(interaction)?.id.orEmpty() }
+        } else {
+            ""
+        }
         awaitingReply = null
         l.claimed.add(interaction)
         l.closed.add(interaction)
@@ -1671,6 +1676,15 @@ class Assistant(
                         }
                     } else {
                         runCatching { sendNetEvent(l, m0, voiceComplete(interaction, "", listen = false, card = null)) }
+                        if (triggerSid.isNotEmpty()) {
+                            if (triggerSid != interaction) {
+                                runCatching { sendNetEvent(l, m0, voiceComplete(triggerSid, "", listen = false, card = null)) }
+                            }
+                            val drop = ThriftWriter().str(1, "TurnEnded").i32(2, 0).i32(3, 1)
+                            if (display()) drop.str(4, triggerSid)
+                            runCatching { l.mux.send(m0, netEvent(EV_KEEP_AIR_SESSION_ALIVE, drop.done()), messageType = MT_NET_EVENT) }
+                            say("3p: closed session $triggerSid before Live AI")
+                        }
                     }
                 }
                 kotlinx.coroutines.delay(150)
