@@ -242,6 +242,7 @@ class Assistant(
         override fun onReturnedToConversation(why: String) {
             val wasTranslate = _translateMode.value
             liveModeSwitching = false
+            lastLiveTriggerAtMs = 0L
             translateEpoch.incrementAndGet()
             translateTargetLang = null
             activeTranslateLang = null
@@ -262,6 +263,9 @@ class Assistant(
         override fun onQuotaExceeded(cooldown: Boolean, reason: String, remainingSec: Long) {
             announceQuotaNotice(cooldown, reason, remainingSec)
         }
+
+        override fun glassesAddress(): String? =
+            (connection.state.value.target?.link as? GlassesLink.Bluetooth)?.address
     }, display)
 
     @Volatile private var activeTranslateLang: String? = null
@@ -296,6 +300,7 @@ class Assistant(
     private val svc28EmptyLogs = java.util.concurrent.atomic.AtomicInteger(0)
     private val svc28Type2022Logs = java.util.concurrent.atomic.AtomicInteger(0)
     @Volatile private var liveModeSwitching = false
+    @Volatile private var lastLiveTriggerAtMs = 0L
     @Volatile private var lastExitCueAtMs = 0L
 
     @Volatile
@@ -1268,7 +1273,7 @@ class Assistant(
             else -> null
         }
         if (targetLang != null) {
-            if (liveAi.active && liveAi.manual && _translateMode.value && activeTranslateLang == targetLang) {
+            if (liveModeSwitching || (liveAi.active && liveAi.manual && _translateMode.value && activeTranslateLang == targetLang)) {
                 return true
             }
             say("Voice switch to translate ($targetLang): \"$cleaned\"")
@@ -1276,7 +1281,7 @@ class Assistant(
             return true
         }
         if (isLiveStartCommand(cleaned)) {
-            if (liveAi.active && liveAi.manual && !_translateMode.value) {
+            if (liveModeSwitching || (liveAi.active && liveAi.manual && !_translateMode.value)) {
                 return true
             }
             val switchLabel = if (_translateMode.value) "Translate voice switch to Live AI" else "Conversation voice switch to Live AI"
@@ -1551,7 +1556,7 @@ class Assistant(
 
     /** Stage 3: Korean & English voice triggers to enter Live AI or Translate Mode. */
     private val EXTRA_LIVE_START = Regex(
-        ".*(라이브\\s*(모드|에이아이|ai)\\s*(를|을)?\\s*(켜|키|시작|실행|열어|온|홈)|live\\s*(mode|ai)\\s*(on|start)).*",
+        ".*(라이브\\s*(모드|에이아이|ai)\\s*(를|을)?\\s*(켜|키|시작|실행|열어|온)|live\\s*(mode|ai)\\s*(on|start)).*",
         RegexOption.IGNORE_CASE
     )
     private val EXTRA_TRANSLATE_START = Regex(
@@ -1590,6 +1595,25 @@ class Assistant(
     private val ev61PartnerTurns = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private fun handleLiveAiVoiceTrigger(l: Link, interaction: String, rawWords: String) {
+        val cleanedWords = withoutWakeWord(rawWords).trim()
+        val translateLang = if (!isVisualOneShotTranslateRequest(cleanedWords)) (parseTranslateTarget(rawWords) ?: if (isTranslateStartCommand(cleanedWords)) normalizeTranslateLangTag(store.config.value.translateSourceLang) else null) else null
+        val sameTargetMode = (translateLang != null && _translateMode.value && activeTranslateLang == translateLang) ||
+            (translateLang == null && !_translateMode.value)
+        val nowMs = System.currentTimeMillis()
+        if (liveModeSwitching) {
+            say("Live AI: ignored duplicate voice trigger while switching: \"$rawWords\"")
+            return
+        }
+        if (liveAi.active && liveAi.manual && sameTargetMode) {
+            say("Live AI: ignored duplicate voice trigger (already active): \"$rawWords\"")
+            return
+        }
+        if (sameTargetMode && lastLiveTriggerAtMs > 0L && nowMs - lastLiveTriggerAtMs in 0..LIVE_TRIGGER_DEBOUNCE_MS) {
+            say("Live AI: debounced duplicate voice trigger (${nowMs - lastLiveTriggerAtMs}ms): \"$rawWords\"")
+            return
+        }
+        lastLiveTriggerAtMs = nowMs
+        liveModeSwitching = true
         val preTriggerTurn = synchronized(turnLock) { activeTurnId }
         val openEv61Turn = listOfNotNull(preTriggerTurn, interaction).firstOrNull { ev61PartnerTurns.remove(it) }
         val openEv61Sid = openEv61Turn?.let { l.sessionOf[it].orEmpty() }.orEmpty()
@@ -1600,15 +1624,8 @@ class Assistant(
         l.currentPartner = null
         ears?.stop()
         ears = null
-        val cleanedWords = withoutWakeWord(rawWords).trim()
-        val translateLang = if (!isVisualOneShotTranslateRequest(cleanedWords)) (parseTranslateTarget(rawWords) ?: if (isTranslateStartCommand(cleanedWords)) normalizeTranslateLangTag(store.config.value.translateSourceLang) else null) else null
-        if (liveAi.active && liveAi.manual) {
-            if (translateLang != null && _translateMode.value && activeTranslateLang == translateLang) return
-            if (translateLang == null && !_translateMode.value) return
-        }
         val wasActive = liveAi.active
         val myEpoch = translateEpoch.incrementAndGet()
-        liveModeSwitching = true
         translateTargetLang = translateLang
         activeTranslateLang = translateLang
         _translateMode.value = translateLang != null
@@ -1658,7 +1675,7 @@ class Assistant(
                 val withVision = translateLang == null && visionLiveStartPhrase.containsMatchIn(cleanedWords)
                 val why = if (translateLang != null) "translate: $rawWords" else if (withVision) "voice vision: $rawWords" else "voice: $rawWords"
                 if (withVision) {
-                    startManualLiveAi(why, withVision = true)
+                    startManualLiveAi(why, withVision = true, fromTrigger = true)
                 } else {
                     liveAi.startManual(spoken(l), why)
                 }
@@ -1669,11 +1686,24 @@ class Assistant(
     }
 
     /** Manually start Live AI from the app UI without waiting for glasses mode 2. */
-    fun startManualLiveAi(reason: String = "manual", withVision: Boolean = false) {
-        if (liveAi.active && liveAi.manual && !_translateMode.value && reason.startsWith("voice")) {
-            if (withVision && !liveCameraOn) turnOnLiveCamera(reason)
-            return
+    fun startManualLiveAi(reason: String = "manual", withVision: Boolean = false, fromTrigger: Boolean = false) {
+        val nowMs = System.currentTimeMillis()
+        if (!fromTrigger && !_translateMode.value) {
+            if (liveModeSwitching) {
+                say("Live AI: ignored duplicate startManualLiveAi ($reason) while switching")
+                if (withVision && !liveCameraOn && liveAi.active) turnOnLiveCamera(reason)
+                return
+            }
+            if (liveAi.active && liveAi.manual && reason.startsWith("voice")) {
+                if (withVision && !liveCameraOn) turnOnLiveCamera(reason)
+                return
+            }
+            if (reason.startsWith("voice") && lastLiveTriggerAtMs > 0L && nowMs - lastLiveTriggerAtMs in 0..LIVE_TRIGGER_DEBOUNCE_MS) {
+                say("Live AI: debounced duplicate startManualLiveAi ($reason)")
+                return
+            }
         }
+        lastLiveTriggerAtMs = nowMs
         val wasActive = liveAi.active
         val myEpoch = translateEpoch.incrementAndGet()
         translateTargetLang = null
@@ -1696,11 +1726,9 @@ class Assistant(
         cancelActiveTurn(l, "manual Live AI ($reason)", resetPhase = false)
         l?.partnerSessions?.values?.forEach(l::end)
         l?.currentPartner = null
+        liveModeSwitching = true
         if (wasActive) {
-            liveModeSwitching = true
             liveAi.end("switching to Live AI", returnToConversation = false)
-        } else {
-            liveModeSwitching = false
         }
         if (withVision) {
             // Vision-First startup: claim Wi-Fi camera stream BEFORE opening HFP call mic to avoid priority refusal.
@@ -1751,7 +1779,11 @@ class Assistant(
                 }
             }
         } else {
-            liveAi.startManual(l?.let(::spoken) ?: locale, reason)
+            try {
+                liveAi.startManual(l?.let(::spoken) ?: locale, reason)
+            } finally {
+                if (translateEpoch.get() == myEpoch) liveModeSwitching = false
+            }
         }
     }
 
@@ -1797,6 +1829,7 @@ class Assistant(
         val wasSwitching = liveModeSwitching
         val wasTranslate = _translateMode.value
         liveModeSwitching = false
+        lastLiveTriggerAtMs = 0L
         translateEpoch.incrementAndGet()
         translateTargetLang = null
         activeTranslateLang = null
@@ -1976,13 +2009,13 @@ class Assistant(
                     }
                     return@utterance
                 }
+                val isFreshWake = interactionPreview !in l.answered &&
+                    (WAKE_WORD_START.containsMatchIn(trimmed) || customStart?.containsMatchIn(trimmed) == true)
+                if (shouldIgnoreEchoOrNoise(l, trimmed, isFreshWake = isFreshWake)) return@utterance
                 if (shouldStartLiveAi(trimmed)) {
                     handleLiveAiVoiceTrigger(l, interactionPreview, trimmed)
                     return@utterance
                 }
-                val isFreshWake = interactionPreview !in l.answered &&
-                    (WAKE_WORD_START.containsMatchIn(trimmed) || customStart?.containsMatchIn(trimmed) == true)
-                if (shouldIgnoreEchoOrNoise(l, trimmed, isFreshWake = isFreshWake)) return@utterance
                 val cleaned = withoutWakeWord(trimmed)
                 if ((l.foreign || micInteraction !in l.answered) && cleaned.isNotEmpty()) words += cleaned
                 scope.launch {
@@ -2199,14 +2232,14 @@ class Assistant(
             handleLocalStop(l, session.interaction, words)
             return
         }
-        if (shouldStartLiveAi(trimmed)) {
-            handleLiveAiVoiceTrigger(l, session.interaction, words)
-            return
-        }
         val isJoiningSegment = synchronized(session) { session.joining != null }
         val isFreshWake = isJoiningSegment ||
             WAKE_WORD_START.containsMatchIn(trimmed) || customStart?.containsMatchIn(trimmed) == true
         if (shouldIgnoreEchoOrNoise(l, trimmed, isFreshWake = isFreshWake)) return
+        if (shouldStartLiveAi(trimmed)) {
+            handleLiveAiVoiceTrigger(l, session.interaction, words)
+            return
+        }
         // A turn still waiting for its last segments takes this one too.
         synchronized(session) {
             session.joining?.let { held ->
@@ -2272,14 +2305,14 @@ class Assistant(
                     handleLocalStop(l, interaction, question)
                     return@launch
                 }
-                if (shouldStartLiveAi(question)) {
-                    handleLiveAiVoiceTrigger(l, interaction, question)
-                    return@launch
-                }
                 if (isDuplicateTurn(question)) {
                     if (interaction != session.initialInteraction) l.answered.add(interaction)
                     l.closed.add(interaction)
                     say("Dropped duplicate 3p question: \"$question\"")
+                    return@launch
+                }
+                if (shouldStartLiveAi(question)) {
+                    handleLiveAiVoiceTrigger(l, interaction, question)
                     return@launch
                 }
                 val audio = if (wantAudio()) turnEars.wav(startMs, speechEnd) else null
@@ -2852,13 +2885,17 @@ class Assistant(
                 val id = fields[1].asText()
                 // Mode 2 is LIVE_AI: no speech confirmation, the session is the server's to serve.
                 if (fields[2] == MODE_LIVE_AI) {
+                    if ((liveAi.active && liveAi.manual) || liveModeSwitching) {
+                        say("Live AI: ignoring glasses MODE_LIVE_AI ($id) while manual session is active or switching")
+                        return
+                    }
                     cancelActiveTurn(l, "mode switched to LIVE_AI", resetPhase = false)
                     l.partnerSessions.values.forEach(l::end)
                     l.currentPartner = null
                     liveAi.onModeLiveAi(id, fields, spoken(l))
                     return
                 }
-                if (liveAi.active && !liveAi.manual) liveAi.end("the session went back to mode ${fields[2]}")
+                if (liveAi.active && !liveAi.manual && !liveModeSwitching) liveAi.end("the session went back to mode ${fields[2]}")
                 // The glasses wait for this confirmation before they hand over the transcript.
                 val interaction = l.partnerInteraction(id)
                 if (interaction.isNotEmpty() && l.speechStarted.add(interaction)) {
@@ -2872,7 +2909,7 @@ class Assistant(
                     l.partnerSessions.values.forEach(l::end)
                 }
                 if (liveAi.active && state[2] == 0L && liveAi.canCloseFromSessionState()) {
-                    if (!liveAi.manual) liveAi.end("the session closed")
+                    if (!liveAi.manual && !liveModeSwitching) liveAi.end("the session closed")
                 }
             }
             EV_REMOTE_INTERACTION_COMPLETE -> {
@@ -2905,7 +2942,7 @@ class Assistant(
                     completedId == liveAi.sessionId
                 if (liveAi.active && liveAi.manual) {
                     liveAi.onGlassesMicClosed()
-                } else if (liveAi.active && !liveAi.manual && matchesLive) {
+                } else if (liveAi.active && !liveAi.manual && !liveModeSwitching && matchesLive) {
                     liveAi.end("the glasses completed the interaction")
                 }
             }
@@ -7617,6 +7654,7 @@ class Assistant(
         // Stage 2 control constants
         const val DUPLICATE_TURN_WINDOW_MS = 2_500L
         const val ECHO_COOLDOWN_MS = 1_200L
+        const val LIVE_TRIGGER_DEBOUNCE_MS = 2_500L
         val MISHEARD_WAKE_WORD = Regex("^(?:(?:헤이|하이|에이|오케이|이|일|해이)?\\s*(?:메타|매타|메따|메다|베타|네타)|(?:hey|hi|ok|okay)\\s+meta|hey|meta|[12]\\s*m)[.?!,~]*$", RegexOption.IGNORE_CASE)
         const val FOLLOW_UP_STOP_WINDOW_MS = 25_000L
         const val MIN_UTTERANCE_CHARS = 2
