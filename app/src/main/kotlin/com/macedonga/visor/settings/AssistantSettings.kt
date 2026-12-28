@@ -150,6 +150,12 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
     val context = LocalContext.current
     val config by model.store.config.collectAsStateWithLifecycle()
     val isFreeProfile = config.keySwitchMode == KeySwitchMode.MANUAL_FREE
+    val catalogCtx = LocalContext.current
+    var remoteCatalog by remember { mutableStateOf(loadCachedModelCatalog(catalogCtx)) }
+    val catalogPanelBase = listOf(config.ociConfig?.baseUrl.orEmpty(), config.baseUrl, config.freeBaseUrl, config.liveBaseUrl, config.translateBaseUrl, config.ttsBaseUrl).firstNotNullOfOrNull { u -> com.macedonga.visor.core.assistant.FreeUsageReporter.resolvePanelBase(u).takeIf { it.isNotEmpty() } }.orEmpty()
+    LaunchedEffect(catalogPanelBase) {
+        fetchModelCatalogIfNeeded(catalogCtx, catalogPanelBase)?.let { remoteCatalog = it }
+    }
     val tierLabel = if (isFreeProfile) "무료" else "유료"
     val activeChatKey = if (isFreeProfile) config.freeApiKey.ifBlank { config.backupApiKey } else config.apiKey
     val activeChatBaseUrl = if (isFreeProfile) config.freeBaseUrl.ifBlank { config.baseUrl } else config.baseUrl
@@ -1591,11 +1597,12 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
         )
         "tts_model" -> ModelSheet(
             title = stringResource(R.string.ai_tts_model),
-            check = ttsCheck,
+            check = geminiTtsModelCheck(ttsCheck, config.ttsBaseUrl, config.provider, remoteCatalog),
             current = config.ttsModel,
             emptyLabel = null,
             onPick = { id -> model.store.update { it.copy(ttsModel = id) } },
             onDismiss = { sheet = null },
+            footer = geminiTtsNotice(ttsCheck, config.ttsBaseUrl, config.provider, remoteCatalog),
         )
         "tts_voice" -> VoiceSheet(
             config = config,
@@ -1641,7 +1648,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
             val lines = sheet == "lines"
             ModelSheet(
                 title = stringResource(if (lines) R.string.ai_lines_model else R.string.ai_model) + " ($tierLabel)",
-                check = geminiChatModelCheck(check, config.provider, isFreeProfile),
+                check = geminiChatModelCheck(check, config.provider, isFreeProfile, linesOnly = lines, catalog = remoteCatalog),
                 current = (if (lines) activeChatLinesModel else activeChatModel).removePrefix("models/"),
                 emptyLabel = if (lines) stringResource(R.string.ai_same_model)
                     else config.provider.defaultModel.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_default_model, modelWords(it)) },
@@ -1655,6 +1662,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                     }
                 },
                 onDismiss = { sheet = null },
+                footer = if (config.provider == Provider.GEMINI) geminiChatNotice(isFreeProfile, linesOnly = lines, catalog = remoteCatalog) else null,
             )
         }
         "free_url" -> TextSheet(
@@ -1710,9 +1718,18 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
         "live_model" -> {
             val liveProvider = activeLiveProvider
             if (liveProvider != null) {
+                val livePickerCtx = LocalContext.current
+                val livePickerAudioOnly = remember(livePickerCtx, sheet) { readAudioOnlyLiveModels(livePickerCtx) }
                 ModelSheet(
                     title = "Live ($tierLabel) · " + stringResource(R.string.ai_model),
-                    check = liveModelCheck(if (activeLiveSameProvider && activeLiveApiKey.isBlank()) check else liveCheck, liveProvider, isFreeProfile, false),
+                    check = liveModelCheck(
+                        if (activeLiveSameProvider && activeLiveApiKey.isBlank()) check else liveCheck,
+                        liveProvider,
+                        isFreeProfile,
+                        false,
+                        extraAudioOnly = livePickerAudioOnly,
+                        catalog = remoteCatalog,
+                    ),
                     current = activeLiveModel.removePrefix("models/"),
                     emptyLabel = liveProvider.liveDefaultModel.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_default_model, it) },
                     onPick = { id ->
@@ -1720,6 +1737,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                         model.store.update { if (isFreeProfile) it.copy(freeLiveModel = m) else it.copy(liveModel = m) }
                     },
                     onDismiss = { sheet = null },
+                    footer = if (liveProvider == Provider.GEMINI) geminiLiveNotice(isFreeProfile, translateOnly = false, catalog = remoteCatalog) else null,
                 )
             }
         }
@@ -1805,7 +1823,13 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                 }
                 ModelSheet(
                     title = "번역 모델 ($tierLabel) · " + stringResource(R.string.ai_model),
-                    check = liveModelCheck(trCheck, trProvider, isFreeProfile, true),
+                    check = liveModelCheck(
+                        trCheck,
+                        trProvider,
+                        isFreeProfile,
+                        true,
+                        catalog = remoteCatalog,
+                    ),
                     current = activeTranslateModel.removePrefix("models/"),
                     emptyLabel = (if (trProvider == Provider.GEMINI) "gemini-4-live-translate" else trProvider.liveDefaultModel).takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_default_model, it) },
                     onPick = { id ->
@@ -1813,6 +1837,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                         model.store.update { if (isFreeProfile) it.copy(freeTranslateModel = m) else it.copy(translateModel = m) }
                     },
                     onDismiss = { sheet = null },
+                    footer = if (trProvider == Provider.GEMINI) geminiLiveNotice(isFreeProfile, translateOnly = true, catalog = remoteCatalog) else null,
                 )
             }
         }
@@ -1912,6 +1937,152 @@ private fun TranslateLangSheet(
     }
 }
 
+private data class CatalogEntry(
+    val id: String,
+    val label: String,
+    val labelAfter2027: String = "",
+)
+
+private fun CatalogEntry.displayName(): String =
+    if (isGeminiPromoEnded() && labelAfter2027.isNotBlank()) labelAfter2027 else label
+
+private data class ModelCatalogData(
+    val excludedAll: Set<String>,
+    val excludedFree: Set<String>,
+    val commonExclude: List<String>,
+    val chatExclude: List<String>,
+    val liveInclude: List<String>,
+    val liveExclude: List<String>,
+    val translateInclude: List<String>,
+    val translateExclude: List<String>,
+    val ttsInclude: List<String>,
+    val chatFree: List<CatalogEntry>,
+    val chatPaid: List<CatalogEntry>,
+    val chatNoticeFree: String,
+    val chatNoticePaid: String,
+    val linesFree: List<CatalogEntry>,
+    val linesPaid: List<CatalogEntry>,
+    val linesNoticeFree: String,
+    val linesNoticePaid: String,
+    val liveFree: List<CatalogEntry>,
+    val livePaid: List<CatalogEntry>,
+    val liveNoticeFree: String,
+    val liveNoticePaid: String,
+    val liveAudioOnlyIds: Set<String>,
+    val liveAudioOnlyKeywords: List<String>,
+    val audioOnlyTag: String,
+    val translateItems: List<CatalogEntry>,
+    val translateNotice: String,
+    val ttsItems: List<CatalogEntry>,
+    val ttsNotice: String,
+)
+
+private fun parseCatalogEntries(arr: org.json.JSONArray?): List<CatalogEntry> {
+    if (arr == null) return emptyList()
+    val out = ArrayList<CatalogEntry>()
+    for (i in 0 until arr.length()) {
+        val obj = arr.optJSONObject(i) ?: continue
+        val id = obj.optString("id").trim().removePrefix("models/")
+        if (id.isEmpty()) continue
+        val label = obj.optString("label").trim().ifBlank { id }
+        val after = obj.optString("label_after_2027").trim()
+        out += CatalogEntry(id, label, after)
+    }
+    return out
+}
+
+private fun parseJsonStringList(arr: org.json.JSONArray?): List<String> {
+    if (arr == null) return emptyList()
+    val out = ArrayList<String>()
+    for (i in 0 until arr.length()) {
+        val v = arr.optString(i).trim().lowercase(java.util.Locale.US)
+        if (v.isNotEmpty()) out += v
+    }
+    return out
+}
+
+private fun parseModelCatalogJson(raw: String): ModelCatalogData? = runCatching {
+    val root = org.json.JSONObject(raw)
+    val obj = root.optJSONObject("catalog") ?: root
+    if (obj.length() == 0) return@runCatching null
+    val filters = obj.optJSONObject("filters")
+    val chat = obj.optJSONObject("chat")
+    val lines = obj.optJSONObject("lines")
+    val live = obj.optJSONObject("live")
+    val tr = obj.optJSONObject("translate")
+    val ttsObj = obj.optJSONObject("tts")
+    val ttsItems = parseCatalogEntries(ttsObj?.optJSONArray("items") ?: obj.optJSONArray("tts"))
+    val translateItems = parseCatalogEntries(tr?.optJSONArray("items") ?: live?.optJSONArray("translate"))
+    val translateNotice = tr?.optString("notice").orEmpty().ifBlank { live?.optString("notice_translate").orEmpty() }
+    ModelCatalogData(
+        excludedAll = parseJsonStringList(obj.optJSONArray("excluded_all")).toSet(),
+        excludedFree = parseJsonStringList(obj.optJSONArray("excluded_free")).toSet(),
+        commonExclude = parseJsonStringList(filters?.optJSONArray("common_exclude")),
+        chatExclude = parseJsonStringList(filters?.optJSONArray("chat_exclude")),
+        liveInclude = parseJsonStringList(filters?.optJSONArray("live_include")),
+        liveExclude = parseJsonStringList(filters?.optJSONArray("live_exclude")),
+        translateInclude = parseJsonStringList(filters?.optJSONArray("translate_include")),
+        translateExclude = parseJsonStringList(filters?.optJSONArray("translate_exclude")),
+        ttsInclude = parseJsonStringList(filters?.optJSONArray("tts_include")),
+        chatFree = parseCatalogEntries(chat?.optJSONArray("free")),
+        chatPaid = parseCatalogEntries(chat?.optJSONArray("paid")),
+        chatNoticeFree = chat?.optString("notice_free").orEmpty(),
+        chatNoticePaid = chat?.optString("notice_paid").orEmpty(),
+        linesFree = parseCatalogEntries(lines?.optJSONArray("free")),
+        linesPaid = parseCatalogEntries(lines?.optJSONArray("paid")),
+        linesNoticeFree = lines?.optString("notice_free").orEmpty(),
+        linesNoticePaid = lines?.optString("notice_paid").orEmpty(),
+        liveFree = parseCatalogEntries(live?.optJSONArray("free")),
+        livePaid = parseCatalogEntries(live?.optJSONArray("paid")),
+        liveNoticeFree = live?.optString("notice_free").orEmpty(),
+        liveNoticePaid = live?.optString("notice_paid").orEmpty(),
+        liveAudioOnlyIds = parseJsonStringList(live?.optJSONArray("audio_only_ids")).toSet(),
+        liveAudioOnlyKeywords = parseJsonStringList(live?.optJSONArray("audio_only_keywords")),
+        audioOnlyTag = live?.optString("audio_only_tag").orEmpty(),
+        translateItems = translateItems,
+        translateNotice = translateNotice,
+        ttsItems = ttsItems,
+        ttsNotice = ttsObj?.optString("notice").orEmpty(),
+    )
+}.getOrNull()
+
+private fun loadCachedModelCatalog(context: android.content.Context): ModelCatalogData? {
+    val raw = context.getSharedPreferences("visor_model_catalog_cache", android.content.Context.MODE_PRIVATE)
+        .getString("json", "").orEmpty()
+    return if (raw.isBlank()) null else parseModelCatalogJson(raw)
+}
+
+private suspend fun fetchModelCatalogIfNeeded(
+    context: android.content.Context,
+    panelBase: String,
+): ModelCatalogData? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    val base = panelBase.trim().trimEnd('/')
+    if (base.isEmpty()) return@withContext null
+    val prefs = context.getSharedPreferences("visor_model_catalog_cache", android.content.Context.MODE_PRIVATE)
+    val now = System.currentTimeMillis()
+    val lastAt = prefs.getLong("fetched_at", 0L)
+    if (now - lastAt in 0..60_000L && !prefs.getString("json", "").isNullOrBlank()) {
+        return@withContext null
+    }
+    runCatching {
+        val conn = (java.net.URL("$base/api/client/model_catalog").openConnection() as java.net.HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 2500
+            readTimeout = 2500
+            setRequestProperty("Accept", "application/json")
+        }
+        try {
+            if (conn.responseCode !in 200..299) return@runCatching null
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val parsed = parseModelCatalogJson(body) ?: return@runCatching null
+            prefs.edit().putString("json", body).putLong("fetched_at", now).apply()
+            parsed
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrNull()
+}
+
 private val GEMINI_SHUTDOWN_CHAT_IDS = setOf(
     "gemini-2.0-flash",
     "gemini-2.0-flash-lite",
@@ -1920,6 +2091,11 @@ private val GEMINI_SHUTDOWN_CHAT_IDS = setOf(
     "gemini-3.1-flash-lite-preview",
     "gemini-3-pro-preview",
     "deep-research-pro-preview-12-2025",
+    "gemini-4-argon",
+    "gemini-flash-latest",
+    "gemini-flash-lite-latest",
+    "gemini-pro-latest",
+    "gemini-3.1-pro-preview-customtools",
 )
 
 private val GEMINI_PAID_ONLY_CHAT_IDS = setOf(
@@ -1929,89 +2105,265 @@ private val GEMINI_PAID_ONLY_CHAT_IDS = setOf(
     "gemini-4-carbon",
     "gemini-4-argon",
     "gemini-pro-latest",
+    "gemini-helium",
+)
+
+private val GEMINI_COMMON_NON_MODEL_KEYS = listOf(
+    "image", "banana", "imagen", "veo", "genie", "lyria", "omni",
+    "transcribe", "embedding", "whisper", "aqa", "computer-use",
+    "deep-research", "antigravity", "robotics",
 )
 
 private val GEMINI_NON_CHAT_KEYS = listOf(
-    "image", "banana", "imagen", "veo", "genie", "lyria", "omni",
-    "tts", "transcribe", "embedding", "whisper", "aqa",
-    "live", "realtime", "native-audio", "audio-preview",
+    "tts", "live", "realtime", "native-audio", "audio-preview", "translate", "duplex",
 )
+
+private const val DEFAULT_AUDIO_ONLY_TAG = "오디오 전용"
 
 private fun isGeminiPromoEnded(): Boolean =
     java.time.LocalDate.now(java.time.ZoneOffset.UTC) >= java.time.LocalDate.of(2027, 1, 1)
 
-private fun isExcludedGeminiChat(rawId: String, isFreeProfile: Boolean): Boolean {
-    val id = rawId.removePrefix("models/").lowercase(java.util.Locale.US)
+private fun isExcludedGeminiChat(
+    rawId: String,
+    isFreeProfile: Boolean,
+    catalog: ModelCatalogData? = null,
+): Boolean {
+    val id = rawId.removePrefix("models/").trim().lowercase(java.util.Locale.US)
     if (id in GEMINI_SHUTDOWN_CHAT_IDS) return true
+    if (catalog != null && id in catalog.excludedAll) return true
     if (id.startsWith("gemini-1.") || id.startsWith("gemini-2.0")) return true
-    if (GEMINI_NON_CHAT_KEYS.any { it in id }) return true
+    val commonEx = catalog?.commonExclude?.takeIf { it.isNotEmpty() } ?: GEMINI_COMMON_NON_MODEL_KEYS
+    val chatEx = catalog?.chatExclude?.takeIf { it.isNotEmpty() } ?: GEMINI_NON_CHAT_KEYS
+    if (commonEx.any { it in id } || chatEx.any { it in id }) return true
     if (isFreeProfile) {
         if (id in GEMINI_PAID_ONLY_CHAT_IDS) return true
-        if ("deep-research" in id || "antigravity" in id) return true
+        if (catalog != null && id in catalog.excludedFree) return true
     }
     return false
 }
 
-private fun isExcludedGeminiLive(rawId: String): Boolean {
-    val id = rawId.removePrefix("models/").lowercase(java.util.Locale.US)
-    if ("omni" in id || "transcribe" in id || "tts" in id || "embedding" in id || "whisper" in id) return true
-    if ("image" in id || "banana" in id || "veo" in id || "lyria" in id || "genie" in id) return true
+private fun isExcludedGeminiLive(
+    rawId: String,
+    isFreeProfile: Boolean = false,
+    catalog: ModelCatalogData? = null,
+): Boolean {
+    val id = rawId.removePrefix("models/").trim().lowercase(java.util.Locale.US)
+    val liveInc = catalog?.liveInclude?.takeIf { it.isNotEmpty() } ?: listOf("live", "realtime", "native-audio", "duplex")
+    val liveEx = catalog?.liveExclude?.takeIf { it.isNotEmpty() } ?: listOf("translate", "tts")
+    val commonEx = catalog?.commonExclude?.takeIf { it.isNotEmpty() } ?: GEMINI_COMMON_NON_MODEL_KEYS
+    if (liveInc.none { it in id }) return true
+    if (commonEx.any { it in id } || liveEx.any { it in id }) return true
     if (id == "gemini-2.5-flash-native-audio-latest") return true
+    if (catalog != null && id in catalog.excludedAll) return true
+    if (isFreeProfile && catalog != null && id in catalog.excludedFree) return true
     return false
 }
 
-private fun geminiChatModels(isFreeProfile: Boolean): List<ModelInfo> {
-    val fp = if (isGeminiPromoEnded()) "\$1.50 / \$7.50" else "\$0.75 / \$3.75"
-    fun tag(free: String, paid: String) = if (isFreeProfile) free else paid
-    val free = listOf(
-        ModelInfo("gemini-helium", tag("Helium · 무료", "Helium · \$1.50 / \$7.50"), 0L),
-        ModelInfo("gemini-4-hydrogen", tag("4 Hydrogen · 무료", "4 Hydrogen · \$1.50 / \$7.50"), 0L),
-        ModelInfo("gemini-3.8-flash", tag("3.8 Flash · 무료", "3.8 Flash · " + fp), 0L),
-        ModelInfo("gemini-3.6-flash", tag("3.6 Flash · 무료", "3.6 Flash · " + fp), 0L),
-        ModelInfo("gemini-3-flash-preview", tag("3 Flash Preview · 무료", "3 Flash Preview · \$0.50 / \$3.00"), 0L),
-        ModelInfo("gemini-3.5-flash-lite", tag("3.5 Flash-Lite · 무료 (추천)", "3.5 Flash-Lite · \$0.30 / \$2.50"), 0L),
-        ModelInfo("gemini-3.1-flash-lite", tag("3.1 Flash-Lite · 무료 (27.05 종료)", "3.1 Flash-Lite · \$0.25 / \$1.50 (27.05 종료)"), 0L),
-        ModelInfo("gemini-2.5-flash-lite", tag("2.5 Flash-Lite · 무료 (기존 프로젝트)", "2.5 Flash-Lite · \$0.10 / \$0.40"), 0L),
-        ModelInfo("gemini-flash-latest", tag("Flash Latest · 무료 (최신 별칭)", "Flash Latest · 최신 Flash 별칭"), 0L),
-        ModelInfo("gemini-flash-lite-latest", tag("Flash-Lite Latest · 무료 (최신 별칭)", "Flash-Lite Latest · 최신 Lite 별칭"), 0L),
-    )
-    if (isFreeProfile) return free
-    val paidOnly = listOf(
-        ModelInfo("gemini-4-carbon", "4 Carbon · 유료 · \$4.00 / \$20.00", 0L),
-        ModelInfo("gemini-4-neon", "4 Neon · 유료 · \$3.00 / \$15.00", 0L),
-        ModelInfo("gemini-3.1-pro-preview", "3.1 Pro Preview · 유료 · \$2.00 / \$12.00", 0L),
-        ModelInfo("gemini-3.1-pro-preview-customtools", "3.1 Pro CustomTools · 유료 · \$2.00 / \$12.00", 0L),
-        ModelInfo("gemini-pro-latest", "Pro Latest · 유료 · 최신 Pro 별칭", 0L),
-    )
-    return paidOnly + free
+private fun isExcludedGeminiTranslate(
+    rawId: String,
+    catalog: ModelCatalogData? = null,
+): Boolean {
+    val id = rawId.removePrefix("models/").trim().lowercase(java.util.Locale.US)
+    val trInc = catalog?.translateInclude?.takeIf { it.isNotEmpty() } ?: listOf("translate")
+    val trEx = catalog?.translateExclude?.takeIf { it.isNotEmpty() } ?: listOf("tts")
+    val commonEx = catalog?.commonExclude?.takeIf { it.isNotEmpty() } ?: GEMINI_COMMON_NON_MODEL_KEYS
+    if (trInc.none { it in id }) return true
+    if (commonEx.any { it in id } || trEx.any { it in id }) return true
+    if (catalog != null && id in catalog.excludedAll) return true
+    return false
 }
 
-private fun geminiLiveModels(isFreeProfile: Boolean, translateOnly: Boolean): List<ModelInfo> {
-    fun tag(free: String, paid: String) = if (isFreeProfile) free else paid
-    val translators = listOf(
-        ModelInfo("gemini-4-live-translate", tag("4 Live Translate · 통역 전용 (기본/무료)", "4 Live Translate · 통역 전용 (기본) · \$3.50 / \$21.00"), 0L),
-        ModelInfo("gemini-3.5-live-translate-preview", tag("3.5 Live Translate · 통역 전용 (Preview/무료)", "3.5 Live Translate · 통역 전용 (131K) · \$3.50 / \$21.00"), 0L),
-    )
-    val live = listOf(
-        ModelInfo("gemini-live-1", tag("Live 1 · 무료 (권장)", "Live 1 · 권장 · \$0.75/\$3.00 → \$4.50/\$12.00"), 0L),
-        ModelInfo("gemini-4-live", tag("4 Live · 무료", "4 Live · \$0.75/\$3.00 → \$4.50/\$12.00"), 0L),
-        ModelInfo("gemini-live-duplex-1", tag("Live Duplex 1 · 무료 (v1beta)", "Live Duplex 1 · \$0.09/분 (v1beta)"), 0L),
-        ModelInfo("gemini-3.8-live", tag("3.8 Live · 무료", "3.8 Live · \$0.75/\$3.00 → \$4.50/\$12.00"), 0L),
-        ModelInfo("gemini-3.8-live-extended-thinking", tag("3.8 Live Thinking · 무료", "3.8 Live Thinking · \$0.75/\$3.00 → \$4.50/\$12.00"), 0L),
-        ModelInfo("gemini-3.1-flash-live-preview", tag("3.1 Flash Live · 무료 (Preview)", "3.1 Flash Live · Preview · 텍스트 \$0.75/\$4.50"), 0L),
-        ModelInfo("gemini-2.5-flash-native-audio-preview-12-2025", tag("2.5 Flash Live · 무료 (27.03 종료)", "2.5 Flash Live · \$0.50/\$3.00 → \$2.00/\$12.00"), 0L),
-    )
-    if (!translateOnly) return live
-    return translators + live.map { it.copy(name = "[Live 겸용] " + it.name) }
+private fun isGeminiTtsId(
+    rawId: String,
+    catalog: ModelCatalogData? = null,
+): Boolean {
+    val id = rawId.removePrefix("models/").trim().lowercase(java.util.Locale.US)
+    val ttsInc = catalog?.ttsInclude?.takeIf { it.isNotEmpty() } ?: listOf("tts")
+    return "gemini" in id && ttsInc.any { it in id } && (catalog == null || id !in catalog.excludedAll)
 }
 
-private fun geminiChatModelCheck(
-    base: KeyCheck,
-    provider: Provider,
+private fun isAudioOnlyLiveByRule(
+    rawId: String,
+    extraAudioOnly: Set<String>,
+    catalog: ModelCatalogData?,
+): Boolean {
+    val norm = rawId.removePrefix("models/").trim().lowercase(java.util.Locale.US)
+    if (com.macedonga.visor.core.assistant.isAudioOnlyGeminiLiveModel(norm, extraAudioOnly)) return true
+    if (catalog != null) {
+        if (norm in catalog.liveAudioOnlyIds) return true
+        if (catalog.liveAudioOnlyKeywords.any { it.isNotEmpty() && it in norm }) return true
+    }
+    return false
+}
+
+private fun formatLiveModelName(
+    id: String,
+    baseName: String,
+    extraAudioOnly: Set<String>,
+    catalog: ModelCatalogData?,
+): String {
+    if (!isAudioOnlyLiveByRule(id, extraAudioOnly, catalog)) return baseName
+    val tag = catalog?.audioOnlyTag?.takeIf { it.isNotBlank() } ?: DEFAULT_AUDIO_ONLY_TAG
+    return if (tag in baseName) baseName else "$baseName · $tag"
+}
+
+private fun geminiChatModels(
     isFreeProfile: Boolean,
+    linesOnly: Boolean = false,
+    catalog: ModelCatalogData? = null,
+): List<ModelInfo> {
+    val fromCat = when {
+        linesOnly && isFreeProfile -> catalog?.linesFree
+        linesOnly -> catalog?.linesPaid
+        isFreeProfile -> catalog?.chatFree
+        else -> catalog?.chatPaid
+    }
+    if (!fromCat.isNullOrEmpty()) {
+        return fromCat.map { ModelInfo(it.id, it.displayName(), 0L) }
+    }
+    val fp = if (isGeminiPromoEnded()) "\$1.50/\$7.50" else "\$0.75/\$3.75"
+    return when {
+        linesOnly && isFreeProfile -> listOf(
+            ModelInfo("gemini-3.5-flash-lite", "3.5 Flash-Lite (\$0/\$0)", 0L),
+            ModelInfo("gemini-3.1-flash-lite", "3.1 Flash-Lite (\$0/\$0)", 0L),
+            ModelInfo("gemini-3.8-flash", "3.8 Flash (\$0/\$0)", 0L),
+            ModelInfo("gemini-3.6-flash", "3.6 Flash (\$0/\$0)", 0L),
+        )
+        linesOnly -> listOf(
+            ModelInfo("gemini-3.5-flash-lite", "3.5 Flash-Lite (\$0.30/\$2.50)", 0L),
+            ModelInfo("gemini-3.1-flash-lite", "3.1 Flash-Lite (\$0.25/\$1.50)", 0L),
+            ModelInfo("gemini-3.8-flash", "3.8 Flash ($fp)", 0L),
+            ModelInfo("gemini-3.6-flash", "3.6 Flash ($fp)", 0L),
+        )
+        isFreeProfile -> listOf(
+            ModelInfo("gemini-3.5-flash-lite", "3.5 Flash-Lite (\$0/\$0)", 0L),
+            ModelInfo("gemini-3.1-flash-lite", "3.1 Flash-Lite (\$0/\$0)", 0L),
+            ModelInfo("gemini-3.8-flash", "3.8 Flash (\$0/\$0)", 0L),
+            ModelInfo("gemini-3.6-flash", "3.6 Flash (\$0/\$0)", 0L),
+            ModelInfo("gemini-4-hydrogen", "4 Hydrogen (\$0/\$0)", 0L),
+        )
+        else -> listOf(
+            ModelInfo("gemini-3.5-flash-lite", "3.5 Flash-Lite (\$0.30/\$2.50)", 0L),
+            ModelInfo("gemini-3.1-flash-lite", "3.1 Flash-Lite (\$0.25/\$1.50)", 0L),
+            ModelInfo("gemini-3.8-flash", "3.8 Flash ($fp)", 0L),
+            ModelInfo("gemini-3.6-flash", "3.6 Flash ($fp)", 0L),
+            ModelInfo("gemini-4-hydrogen", "4 Hydrogen (\$1.50/\$7.50)", 0L),
+            ModelInfo("gemini-helium", "Helium (\$1.50/\$7.50)", 0L),
+            ModelInfo("gemini-4-neon", "4 Neon (\$3.00/\$15.00)", 0L),
+            ModelInfo("gemini-4-carbon", "4 Carbon (\$4.00/\$20.00)", 0L),
+            ModelInfo("gemini-3.1-pro-preview", "3.1 Pro (\$2.00/\$12.00)", 0L),
+        )
+    }
+}
+
+private fun geminiLiveModels(
+    isFreeProfile: Boolean,
+    translateOnly: Boolean,
+    extraAudioOnly: Set<String> = emptySet(),
+    catalog: ModelCatalogData? = null,
+): List<ModelInfo> {
+    if (translateOnly) {
+        val trCat = catalog?.translateItems
+        if (!trCat.isNullOrEmpty()) {
+            return trCat.map { ModelInfo(it.id, it.displayName(), 0L) }
+        }
+        return listOf(
+            ModelInfo("gemini-4-live-translate", "4 Live Translate (\$3.50/\$21.00)", 0L),
+        )
+    }
+    val rawList = (if (isFreeProfile) catalog?.liveFree else catalog?.livePaid)
+        ?.takeIf { it.isNotEmpty() }
+        ?.map { ModelInfo(it.id, it.displayName(), 0L) }
+        ?: if (isFreeProfile) {
+            listOf(
+                ModelInfo("gemini-live-1", "Live 1 (\$0/\$0)", 0L),
+                ModelInfo("gemini-4-live", "4 Live (\$0/\$0)", 0L),
+                ModelInfo("gemini-3.1-flash-live-preview", "3.1 Flash Live (\$0/\$0)", 0L),
+            )
+        } else {
+            listOf(
+                ModelInfo("gemini-live-1", "Live 1 (\$0.75/\$3.00)", 0L),
+                ModelInfo("gemini-4-live", "4 Live (\$0.75/\$3.00)", 0L),
+                ModelInfo("gemini-3.8-live", "3.8 Live (\$0.75/\$3.00)", 0L),
+                ModelInfo("gemini-live-duplex-1", "Live Duplex 1 (\$0.09/분)", 0L),
+                ModelInfo("gemini-3.1-flash-live-preview", "3.1 Flash Live (\$0.75/\$4.50)", 0L),
+            )
+        }
+    return rawList.map { it.copy(name = formatLiveModelName(it.id, it.name, extraAudioOnly, catalog)) }
+}
+
+private fun geminiChatNotice(
+    isFreeProfile: Boolean,
+    linesOnly: Boolean,
+    catalog: ModelCatalogData?,
+): String {
+    val fromCat = when {
+        linesOnly && isFreeProfile -> catalog?.linesNoticeFree
+        linesOnly -> catalog?.linesNoticePaid
+        isFreeProfile -> catalog?.chatNoticeFree
+        else -> catalog?.chatNoticePaid
+    }
+    if (!fromCat.isNullOrBlank()) return fromCat
+    return when {
+        linesOnly && isFreeProfile -> "※ 자막/빠른 번역용 경량 모델만 표시"
+        linesOnly -> "※ 자막/빠른 번역용 경량 모델만 표시 · 3.8/3.6 Flash 27.01.01 요금 변동"
+        isFreeProfile -> "※ 3.1 Flash-Lite 27.05 종료 · 429/유료 전용 제외"
+        else -> "※ 3.8/3.6 Flash 27.01.01부터 \$1.50/\$7.50 · 200K 초과 별도"
+    }
+}
+
+private fun geminiLiveNotice(
+    isFreeProfile: Boolean,
+    translateOnly: Boolean,
+    catalog: ModelCatalogData?,
+): String {
+    val fromCat = when {
+        translateOnly -> catalog?.translateNotice
+        isFreeProfile -> catalog?.liveNoticeFree
+        else -> catalog?.liveNoticePaid
+    }
+    if (!fromCat.isNullOrBlank()) return fromCat
+    return when {
+        translateOnly -> "※ 통역 전용 모델"
+        isFreeProfile -> "※ 2.5 Native Audio 제외 · 표기된 모델은 기존 오디오 전용 규칙 적용"
+        else -> "※ Live 1·4·3.8 추후 \$4.50/\$12.00 변동 · Duplex 분당 과금 · 표기된 모델은 기존 오디오 전용 규칙 적용"
+    }
+}
+
+private fun looksLikeGeminiTtsCheck(
+    base: KeyCheck,
+    ttsBaseUrl: String,
+    provider: Provider,
+): Boolean {
+    val lowerUrl = ttsBaseUrl.lowercase(java.util.Locale.US)
+    if ("googleapis.com" in lowerUrl) return true
+    if (lowerUrl.isBlank() && provider == Provider.GEMINI) return true
+    return (base as? KeyCheck.Works)?.models?.any {
+        val low = it.id.lowercase(java.util.Locale.US)
+        "gemini" in low && "tts" in low
+    } == true
+}
+
+private fun geminiTtsNotice(
+    base: KeyCheck,
+    ttsBaseUrl: String,
+    provider: Provider,
+    catalog: ModelCatalogData?,
+): String? {
+    if (!looksLikeGeminiTtsCheck(base, ttsBaseUrl, provider)) return null
+    return catalog?.ttsNotice?.takeIf { it.isNotBlank() } ?: "※ 신규 Gemini TTS 모델은 API 목록에서 자동 표시"
+}
+
+private fun geminiTtsModelCheck(
+    base: KeyCheck,
+    ttsBaseUrl: String,
+    provider: Provider,
+    catalog: ModelCatalogData?,
 ): KeyCheck {
-    if (provider != Provider.GEMINI) return base
-    val curated = geminiChatModels(isFreeProfile)
+    if (!looksLikeGeminiTtsCheck(base, ttsBaseUrl, provider)) return base
+    val curated = catalog?.ttsItems?.takeIf { it.isNotEmpty() }
+        ?.map { ModelInfo(it.id, it.displayName(), 0L) }
+        ?: listOf(ModelInfo("gemini-2.5-flash-preview-tts", "2.5 Flash TTS", 0L))
     return when (base) {
         is KeyCheck.Works -> {
             val seen = HashSet<String>()
@@ -2021,9 +2373,41 @@ private fun geminiChatModelCheck(
                 merged += m
             }
             for (m in base.models) {
-                val clean = m.id.removePrefix("models/")
+                val clean = m.id.removePrefix("models/").trim()
                 val key = clean.lowercase(java.util.Locale.US)
-                if (!isExcludedGeminiChat(clean, isFreeProfile) && seen.add(key)) {
+                if (isGeminiTtsId(clean, catalog) && seen.add(key)) {
+                    merged += ModelInfo(clean, m.name.removePrefix("models/").ifBlank { clean }, m.created)
+                }
+            }
+            KeyCheck.Works(merged)
+        }
+        KeyCheck.None -> KeyCheck.Works(curated)
+        else -> base
+    }
+}
+
+private fun geminiChatModelCheck(
+    base: KeyCheck,
+    provider: Provider,
+    isFreeProfile: Boolean,
+    linesOnly: Boolean = false,
+    catalog: ModelCatalogData? = null,
+): KeyCheck {
+    if (provider != Provider.GEMINI) return base
+    val curated = geminiChatModels(isFreeProfile, linesOnly = linesOnly, catalog = catalog)
+    return when (base) {
+        is KeyCheck.Works -> {
+            val seen = HashSet<String>()
+            val merged = ArrayList<ModelInfo>()
+            for (m in curated) {
+                seen += m.id.lowercase(java.util.Locale.US)
+                merged += m
+            }
+            for (m in base.models) {
+                val clean = m.id.removePrefix("models/").trim()
+                val key = clean.lowercase(java.util.Locale.US)
+                val fastOk = !linesOnly || ("flash" in key || "lite" in key)
+                if (fastOk && !isExcludedGeminiChat(clean, isFreeProfile, catalog) && seen.add(key)) {
                     merged += ModelInfo(clean, m.name.removePrefix("models/").ifBlank { clean }, m.created)
                 }
             }
@@ -2039,10 +2423,12 @@ private fun liveModelCheck(
     provider: Provider,
     isFreeProfile: Boolean = false,
     translateOnly: Boolean = false,
+    extraAudioOnly: Set<String> = emptySet(),
+    catalog: ModelCatalogData? = null,
 ): KeyCheck {
     val known = provider.knownLiveModels.map { ModelInfo(it, it, 0L) }
     if (provider == Provider.GEMINI) {
-        val curated = geminiLiveModels(isFreeProfile, translateOnly)
+        val curated = geminiLiveModels(isFreeProfile, translateOnly, extraAudioOnly = extraAudioOnly, catalog = catalog)
         return when (base) {
             is KeyCheck.Works -> {
                 val seen = HashSet<String>()
@@ -2051,11 +2437,17 @@ private fun liveModelCheck(
                     seen += m.id.lowercase(java.util.Locale.US)
                     merged += m
                 }
-                for (m in base.models.filter { isLiveModelId(it.id) }) {
-                    val clean = m.id.removePrefix("models/")
+                for (m in base.models) {
+                    val clean = m.id.removePrefix("models/").trim()
                     val key = clean.lowercase(java.util.Locale.US)
-                    if (!isExcludedGeminiLive(clean) && seen.add(key)) {
-                        merged += ModelInfo(clean, clean, m.created)
+                    val allowed = if (translateOnly) {
+                        !isExcludedGeminiTranslate(clean, catalog)
+                    } else {
+                        isLiveModelId(clean) && !isExcludedGeminiLive(clean, isFreeProfile, catalog)
+                    }
+                    if (allowed && seen.add(key)) {
+                        val label = if (translateOnly) clean else formatLiveModelName(clean, clean, extraAudioOnly, catalog)
+                        merged += ModelInfo(clean, label, m.created)
                     }
                 }
                 KeyCheck.Works(merged)
@@ -2173,7 +2565,7 @@ fun phoneSpeaksVoice(voice: String?, sessionVoices: Set<String>): Boolean =
 
 /** The provider's models, newest first, with the empty choice on top and a way to type an id it does not list. */
 @Composable
-private fun ModelSheet(title: String, check: KeyCheck, current: String, emptyLabel: String?, onPick: (String) -> Unit, onDismiss: () -> Unit) {
+private fun ModelSheet(title: String, check: KeyCheck, current: String, emptyLabel: String?, onPick: (String) -> Unit, onDismiss: () -> Unit, footer: String? = null) {
     var typing by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     if (typing) {
@@ -2195,13 +2587,21 @@ private fun ModelSheet(title: String, check: KeyCheck, current: String, emptyLab
         }
         val needle = query.trim().lowercase()
         val shown = models.filter { needle.isEmpty() || needle in it.id.lowercase() || needle in it.name.lowercase() }
-        LazyColumn(Modifier.heightIn(max = 560.dp)) {
+        LazyColumn(Modifier.heightIn(max = if (footer.isNullOrBlank()) 560.dp else 520.dp)) {
             if (emptyLabel != null && needle.isEmpty()) item { ModelRow(emptyLabel, null, current.isBlank()) { onPick(""); onDismiss() } }
             items(shown.size) { i ->
                 val m = shown[i]
                 ModelRow(m.name, m.id.takeIf { it != m.name }, m.id == current) { onPick(m.id); onDismiss() }
             }
             item { ModelRow(stringResource(R.string.ai_other_model), null, false) { typing = true } }
+        }
+        if (!footer.isNullOrBlank()) {
+            Text(
+                footer,
+                style = Visor.type.label,
+                color = Visor.colors.textTertiary,
+                modifier = Modifier.padding(horizontal = SIDE, vertical = 8.dp),
+            )
         }
     }
 }
