@@ -27,6 +27,7 @@ private val shapes = ConcurrentHashMap<String, SpeechShape>()
 
 internal const val GEMINI_API_BASE = "https://generativelanguage.googleapis.com"
 internal const val DEFAULT_GEMINI_TTS_VOICE = "Kore"
+const val DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-lite-tts"
 private val GEMINI_RATE_REGEX = Regex("""rate\s*=\s*(\d+)""", RegexOption.IGNORE_CASE)
 
 /** Curated Korean-friendly voice preset shown in Meta AI voice settings with per-item preview. */
@@ -260,7 +261,7 @@ suspend fun previewVoice(
     val cleanVoice = voice.trim().ifBlank { DEFAULT_GEMINI_TTS_VOICE }
     val targetModel = config.ttsModel.trim().ifBlank {
         if (isGeminiTts(config.ttsBaseUrl, config.ttsModel) || config.provider.search == WebSearch.GEMINI) {
-            "gemini-2.5-flash-preview-tts"
+            DEFAULT_GEMINI_TTS_MODEL
         } else {
             config.ttsModel
         }

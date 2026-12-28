@@ -2363,7 +2363,21 @@ private fun geminiTtsModelCheck(
     if (!looksLikeGeminiTtsCheck(base, ttsBaseUrl, provider)) return base
     val curated = catalog?.ttsItems?.takeIf { it.isNotEmpty() }
         ?.map { ModelInfo(it.id, it.displayName(), 0L) }
-        ?: listOf(ModelInfo("gemini-2.5-flash-preview-tts", "2.5 Flash TTS", 0L))
+        ?: run {
+            val ended = isGeminiPromoEnded()
+            listOf(
+                ModelInfo(
+                    com.macedonga.visor.core.assistant.DEFAULT_GEMINI_TTS_MODEL,
+                    if (ended) "3.8 Flash-Lite TTS (\$1.00/\$12.00)" else "3.8 Flash-Lite TTS (\$0.50/\$6.00)",
+                    0L,
+                ),
+                ModelInfo(
+                    "gemini-3.8-flash-tts",
+                    if (ended) "3.8 Flash TTS (\$1.00/\$18.00)" else "3.8 Flash TTS (\$0.50/\$9.00)",
+                    0L,
+                ),
+            )
+        }
     return when (base) {
         is KeyCheck.Works -> {
             val seen = HashSet<String>()
@@ -2845,7 +2859,7 @@ private fun LiveVoiceSheet(
         previewing = key
         val geminiModel = config.ttsModel.trim().takeIf {
             "gemini" in it.lowercase() && "tts" in it.lowercase()
-        } ?: "gemini-2.5-flash-preview-tts"
+        } ?: com.macedonga.visor.core.assistant.DEFAULT_GEMINI_TTS_MODEL
         val geminiKey = config.effectiveLiveKey.trim().ifBlank { effectiveGeminiTtsKey(config) }
         val previewCfg = config.copy(
             tts = TtsPath.CLOUD,
