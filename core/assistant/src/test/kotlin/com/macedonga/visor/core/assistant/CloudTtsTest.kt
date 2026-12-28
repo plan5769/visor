@@ -60,7 +60,7 @@ class CloudTtsTest {
     @Test
     fun geminiTtsBody_buildsAudioRequestWithDefaultAndCustomVoice() {
         val def = geminiTtsBody("안녕하세요", "")
-        assertEquals("Read the following text aloud:\n안녕하세요", def.getJSONArray("contents").getJSONObject(0).getJSONArray("parts").getJSONObject(0).getString("text"))
+        assertEquals("안녕하세요", def.getJSONArray("contents").getJSONObject(0).getJSONArray("parts").getJSONObject(0).getString("text"))
         val gen = def.getJSONObject("generationConfig")
         assertEquals("AUDIO", gen.getJSONArray("responseModalities").getString(0))
         assertEquals("Kore", gen.getJSONObject("speechConfig").getJSONObject("voiceConfig").getJSONObject("prebuiltVoiceConfig").getString("voiceName"))
