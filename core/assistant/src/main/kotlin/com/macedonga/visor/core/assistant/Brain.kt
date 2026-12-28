@@ -381,7 +381,7 @@ class Brain(
         val recent = past.takeLast(MAX_EXCHANGES)
         val tokens = if (audience == Audience.PHONE) PHONE_TOKENS else GLASSES_TOKENS
         val search = c.webSearch && c.provider.search != null && !store.cannotSearch(c)
-        val hasTranscript = question.isNotBlank()
+        val hasTranscript = question.isNotBlank() || fallbackQuestion.isNotBlank()
         val sentAudio = audio?.takeIf { !hasTranscript && c.provider.audio && !store.cannotHear(c) }
         var usedAudio = sentAudio != null
         val prompt = if (usedAudio) question.ifBlank { AUDIO_TURN_TEXT } else question.ifBlank { fallbackQuestion }

@@ -1559,15 +1559,15 @@ class Assistant(
 
     /** Stage 3: Korean & English voice triggers to enter Live AI or Translate Mode. */
     private val EXTRA_LIVE_START = Regex(
-        ".*(라이브\\s*(모드|에이아이|ai)\\s*(를|을)?\\s*(켜|키|시작|실행|열어|온)|live\\s*(mode|ai)\\s*(on|start)).*",
+        ".*(라이브\\s*(모드|에이아이|ai)\\s*(?:를|을|로)?\\s*(?:좀|한번|한\\s*번|바로|다시|지금)?\\s*(?:켜|키|시작|실행|열어|온|전환|바꿔)|live\\s*(mode|ai)\\s*(on|start)).*",
         RegexOption.IGNORE_CASE
     )
     private val EXTRA_TRANSLATE_START = Regex(
-        ".*((실시간\\s*)?통역\\s*(모드)?\\s*(를|을)?\\s*(켜|키|시작|실행|열어|온|해)|(실시간\\s*)?번역\\s*모드\\s*(를|을)?\\s*(켜|키|시작|실행|열어|온|해)|실시간\\s*번역\\s*(를|을)?\\s*(켜|키|시작|실행|열어|온|해)|(translate|interpreter)\\s*mode\\s*(on|start)).*",
+        ".*((실시간\\s*)?통역\\s*(모드)?\\s*(?:를|을|로)?\\s*(?:좀|한번|한\\s*번|바로|다시|지금)?\\s*(켜|키|시작|실행|열어|온|해)|(실시간\\s*)?번역\\s*모드\\s*(?:를|을|로)?\\s*(?:좀|한번|한\\s*번|바로|다시|지금)?\\s*(켜|키|시작|실행|열어|온|해)|실시간\\s*번역\\s*(?:를|을|로)?\\s*(?:좀|한번|한\\s*번|바로|다시|지금)?\\s*(켜|키|시작|실행|열어|온|해)|(translate|interpreter)\\s*mode\\s*(on|start)).*",
         RegexOption.IGNORE_CASE
     )
     private val EXTRA_LIVE_EXIT = Regex(
-        ".*((라이브|통역|번역)\\s*(모드|에이아이|ai)?\\s*(를|을)?\\s*(꺼|끄|종료|중지|그만|오프)).*",
+        ".*((라이브|통역|번역)\\s*(모드|에이아이|ai)?\\s*(?:를|을|로)?\\s*(?:좀|한번|한\\s*번|바로|다시|지금)?\\s*(꺼|끄|종료|중지|그만|오프)).*",
         RegexOption.IGNORE_CASE
     )
 
@@ -2290,7 +2290,11 @@ class Assistant(
                     val neededSilenceMs = when (tier) {
                         TurnCompleteness.MISHEARD_WAKE -> 1_600L
                         TurnCompleteness.COMPLETE -> if (lastCount > 1) 220L else 180L
-                        TurnCompleteness.AMBIGUOUS -> 450L
+                        TurnCompleteness.AMBIGUOUS -> if (
+                            interaction == session.initialInteraction &&
+                                curCount == 1 &&
+                                joinedSoFar.filter(Char::isLetterOrDigit).length <= 5
+                        ) 1_200L else 450L
                         TurnCompleteness.INCOMPLETE -> 1_000L
                     }
                     if (silenceSinceChangeMs >= neededSilenceMs) break
@@ -3674,7 +3678,7 @@ class Assistant(
         val normalizedCmd = withoutWakeWord(rawCommandText)
         val bareRaw = rawCommandText.trim().trimEnd('.', '!', '?', '~', ',', '…', '。', '！', '？').trim()
         val bareNorm = normalizedCmd.trim().trimEnd('.', '!', '?', '~', ',', '…', '。', '！', '？').trim()
-        val standaloneWakes = setOf("에메타", "에미터", "헤이미터", "헤이 미터", "매매타", "매매타 베타", "해임했다", "혜미타", "메타야", "메타", "헬멧타", "헬멧 타", "헬메타", "헬메 타")
+        val standaloneWakes = setOf("에메타", "에미터", "헤이미터", "헤이 미터", "매매타", "매매타 베타", "해임했다", "혜미타", "메타야", "메타", "헬멧타", "헬멧 타", "헬메타", "헬메 타", "해미타", "해미 타", "헤미타", "헤미 타", "해메타", "헤메타", "해이타", "헤이타")
         if (bareRaw in standaloneWakes || bareNorm in standaloneWakes) {
             cancelHoldOn(turnToken)
             say("0-token dropped standalone misheard wake: \"$rawCommandText\"")
@@ -7690,7 +7694,7 @@ class Assistant(
         const val LIVE_TRIGGER_DEBOUNCE_MS = 2_500L
         private val ELEVATOR_ONLY_RX = Regex("^엘리베이터[.?!,~]*$")
         private val ELEVATOR_CONT_RX = Regex("(?:어디|몇\\s*층|위치|고장|버튼|타야|있어|있나|보여)")
-        val MISHEARD_WAKE_WORD = Regex("^(?:(?:헤이|하이|에이|오케이|이|일|해이)?\\s*(?:메타|매타|메따|메다|베타|네타)|(?:hey|hi|ok|okay)\\s+meta|hey|meta|[12]\\s*m)[.?!,~]*$", RegexOption.IGNORE_CASE)
+        val MISHEARD_WAKE_WORD = Regex("^(?:(?:헤이|하이|에이|오케이|이|일|해이)?\\s*(?:메타|매타|메따|메다|베타|네타)|(?:hey|hi|ok|okay)\\s+meta|hey|meta|[1-9]\\s*m|헬멧\\s*타|헬메\\s*타|해임\\s*했다|혜미\\s*타|에메\\s*타|에미터|헤이\\s*미터|매매\\s*타(?:\\s*베타)?|해\\s*미\\s*타|헤\\s*미\\s*타|해\\s*메\\s*타|헤\\s*메\\s*타|해\\s*미\\s*따|헤\\s*미\\s*따|해\\s*이\\s*타|헤\\s*이\\s*타)[.?!,~]*$", RegexOption.IGNORE_CASE)
         const val FOLLOW_UP_STOP_WINDOW_MS = 25_000L
         const val MIN_UTTERANCE_CHARS = 2
         val SENTENCE_SPLIT_REGEX = Regex("(?<=[.!?。？！])\\s+|\\n+")
@@ -7740,7 +7744,7 @@ class Assistant(
         )
         val OCI_PREFIX_START = Regex("""^(오씨아이|oci|에이전트)[ ,.!?]+""", RegexOption.IGNORE_CASE)
         val LIVE_AI_START_TRIGGER = Regex(
-            """^(?:제미나이\s*라이브\s*(?:온|켜|켜줘|시작|실행|연결)|라이브\s*(?:에이아이|ai)\s*(?:온|켜|켜줘|시작|실행|연결)|라이브\s*(?:모드(?:로)?\s*)?(?:시작|켜|켜줘|온|전환|바꿔|바꿔줘)|라이브\s*모드|start\s+live\s+ai|live\s+ai\s+(?:on|mode))[.!?,~\s]*$""",
+            """^(?:제미나이\s*라이브\s*(?:온|켜|켜줘|시작|실행|연결)|라이브\s*(?:에이아이|ai)\s*(?:온|켜|켜줘|시작|실행|연결)|라이브\s*(?:모드(?:로|를|을)?\s*)?(?:좀\s*|바로\s*|다시\s*)?(?:시작|켜|켜\s*줘|온|전환|바꿔|바꿔\s*줘)|라이브\s*모드|start\s+live\s+ai|live\s+ai\s+(?:on|mode))[.!?,~\s]*$""",
             RegexOption.IGNORE_CASE,
         )
         val LIVE_EXIT_TRIGGER = Regex(
