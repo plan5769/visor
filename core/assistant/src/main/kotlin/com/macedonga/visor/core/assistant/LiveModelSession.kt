@@ -383,6 +383,7 @@ internal class LiveModelSession(
 
     @Volatile
     private var resumptionHandle: String? = null
+    private val alreadyConnectedRetries = java.util.concurrent.atomic.AtomicInteger(0)
     @Volatile
     private var latestFrame: ByteArray? = null
     private var legacyRealtimeRetried = false
@@ -774,6 +775,21 @@ internal class LiveModelSession(
             if (isQuotaClose && tryFailoverToPaid(detail)) return
             if (!isQuotaClose && (code in setOf(1002, 1003, 1007, 1008, 1011) || isModalityErr(detail)) && tryFallbackTextToAudio("closed: $detail", webSocket)) return
             if (!readyDeferred.isCompleted) {
+                if (protocol == LiveProtocol.GEMINI &&
+                    detail.contains("already connected", ignoreCase = true) &&
+                    alreadyConnectedRetries.get() < 2
+                ) {
+                    val attempt = alreadyConnectedRetries.incrementAndGet()
+                    val retryResume = attempt == 1 && resumptionHandle != null
+                    if (!retryResume) resumptionHandle = null
+                    val waitMs = if (retryResume) 2_000L else 300L
+                    playout.note("Live AI: session still held by server ($detail); retrying in ${waitMs}ms (resume=$retryResume, $attempt/2)")
+                    scope.launch {
+                        delay(waitMs)
+                        if (!closed.get() && ws === webSocket) connect(resuming = retryResume)
+                    }
+                    return
+                }
                 readyDeferred.completeExceptionally(IllegalStateException("connection closed ($detail)"))
                 playout.note("Live AI: live connection closed before ready ($detail)")
                 notifySessionFailed(detail)
@@ -791,7 +807,11 @@ internal class LiveModelSession(
             if (!isQuotaClose && code != 1000 && protocol == LiveProtocol.GEMINI && (canResume || translateOnly) && goAwayReconnects < 2) {
                 goAwayReconnects += 1
                 playout.note("Live AI: reconnecting Gemini session ($detail, $goAwayReconnects/2)")
-                connect(resuming = canResume)
+                val waitMs = if (canResume) 800L else 300L
+                scope.launch {
+                    delay(waitMs)
+                    if (!closed.get() && ws === webSocket) connect(resuming = canResume)
+                }
             } else {
                 playout.note("Live AI: live connection closed ($detail)")
                 notifySessionFailed(detail)
@@ -827,7 +847,7 @@ internal class LiveModelSession(
                 goAwayReconnects += 1
                 playout.note("Live AI: connection dropped ($detail); reconnecting ($goAwayReconnects/2)")
                 scope.launch {
-                    delay(400L)
+                    delay(if (canResume) 1_800L else 400L)
                     if (!closed.get() && ws === webSocket) connect(resuming = canResume)
                 }
                 return
@@ -1265,6 +1285,7 @@ internal class LiveModelSession(
             playout.note("Live AI jsonTop+: ${unknownTop.joinToString(",")}")
         }
         if (json.has("setupComplete")) {
+            alreadyConnectedRetries.set(0)
             markReady()
             return
         }

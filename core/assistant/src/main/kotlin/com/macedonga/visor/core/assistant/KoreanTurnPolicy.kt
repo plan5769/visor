@@ -17,7 +17,7 @@ internal enum class TurnCompleteness(val silenceMs: Long) {
  */
 internal object KoreanTurnPolicy {
     private val MISHEARD_WAKE = Regex(
-        "^(?:(?:헤이|하이|에이|오케이|이|일|해이)?\\s*(?:메타|매타|메따|메다|베타|네타)|(?:hey|hi|ok|okay)\\s+meta|hey|meta|[12]\\s*m)[.?!,~]*$",
+        "^(?:(?:헤이|하이|에이|오케이|이|일|해이)?\\s*(?:메타|매타|메따|메다|베타|네타)|(?:hey|hi|ok|okay)\\s+meta|hey|meta|[1-9]\\s*m)[.?!,~]*$",
         RegexOption.IGNORE_CASE,
     )
 

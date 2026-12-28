@@ -973,16 +973,26 @@ class Brain(
         name == "take_photo" || name == "camera_capture" ||
             glassesToolShort == "camera_capture" || name.endsWith("camera_capture")
 
+    private fun isCallTool(name: String): Boolean =
+        name == "call" || name.endsWith("__call")
+
+    private fun isSwitchModelTool(name: String, mcpToolName: String?): Boolean =
+        name == "switch_assistant_model" || name.endsWith("__switch_assistant_model") || mcpToolName == "switch_assistant_model"
+
     private fun needsTranscriptWait(name: String, mcpToolName: String?, rawUserText: String): Boolean {
         val isSaveMemo = isSaveMemoTool(name, mcpToolName)
         val isNavStart = isNavStartTool(name, name)
         val isPhotoCapture = isPhotoCaptureTool(name, name)
-        if (!isSaveMemo && !isNavStart && !isPhotoCapture) return false
+        val isCall = isCallTool(name)
+        val isSwitchModel = isSwitchModelTool(name, mcpToolName)
+        if (!isSaveMemo && !isNavStart && !isPhotoCapture && !isCall && !isSwitchModel) return false
         val q = rawUserText.trim()
         if (q.isEmpty()) return true
         return (isSaveMemo && !SAVE_MEMO_INTENT_RX.containsMatchIn(q)) ||
             (isNavStart && !NAV_START_INTENT_RX.containsMatchIn(q)) ||
-            (isPhotoCapture && !PHOTO_CAPTURE_INTENT_RX.containsMatchIn(q))
+            (isPhotoCapture && !PHOTO_CAPTURE_INTENT_RX.containsMatchIn(q)) ||
+            (isCall && (CALL_DEFER_RX.containsMatchIn(q) || !CALL_INTENT_RX.containsMatchIn(q))) ||
+            (isSwitchModel && !SWITCH_MODEL_INTENT_RX.containsMatchIn(q))
     }
 
     private fun toolIntentBlockReason(
@@ -1009,6 +1019,12 @@ class Brain(
         }
         if (isPhotoCapture && !PHOTO_CAPTURE_INTENT_RX.containsMatchIn(q)) {
             return "the wearer did not ask to take or save a photo in this turn. Do NOT capture a photo. Answer the wearer's question normally."
+        }
+        if (isCallTool(name) && q.isNotEmpty() && (CALL_DEFER_RX.containsMatchIn(q) || !CALL_INTENT_RX.containsMatchIn(q))) {
+            return "the wearer did not ask to place a phone call in this turn. Do NOT place a call and do NOT claim you searched contacts."
+        }
+        if (isSwitchModelTool(name, mcpToolName) && q.isNotEmpty() && !SWITCH_MODEL_INTENT_RX.containsMatchIn(q)) {
+            return "the wearer did not ask to switch the AI model in this turn. Do NOT switch models; answer the wearer's question normally."
         }
         return null
     }
@@ -2184,6 +2200,17 @@ class Brain(
         private val WEATHER_NOW_SKY_RX = Regex("""\bfeels\s+like\s+[^,]+,\s*([^,]+),""", RegexOption.IGNORE_CASE)
         private val TOOL_OR_VISUAL_GUARD_RX = Regex("""(?:보여|보고|봐줘|앞에|이거|이건|저거|사진|찍어|촬영|녹화|영상|카메라|네비|내비|길\s*안내|길안내|길\s*찾|경로|얼마나\s*걸려|소요\s*시간|기억|잊어|알람|타이머|문자|전화|메시지|카톡|음악|노래|볼륨|배터리|일정|캘린더|현재\s*위치|내\s*위치|여기\s*어디|집\s*까지)""")
         private const val GUARD_BLOCK_PREFIX = "[GUARD_BLOCKED]"
+        private val CALL_INTENT_RX = Regex(
+            """(?:(?:전화|콜)\s*(?:해|걸|거|연결|시켜|좀|줘|주세요|하자|할래|하고)|통화\s*(?:연결|걸|거|시켜|해\s*(?:줘|주세요)|하자)|(?:한테|에게|번호로)\s*(?:전화|콜|걸어)|\b(?:call|dial)\s+\S+)""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val CALL_DEFER_RX = Regex(
+            """(?:다음|나중|이따)에?\s*(?:통화|전화)""",
+        )
+        private val SWITCH_MODEL_INTENT_RX = Regex(
+            """(?:(?:모델|엔진)\s*(?:을|를)?\s*(?:바꿔|바꾸|변경|전환|교체)|(?:gemini|제미나이|재미나이|gpt|지피티|claude|클로드|qwen|큐웬|groq|그록|llama|라마|deepseek|딥시크)[^\n]{0,16}(?:로|으로)\s*(?:바꿔|바꾸|변경|전환|교체)|\b(?:switch|change)\s+(?:the\s+)?(?:assistant\s+)?model\b)""",
+            RegexOption.IGNORE_CASE,
+        )
         private val SAVE_MEMO_INTENT_RX = Regex("""(?:메모|저장(?!\s*(?:공간|용량|장치|매체|소))|기록\s*(?:해|하|남|좀)|적어\s*(?:둬|놓|줘|주|놔)|남겨\s*(?:둬|놓|줘|주|놔)|save\s+(?:a\s+)?(?:memo|note|this)|take\s+a?\s+note)""", RegexOption.IGNORE_CASE)
         private val NAV_START_INTENT_RX = Regex("""(?:네비|내비|길\s*안내|길안내|경로\s*안내|안내\s*(?:시작|켜|해\s*줘|해줘)|가는\s*길\s*안내|navigate|start\s+nav|turn[\s-]+by[\s-]+turn)""", RegexOption.IGNORE_CASE)
         private val PHOTO_CAPTURE_INTENT_RX = Regex("""(?:사진\s*(?:찍|촬영|한\s*장|남겨|저장)|찍어\s*(?:줘|주|봐|놔|둬|달라|라)|촬영\s*(?:해|하|시작|좀)|찰칵|take\s+(?:a\s+)?(?:photo|picture)|capture\s+(?:a\s+)?photo|snap\s+(?:a\s+)?photo)""", RegexOption.IGNORE_CASE)

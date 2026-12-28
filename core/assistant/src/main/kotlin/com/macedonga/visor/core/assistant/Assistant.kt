@@ -1894,7 +1894,7 @@ class Assistant(
             say("Dropped echo in cooldown: \"$text\"")
             return true
         }
-        if (isToolInFlight && !isFreshWake) {
+        if (isToolInFlight && !isFreshWake && !shouldStartLiveAi(text) && !isLiveExitCommand(cleaned)) {
             say("Dropped noise during tool execution: \"$text\"")
             return true
         }
