@@ -519,6 +519,7 @@ class Brain(
         capturePhoto: (suspend () -> ByteArray?)? = null,
         cameraAction: (suspend (CameraAction) -> Boolean)? = null,
         includeTools: Boolean = true,
+        setCameraResolution: (suspend (action: String, confirmed: Boolean) -> LiveToolOutcome)? = null,
     ): LiveToolset = withContext(Dispatchers.IO) {
         if (!includeTools) {
             val emptyBox = Toolbox(emptyList(), "")
@@ -544,6 +545,7 @@ class Brain(
             "Call location for current address/coordinates, get_route for travel time or distance from here to any destination worldwide (leave origin empty for current GPS), start_navigation for turn-by-turn voice guidance, navigation_status for remaining time/next turn, and stop_navigation to end guidance. Invoke navigation/location tools silently without speaking a filler sentence first, then answer once after the result arrives. NEVER call location unprompted, and never say you lack location without calling the tool first. " +
             "When a tool call (such as location or weather) is needed, emit the tool call immediately without speaking an apology or filler first, wait for the tool result, and answer once clearly. Reuse any location or address already obtained in this session for follow-up questions about directions or nearby places. " +
             (if (capturePhoto != null) "When live video frames are already streaming from the glasses, answer visual questions directly from those frames and do NOT call look_at_view. Call look_at_view ONLY when no live video frames are streaming and the wearer asks to see, read, translate, or analyze what is in front of them; call it at most once per question. Call take_photo, record_video, or record_hyperlapse ONLY to save media without analysis. " else "") +
+            (if (setCameraResolution != null) "At default 360p, tiny or blurry text/numbers cannot be read reliably. NEVER guess unreadable text. Ask briefly '글씨가 잘 안 보여요. 720p로 올려서 볼까요?' (or call set_camera_resolution with action='boost', confirmed=false first), and call set_camera_resolution(action='boost', confirmed=true) ONLY after the wearer confirms or explicitly asks to raise resolution. When asked to reset/lower resolution, call set_camera_resolution(action='normal', confirmed=true). If already boosted to 720p/504p and still unreadable, do NOT ask to boost again; advise moving closer/holding still or offering take_photo. " else "") +
             "Never repeat generic greetings, speak unprompted fillers when no clear question was asked, or invent unrelated topics. If a question is unclear, briefly ask the wearer to repeat. " +
             (if (note.isNotBlank()) note.take(260) else "")
         val openAi = JSONArray()
@@ -555,9 +557,35 @@ class Brain(
             )
             gemini.put(JSONObject().put("name", name).put("description", help.take(MAX_TOOL_HELP)).apply { geminiSchema(schema)?.let { put("parameters", it) } })
         }
+        if (setCameraResolution != null) {
+            val resSchema = JSONObject()
+                .put("type", "object")
+                .put(
+                    "properties",
+                    JSONObject()
+                        .put("action", JSONObject().put("type", "string").put("description", "boost to raise to 720p (fallback 504p) temporarily, or normal to restore 360p."))
+                        .put("confirmed", JSONObject().put("type", "boolean").put("description", "true ONLY after the wearer confirmed or explicitly requested raising/resetting resolution.")),
+                )
+                .put("required", JSONArray().put("action").put("confirmed"))
+            val resHelp = "Temporarily raise Live AI camera from 360p to 720p (fallback 504p) for small text after wearer confirmation, or restore to 360p. Auto-restores after 15s idle."
+            openAi.put(
+                JSONObject().put("type", "function").put("name", "set_camera_resolution").put("description", resHelp)
+                    .put("parameters", JSONObject(resSchema.toString())),
+            )
+            gemini.put(
+                JSONObject().put("name", "set_camera_resolution").put("description", resHelp.take(MAX_TOOL_HELP))
+                    .apply { geminiSchema(JSONObject(resSchema.toString()))?.let { put("parameters", it) } },
+            )
+        }
         LiveToolset(system, openAi, gemini) { rawName, input, latestFrame ->
             withContext(Dispatchers.IO) {
                 val name = rawName.removePrefix("$NAMESPACE.").removePrefix("${NAMESPACE}__")
+                if (name == "set_camera_resolution" && setCameraResolution != null) {
+                    return@withContext setCameraResolution(
+                        input.optString("action", "boost").trim().lowercase(Locale.ROOT),
+                        input.optBoolean("confirmed", false),
+                    )
+                }
                 val turn = Turn(box, photo = latestFrame, glasses = described, capturePhoto = capturePhoto, cameraAction = cameraAction, apps = apps)
                 turn.appNames.putAll(seed.appNames)
                 val out = runTool(name, input, turn)

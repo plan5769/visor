@@ -982,6 +982,12 @@ internal class LiveModelSession(
         return sum.toFloat() / a.size
     }
 
+    @Volatile private var forceNextFrame = false
+
+    fun requestImmediateFrameSend() {
+        forceNextFrame = true
+    }
+
     suspend fun sendFrameNow(): Boolean {
         if (!vision || closed.get() || protocol != LiveProtocol.GEMINI || !ready) return false
         val socket = ws ?: return false
@@ -1021,7 +1027,9 @@ internal class LiveModelSession(
                     val speechSync = lastVoiceActivityAtMs > lastVideoSentAtMs && (now - lastVoiceActivityAtMs) <= 4_000L
                     val heartbeatDue = lastVideoSentAtMs == 0L || (now - lastVideoSentAtMs) >= SMART_FRAME_HEARTBEAT_MS
                     val sceneChanged = !gatingOn || prev == null || luma == null || meanLumaDiff(prev, luma) >= diffThreshold
-                    if (speechSync || heartbeatDue || sceneChanged) {
+                    val bypassGate = forceNextFrame
+                    if (bypassGate) forceNextFrame = false
+                    if (bypassGate || speechSync || heartbeatDue || sceneChanged) {
                         val b64 = Base64.getEncoder().encodeToString(jpeg)
                         val msg = JSONObject().put(
                             "realtimeInput",

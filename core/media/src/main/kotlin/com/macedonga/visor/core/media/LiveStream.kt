@@ -569,7 +569,7 @@ class LiveStream(
             say("Live AI camera start skipped (busy: job=${job?.isActive == true} stopping=${stopping?.isActive == true} running=${_running.value})")
             return
         }
-        liveAiLowLight = false
+        resetLiveAiQualityState()
         _rung.value = null
         start(
             GlassesApp.LIVE_STREAMING, SessionApp.FAIR_DEMO, StreamQuality.VERY_LOW, 250_000, 2,
@@ -577,8 +577,21 @@ class LiveStream(
         )
     }
 
+    private val liveAiConfigMutex = Mutex()
     @Volatile
     private var liveAiLowLight = false
+    @Volatile
+    private var liveAiHighRes = false
+    @Volatile
+    private var appliedLiveAiQuality: StreamQuality = StreamQuality.VERY_LOW
+
+    val currentLiveAiQuality: StreamQuality get() = appliedLiveAiQuality
+
+    fun resetLiveAiQualityState() {
+        liveAiLowLight = false
+        liveAiHighRes = false
+        appliedLiveAiQuality = StreamQuality.VERY_LOW
+    }
     private var wifiLock: WifiManager.WifiLock? = null
 
     @Suppress("DEPRECATION")
@@ -609,23 +622,63 @@ class LiveStream(
         if (liveAiLowLight == enabled) return
         liveAiLowLight = enabled
         if (!forLiveAi || noSession) return
-        val target = if (enabled) Rung(StreamQuality.HIGH, 900_000, 2) else Rung(StreamQuality.VERY_LOW, 250_000, 2)
-        _rung.value = target
-        requested = target.quality
-        _generation.value += 1
         scope.launch {
-            if (!forLiveAi || noSession) return@launch
-            val answer = configure(target, iFrameInterval = 0)
-            say("Live AI low-light ${if (enabled) "ON" else "OFF"} -> ${target.words}: ${answer.words()}")
-            if (enabled && answer != null && answer.code != 0L) {
-                val mid = Rung(StreamQuality.MEDIUM, 650_000, 2)
-                _rung.value = mid
-                requested = mid.quality
-                _generation.value += 1
-                val fb = configure(mid, iFrameInterval = 0)
-                say("Live AI low-light fallback -> ${mid.words}: ${fb.words()}")
+            liveAiConfigMutex.withLock {
+                applyLiveAiQualityLocked(allowRetryHigh = enabled, tag = "low-light")
             }
         }
+    }
+
+    /** Temporarily raise/restore Live AI stream resolution after wearer confirmation. */
+    suspend fun setLiveAiHighRes(enabled: Boolean, allowRetryHigh: Boolean = true): StreamQuality {
+        liveAiHighRes = enabled
+        if (!forLiveAi || noSession) {
+            if (!enabled) appliedLiveAiQuality = StreamQuality.VERY_LOW
+            return appliedLiveAiQuality
+        }
+        return liveAiConfigMutex.withLock {
+            applyLiveAiQualityLocked(allowRetryHigh = allowRetryHigh, tag = "high-res")
+        }
+    }
+
+    private suspend fun applyLiveAiQualityLocked(allowRetryHigh: Boolean, tag: String): StreamQuality {
+        if (!forLiveAi || noSession) return appliedLiveAiQuality
+        val wantBoost = liveAiLowLight || liveAiHighRes
+        if (!wantBoost) {
+            if (appliedLiveAiQuality == StreamQuality.VERY_LOW) return StreamQuality.VERY_LOW
+            val base = Rung(StreamQuality.VERY_LOW, 250_000, 2)
+            val answer = configure(base, iFrameInterval = 0)
+            say("Live AI $tag OFF -> ${base.words}: ${answer.words()}")
+            appliedLiveAiQuality = StreamQuality.VERY_LOW
+            _rung.value = base
+            requested = base.quality
+            _generation.value += 1
+            return StreamQuality.VERY_LOW
+        }
+        if (appliedLiveAiQuality == StreamQuality.HIGH) return StreamQuality.HIGH
+        if (appliedLiveAiQuality == StreamQuality.MEDIUM && !allowRetryHigh) return StreamQuality.MEDIUM
+
+        val high = Rung(StreamQuality.HIGH, 900_000, 2)
+        val answer = configure(high, iFrameInterval = 0)
+        say("Live AI $tag ON -> ${high.words}: ${answer.words()}")
+        if (answer != null && answer.code == 0L) {
+            appliedLiveAiQuality = StreamQuality.HIGH
+            _rung.value = high
+            requested = high.quality
+            _generation.value += 1
+            return StreamQuality.HIGH
+        }
+        val mid = Rung(StreamQuality.MEDIUM, 650_000, 2)
+        val fb = configure(mid, iFrameInterval = 0)
+        say("Live AI $tag fallback -> ${mid.words}: ${fb.words()}")
+        if (fb != null && fb.code == 0L) {
+            appliedLiveAiQuality = StreamQuality.MEDIUM
+            _rung.value = mid
+            requested = mid.quality
+            _generation.value += 1
+            return StreamQuality.MEDIUM
+        }
+        return appliedLiveAiQuality
     }
 
     /** Whether the stream running now is Live AI's, and not the Live view's. */
@@ -949,6 +1002,7 @@ class LiveStream(
     }
 
     private fun stopInternal(keepWifiWarm: Boolean) {
+        resetLiveAiQualityState()
         // Once is enough: a second call while the first tears down, or after, does nothing.
         if (stopping?.isActive == true || (!wanted && !_running.value)) {
             if (!keepWifiWarm && wifi != null && job?.isActive != true) {

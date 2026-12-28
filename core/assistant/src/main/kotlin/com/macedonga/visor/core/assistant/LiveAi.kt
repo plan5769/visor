@@ -60,6 +60,9 @@ internal interface LiveAiHost {
 interface LiveAiCamera {
     fun on()
     fun setLowLightBoost(enabled: Boolean) = Unit
+    suspend fun setHighResBoost(enabled: Boolean, allowRetryHigh: Boolean = true): String =
+        if (enabled) "HIGH" else "VERY_LOW"
+    fun resetQualityBoost() = Unit
     fun off()
     fun off(keepWarm: Boolean) = off()
 

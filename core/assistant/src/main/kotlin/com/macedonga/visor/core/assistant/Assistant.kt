@@ -822,7 +822,198 @@ class Assistant(
         }
     }
 
+    private fun jpegLongSide(bytes: ByteArray): Int {
+        val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        return maxOf(opts.outWidth, opts.outHeight)
+    }
+
+    private fun isCameraThermalHigh(): Boolean =
+        latestCameraThermal in setOf("MODERATE", "WARNING", "ELEVATED", "SEVERE", "CRITICAL")
+
+    private sealed class HighResOutcome {
+        data class Ready(val quality: String, val jpeg: ByteArray, val reused: Boolean) : HighResOutcome()
+        data object NeedsConfirmation : HighResOutcome()
+        data object ThermalBlocked : HighResOutcome()
+        data object CameraOff : HighResOutcome()
+        data object ContinuousCapReached : HighResOutcome()
+        data class TimedOut(val quality: String) : HighResOutcome()
+    }
+
+    private inner class LiveHighResController {
+        private val opMutex = kotlinx.coroutines.sync.Mutex()
+        @Volatile private var active = false
+        @Volatile private var appliedQuality = "VERY_LOW"
+        @Volatile private var holdUntilMs = 0L
+        @Volatile private var burstStartedAtMs = 0L
+        @Volatile private var cooldownUntilMs = 0L
+        @Volatile private var decayJob: Job? = null
+        @Volatile private var restoreJob: Job? = null
+
+        suspend fun boostAndWait(confirmed: Boolean): HighResOutcome {
+            if (!liveAi.active || _translateMode.value || !liveCameraOn) return HighResOutcome.CameraOff
+            if (isCameraThermalHigh()) {
+                camera.setLowLightBoost(false)
+                restoreAsync("thermal")
+                return HighResOutcome.ThermalBlocked
+            }
+            if (!confirmed) return HighResOutcome.NeedsConfirmation
+            opMutex.lock()
+            try {
+                val t0 = System.currentTimeMillis()
+                if (!liveAi.active || _translateMode.value || !liveCameraOn) return HighResOutcome.CameraOff
+                if (isCameraThermalHigh()) {
+                    camera.setLowLightBoost(false)
+                    dropLocked("thermal", sendRestore = true)
+                    return HighResOutcome.ThermalBlocked
+                }
+                if (!active && t0 < cooldownUntilMs) return HighResOutcome.ContinuousCapReached
+
+                if (active && appliedQuality != "VERY_LOW") {
+                    val capAt = burstStartedAtMs + MAX_CONTINUOUS_MS
+                    if (t0 >= capAt) {
+                        dropLocked("continuous-cap", sendRestore = true)
+                        cooldownUntilMs = System.currentTimeMillis() + COOLDOWN_MS
+                        return HighResOutcome.ContinuousCapReached
+                    }
+                    holdUntilMs = minOf(t0 + HOLD_MS, capAt)
+                    scheduleDecayLocked()
+                    val cur = runCatching { liveFrame() }.getOrNull()
+                    if (cur != null && jpegLongSide(cur) >= minLongFor(appliedQuality)) {
+                        activeLiveSession?.requestImmediateFrameSend()
+                        val (side, qual) = encodeTarget(cur)
+                        return HighResOutcome.Ready(appliedQuality, toModelJpeg(cur, maxSide = side, quality = qual) ?: cur, reused = true)
+                    }
+                }
+
+                val baseline = runCatching { liveFrame() }.getOrNull()
+                val baselineLong = baseline?.let { jpegLongSide(it) } ?: 0
+
+                val targetQ = runCatching { camera.setHighResBoost(true) }.getOrDefault("VERY_LOW")
+                if (targetQ == "VERY_LOW") return HighResOutcome.TimedOut(targetQ)
+                appliedQuality = targetQ
+                active = true
+                burstStartedAtMs = if (burstStartedAtMs > 0L) burstStartedAtMs else t0
+                holdUntilMs = minOf(t0 + HOLD_MS, burstStartedAtMs + MAX_CONTINUOUS_MS)
+                scheduleDecayLocked()
+
+                val minLong = minLongFor(targetQ)
+                val deadline = System.currentTimeMillis() + WAIT_FRAME_MS
+                while (System.currentTimeMillis() < deadline) {
+                    if (!liveAi.active || _translateMode.value || !liveCameraOn) {
+                        resetLocalOnly()
+                        return HighResOutcome.CameraOff
+                    }
+                    if (isCameraThermalHigh()) {
+                        camera.setLowLightBoost(false)
+                        dropLocked("thermal", sendRestore = true)
+                        return HighResOutcome.ThermalBlocked
+                    }
+                    val cand = runCatching { liveFrame() }.getOrNull()
+                    if (cand != null) {
+                        val longSide = jpegLongSide(cand)
+                        if (longSide >= minLong) {
+                            val isFresh = baseline == null || baselineLong < minLong || !cand.contentEquals(baseline)
+                            if (isFresh) {
+                                activeLiveSession?.requestImmediateFrameSend()
+                                val (side, qual) = encodeTarget(cand)
+                                say("Live AI high-res frame ready: ${longSide}px ($targetQ)")
+                                return HighResOutcome.Ready(targetQ, toModelJpeg(cand, maxSide = side, quality = qual) ?: cand, reused = false)
+                            }
+                        }
+                    }
+                    delay(POLL_MS)
+                }
+                return HighResOutcome.TimedOut(targetQ)
+            } finally {
+                opMutex.unlock()
+            }
+        }
+
+        fun restoreAsync(reason: String) {
+            if (!active && appliedQuality == "VERY_LOW") return
+            if (restoreJob?.isActive == true) return
+            restoreJob = scope.launch {
+                opMutex.lock()
+                try {
+                    dropLocked(reason, sendRestore = true)
+                } finally {
+                    opMutex.unlock()
+                }
+            }
+        }
+
+        fun resetLocalOnly() {
+            decayJob?.cancel()
+            decayJob = null
+            restoreJob?.cancel()
+            restoreJob = null
+            active = false
+            appliedQuality = "VERY_LOW"
+            burstStartedAtMs = 0L
+            holdUntilMs = 0L
+            camera.resetQualityBoost()
+        }
+
+        private fun scheduleDecayLocked() {
+            decayJob?.cancel()
+            decayJob = scope.launch {
+                while (true) {
+                    val wait = holdUntilMs - System.currentTimeMillis()
+                    if (wait <= 0L) break
+                    delay(minOf(wait, 1_000L))
+                }
+                opMutex.lock()
+                try {
+                    if (active && System.currentTimeMillis() >= holdUntilMs) {
+                        dropLocked("idle-timeout", sendRestore = true)
+                    }
+                } finally {
+                    opMutex.unlock()
+                }
+            }
+        }
+
+        private suspend fun dropLocked(reason: String, sendRestore: Boolean) {
+            decayJob?.cancel()
+            decayJob = null
+            if (!active && appliedQuality == "VERY_LOW") return
+            active = false
+            burstStartedAtMs = 0L
+            holdUntilMs = 0L
+            appliedQuality = "VERY_LOW"
+            if (sendRestore && liveAi.active && liveCameraOn) {
+                runCatching { camera.setHighResBoost(false) }
+                say("Live AI high-res restored to 360p ($reason)")
+            }
+        }
+
+        private fun minLongFor(q: String): Int = when (q) {
+            "HIGH" -> 1100
+            "MEDIUM" -> 800
+            else -> 600
+        }
+
+        private fun encodeTarget(raw: ByteArray): Pair<Int, Int> {
+            val longSide = jpegLongSide(raw)
+            return when {
+                longSide >= 1100 -> 1280 to 85
+                longSide >= 800 -> 896 to 80
+                else -> 640 to 75
+            }
+        }
+
+        private val HOLD_MS = 15_000L
+        private val MAX_CONTINUOUS_MS = 45_000L
+        private val COOLDOWN_MS = 5_000L
+        private val WAIT_FRAME_MS = 3_500L
+        private val POLL_MS = 120L
+    }
+
+    private val liveHighResCtrl by lazy { LiveHighResController() }
+
     private fun resetLiveCameraState() {
+        liveHighResCtrl.resetLocalOnly()
         liveCameraEpoch.incrementAndGet()
         liveCameraOn = false
         liveCameraJob?.cancel()
@@ -866,14 +1057,14 @@ class Assistant(
         }
         runCatching { liveFrame() }.getOrNull()?.let { frame ->
             say("Live AI photo: grabbed live Wi-Fi frame (${frame.size / 1000} KB)")
-            return toModelJpeg(frame, maxSide = 512, quality = 70) ?: frame
+            return toModelJpeg(frame, maxSide = 1280, quality = 85) ?: frame
         }
         if (liveCameraOn) {
             val waitUntil = System.currentTimeMillis() + 15_000L
             while (liveCameraOn && liveAi.active && System.currentTimeMillis() < waitUntil) {
                 runCatching { liveFrame() }.getOrNull()?.let { frame ->
                     say("Live AI photo: waited for live Wi-Fi frame (${frame.size / 1000} KB)")
-                    return toModelJpeg(frame, maxSide = 512, quality = 70) ?: frame
+                    return toModelJpeg(frame, maxSide = 1280, quality = 85) ?: frame
                 }
                 delay(250L)
             }
@@ -883,7 +1074,7 @@ class Assistant(
         if (inFlight != null && !inFlight.image.isCompleted) {
             say("Live AI photo: reusing in-flight ev73 req=${inFlight.interaction}")
             val reused = withTimeoutOrNull(ev73WaitMs) { inFlight.image.await() }
-            if (reused != null) return toModelJpeg(reused, maxSide = 512, quality = 70) ?: reused
+            if (reused != null) return toModelJpeg(reused, maxSide = 1280, quality = 85) ?: reused
         }
         val l = link
         val m0 = l?.m0
@@ -907,7 +1098,7 @@ class Assistant(
                     say("Live AI photo: ev73 req=$interaction airId=${airId.ifEmpty { "empty" }} ks=$killswitch")
                     val image = withTimeoutOrNull(ev73WaitMs) { waiting.image.await() }
                     if (image != null) {
-                        return toModelJpeg(image, maxSide = 512, quality = 70) ?: image
+                        return toModelJpeg(image, maxSide = 1280, quality = 85) ?: image
                     }
                     say(
                         "Live AI photo: ev73 missed in ${ev73WaitMs}ms " +
@@ -924,7 +1115,7 @@ class Assistant(
             if (!liveAi.active) return null
             runCatching { liveFrame() }.getOrNull()?.let { frame ->
                 say("Live AI photo: grabbed live Wi-Fi frame (${frame.size / 1000} KB)")
-                return toModelJpeg(frame, maxSide = 512, quality = 70) ?: frame
+                return toModelJpeg(frame, maxSide = 1280, quality = 85) ?: frame
             }
             if (liveCameraOn) {
                 say("Live AI photo: skipping one-shot fallback (live camera stream is already active/recovering)")
@@ -957,7 +1148,7 @@ class Assistant(
                 }
                 captured?.let { frame ->
                     say("Live AI photo: captured one-shot Wi-Fi frame (${frame.size / 1000} KB)")
-                    return toModelJpeg(frame, maxSide = 512, quality = 70) ?: frame
+                    return toModelJpeg(frame, maxSide = 1280, quality = 85) ?: frame
                 }
                 if (err != null) lastCameraFailAtMs = System.currentTimeMillis()
                 say("Live AI photo: one-shot capture failed (${err ?: "CANCELLED"})")
@@ -3955,17 +4146,70 @@ class Assistant(
         } else {
             "Camera is off."
         }
-        val toolset = brain.liveTools(locale, note, hasCamera = hasCamera, capturePhoto = capturePhoto, cameraAction = cameraAction)
+        val setCameraResolution: (suspend (String, Boolean) -> LiveToolOutcome)? = if (hasCamera) {
+            { action, confirmed ->
+                when (action) {
+                    "normal", "low", "reset", "360p" -> {
+                        liveHighResCtrl.restoreAsync("tool-normal")
+                        LiveToolOutcome(ToolResult("Camera resolution restored to 360p.", false), null, emptyList(), emptyList())
+                    }
+                    else -> when (val res = liveHighResCtrl.boostAndWait(confirmed)) {
+                        is HighResOutcome.Ready -> {
+                            val label = if (res.quality == "HIGH") "720p" else "504p"
+                            val noteMsg = if (res.reused) {
+                                "Camera is already at $label (auto-resets to 360p after 15s idle). Read the attached fresh $label frame now. If still unreadable, do NOT ask to boost again; advise moving closer or taking a photo."
+                            } else {
+                                "Camera raised to $label (auto-resets to 360p after 15s idle). Read the attached fresh $label frame carefully."
+                            }
+                            LiveToolOutcome(ToolResult(noteMsg, false), res.jpeg, emptyList(), emptyList())
+                        }
+                        HighResOutcome.NeedsConfirmation ->
+                            LiveToolOutcome(
+                                ToolResult("NEEDS_CONFIRMATION: Do NOT guess blurry text. Ask briefly: '글씨가 잘 안 보여요. 720p로 올려서 볼까요?' Call set_camera_resolution(action='boost', confirmed=true) only after the wearer agrees.", false),
+                                null, emptyList(), emptyList(),
+                            )
+                        HighResOutcome.ThermalBlocked ->
+                            LiveToolOutcome(
+                                ToolResult("Glasses are warm, so resolution cannot be raised right now. Advise holding closer instead.", true),
+                                null, emptyList(), emptyList(),
+                            )
+                        HighResOutcome.ContinuousCapReached ->
+                            LiveToolOutcome(
+                                ToolResult("High resolution hit its 45s continuous limit and reset to 360p. Ask the wearer to wait a few seconds or move closer.", true),
+                                null, emptyList(), emptyList(),
+                            )
+                        HighResOutcome.CameraOff ->
+                            LiveToolOutcome(
+                                ToolResult("Live camera is not active right now.", true),
+                                null, emptyList(), emptyList(),
+                            )
+                        is HighResOutcome.TimedOut ->
+                            LiveToolOutcome(
+                                ToolResult("Switching to higher resolution timed out before a fresh frame arrived. Ask the wearer to hold still briefly and try once more.", true),
+                                null, emptyList(), emptyList(),
+                            )
+                    }
+                }
+            }
+        } else null
+        val toolset = brain.liveTools(locale, note, hasCamera = hasCamera, capturePhoto = capturePhoto, cameraAction = cameraAction, setCameraResolution = setCameraResolution)
         val livePlayout = LiveAudioPlayout()
         val gatedFrame: suspend () -> ByteArray? = {
             if (liveAi.active && !_translateMode.value && liveCameraOn) {
                 runCatching { liveFrame() }.getOrNull()?.let { raw ->
-                    val thermalHigh = latestCameraThermal in setOf("MODERATE", "WARNING", "ELEVATED", "SEVERE", "CRITICAL")
+                    val thermalHigh = isCameraThermalHigh()
                     val lowLight = activeLiveSession?.isLowLightBoostActive == true
-                    if (thermalHigh && lowLight) camera.setLowLightBoost(false)
-                    val boost = !thermalHigh && lowLight
-                    val side = if (boost) 896 else 512
-                    val qual = if (boost) 82 else 60
+                    if (thermalHigh) {
+                        if (lowLight) camera.setLowLightBoost(false)
+                        liveHighResCtrl.restoreAsync("thermal")
+                    }
+                    val rawLong = jpegLongSide(raw)
+                    val (side, qual) = when {
+                        thermalHigh -> 640 to 68
+                        rawLong >= 1100 -> 1280 to 85
+                        rawLong >= 800 -> 896 to 80
+                        else -> 640 to 75
+                    }
                     toModelJpeg(raw, maxSide = side, quality = qual) ?: raw
                 }
             } else {
