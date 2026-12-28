@@ -434,6 +434,14 @@ object LocalTtsManager {
         }
     }
 
+    @Volatile var lastObservedRtf: Float = 0f
+        internal set
+    @Volatile var lastObservedRtfAtMs: Long = 0L
+        internal set
+
+    internal fun isCpuThrottled(nowMs: Long = System.currentTimeMillis()): Boolean =
+        lastObservedRtf >= 1.15f && (nowMs - lastObservedRtfAtMs) in 0..120_000L
+
     private val pcmCache = object : java.util.LinkedHashMap<String, SpeechPcm>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SpeechPcm>?): Boolean = size > 24
     }
@@ -470,7 +478,20 @@ object LocalTtsManager {
         val safePitch = pitchMultiplier.coerceIn(0.88f, 1.12f)
         val baseSpeed = (pack.defaultSpeed * speedMultiplier).coerceIn(0.75f, 1.65f)
         val effectiveSpeed = (baseSpeed / safePitch).coerceIn(0.68f, 1.75f)
-        val effectiveSteps = if (numStepsOverride in 3..12) numStepsOverride else pack.defaultNumSteps
+        val requestedSteps = if (numStepsOverride in 3..12) numStepsOverride else pack.defaultNumSteps
+        val pm = context.applicationContext.getSystemService(android.os.PowerManager::class.java)
+        val screenOff = pm != null && !pm.isInteractive
+        val powerSave = pm?.isPowerSaveMode == true
+        val recentSlow = lastObservedRtf >= 0.90f && (System.currentTimeMillis() - lastObservedRtfAtMs) in 0..300_000L
+        val effectiveSteps = if (allowFallback && pack.arch == LocalTtsArch.SUPERTONIC && requestedSteps > 3) {
+            when {
+                powerSave || recentSlow || (screenOff && cleanText.length >= 34) -> 3
+                screenOff -> minOf(requestedSteps, 4)
+                else -> requestedSteps
+            }
+        } else {
+            requestedSteps
+        }
         val cacheKey = "${pack.id}:${pack.defaultLang}:$baseSpeed:$safePitch:$effectiveSteps:${voiceId.trim().ifEmpty { "0" }}:$cleanText"
         if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] }?.let {
             val hitStats = "cache=hit pack=${pack.id} steps=$effectiveSteps len=${cleanText.length}"
@@ -481,6 +502,13 @@ object LocalTtsManager {
         return withContext(Dispatchers.Default) {
             engineMutex.withLock {
                 coroutineContext.ensureActive()
+                val wakeLock = runCatching {
+                    pm?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "visor:localtts")?.apply {
+                        setReferenceCounted(false)
+                        acquire(25_000L)
+                    }
+                }.getOrNull()
+                try {
                 val waitDoneMs = System.currentTimeMillis()
                 val wasLoadedId = loadedPackId
                 val loadStartMs = System.currentTimeMillis()
@@ -537,11 +565,18 @@ object LocalTtsManager {
                 val rate = audio.sampleRate.takeIf { it > 0 } ?: 44_100
                 val durMs = (samples.size * 1000L) / rate
                 val rtf = if (durMs > 0L) genMs.toFloat() / durMs.toFloat() else 0f
-                val statsWithRtf = "$lastSynthStats durMs=$durMs rtf=${String.format(Locale.US, "%.2f", rtf)}"
+                if (durMs >= 700L) {
+                    lastObservedRtf = rtf
+                    lastObservedRtfAtMs = System.currentTimeMillis()
+                }
+                val statsWithRtf = "$lastSynthStats scrOff=$screenOff durMs=$durMs rtf=${String.format(Locale.US, "%.2f", rtf)}"
                 lastSynthStats = statsWithRtf
                 val (cleaned, gainStats) = removeBoomAndNormalize(applyPitchShift(samples, safePitch), rate)
                 SpeechPcm(applySoftTail(floatToPcm16(cleaned), rate), rate, gainStats = gainStats, synthStats = statsWithRtf).also { pcm ->
                     if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] = pcm }
+                }
+                } finally {
+                    runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
                 }
             }
         }

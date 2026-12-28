@@ -1015,7 +1015,7 @@ class Brain(
                 val reqBody = when (thinkingMode) {
                     "NONE" -> withoutThinking(baseBody)
                     "LOW" -> withThinkingFor(baseBody, effectiveModel, preferLowOnly = true)
-                    else -> withThinkingFor(baseBody, effectiveModel, preferLowOnly = false)
+                    else -> withThinkingFor(baseBody, effectiveModel, preferLowOnly = effectiveModel.contains("3.8", ignoreCase = true))
                 }
                 lastUsedThinkingLevel = reqBody.optJSONObject("generationConfig")
                     ?.optJSONObject("thinkingConfig")

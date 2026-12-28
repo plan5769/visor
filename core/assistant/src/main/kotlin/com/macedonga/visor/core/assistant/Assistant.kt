@@ -6166,7 +6166,7 @@ class Assistant(
                 return null
             }
             if (tail.isNotEmpty()) {
-                for (tc in splitSpeechChunks(tail, maxLen = if (cfg.tts == TtsPath.LOCAL) 90 else 65, splitFirst = false)) {
+                for (tc in splitSpeechChunks(tail, maxLen = if (cfg.tts == TtsPath.LOCAL) 45 else 65, splitFirst = false)) {
                     curIn.trySend(tc)
                 }
             }
@@ -6202,7 +6202,7 @@ class Assistant(
             val (ok, tail) = computeTail(finalText, queuedStr, allowAnchorFallback = false)
             if (!ok) { cancel(); return null }
             if (tail.isNotEmpty()) {
-                for (tc in splitSpeechChunks(tail, maxLen = if (cfg.tts == TtsPath.LOCAL) 90 else 65, splitFirst = false)) inCh.trySend(tc)
+                for (tc in splitSpeechChunks(tail, maxLen = if (cfg.tts == TtsPath.LOCAL) 45 else 65, splitFirst = false)) inCh.trySend(tc)
             }
             inCh.close()
             return outCh to job
@@ -6261,6 +6261,13 @@ class Assistant(
                 LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, chunk, speedMultiplier = c.localTtsSpeed, numStepsOverride = c.localTtsNumSteps, pitchMultiplier = c.localTtsPitch)
             }
         }
+        if (LocalTtsManager.isCpuThrottled()) {
+            val spd = c.localTtsSpeed.coerceIn(0.85f, 1.25f)
+            synthesizeEdgeOrLocalFallback(chunk, speed = spd, localSpeed = spd)?.let { fb ->
+                say("Speech: local TTS throttled (rtf=${String.format(Locale.US, "%.2f", LocalTtsManager.lastObservedRtf)}); switched chunk (${chunk.length} chars) to Edge TTS")
+                return fb
+            }
+        }
         return LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, chunk, speedMultiplier = c.localTtsSpeed, numStepsOverride = c.localTtsNumSteps, pitchMultiplier = c.localTtsPitch)
     }
 
@@ -6286,7 +6293,7 @@ class Assistant(
             producer = specReady.second
             chunkCountLabel = "sse-spec"
         } else {
-            val chunks = splitSpeechChunks(text, maxLen = if (c.tts == TtsPath.LOCAL) 90 else 65, splitFirst = (c.tts != TtsPath.LOCAL))
+            val chunks = splitSpeechChunks(text, maxLen = if (c.tts == TtsPath.LOCAL) 45 else 65, splitFirst = (c.tts != TtsPath.LOCAL))
             if (chunks.isEmpty()) return 0L
             chunkCountLabel = "${chunks.size} chunks"
             pcmChannel = Channel(Channel.UNLIMITED)

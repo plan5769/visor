@@ -153,7 +153,7 @@ suspend fun headsetListen(context: Context, address: String?, onPcm: (ShortArray
             while (read >= 0) {
                 ensureActive()
                 read = rec.read(chunk, 0, chunk.size)
-                val onGlasses = rec.routedDevice?.isHeadset() == true
+                val onGlasses = rec.routedDevice.isGlasses(glasses, address)
                 // Another user of the call mic, such as a call, can take the route: ask for it back now and then.
                 val now = System.currentTimeMillis()
                 if (!onGlasses && now - checked > ROUTE_CHECK_MS) {

@@ -139,7 +139,7 @@ internal class LiveModelSession(
     private var offlineEars: GlassesEars? = null
     @Volatile private var offlineEmittedPrefix: String = ""
     @Volatile private var offlinePartialJob: Job? = null
-    private val uplinkVad = VoiceActivityGate(sampleRate = 16_000, hangoverMs = if (isTranslateSession) 220L else 280L)
+    private val uplinkVad = VoiceActivityGate(sampleRate = 16_000, hangoverMs = if (isTranslateSession) 450L else 650L)
     private val vadPreroll = ArrayDeque<ShortArray>()
     private var vadPrerollSamples = 0
     @Volatile private var lastUplinkSendAtMs: Long = 0L
@@ -654,7 +654,7 @@ internal class LiveModelSession(
                 }
                 vadPrerollSamples = 0
             }
-            val toFeed = if (speechHit) uplinkVad.boostIfQuiet(samples, true) else samples
+            val toFeed = if (speechActive) uplinkVad.boostIfQuiet(samples, true) else samples
             val resampled = micResampler.push(toFeed)
             if (resampled.isNotEmpty()) micStaging += pcmToBytes(resampled)
             if (micStaging.isEmpty() || (!needKeepalive && micStaging.size < minSendBytes)) return@synchronized null

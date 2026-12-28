@@ -494,13 +494,14 @@ internal class LiveAi(
         } else emptyList()
         val glassesDev = btList.firstOrNull { d ->
             val n = d.productName.toString().lowercase()
-            "meta" in n || "ray-ban" in n || "rayban" in n || "oakley" in n || "zebra" in n || "display" in n
-        } ?: btList.firstOrNull()
+            "meta" in n || "ray-ban" in n || "rayban" in n || "oakley" in n ||
+                "zebra" in n || "display" in n || "skyler" in n || "wayfarer" in n || "headliner" in n
+        }
 
         if (allowBt && glassesDev == null) {
             val allDevs = am?.availableCommunicationDevices.orEmpty()
                 .joinToString { "${it.type}:${it.productName}" }
-            host.note("Live AI mic: no BT headset device available (devs=[$allDevs]); using fallback")
+            host.note("Live AI mic: no glasses BT headset matched (devs=[$allDevs]); skipping non-glasses HFP")
             return MIC_FALLBACK_PHONE
         }
 
