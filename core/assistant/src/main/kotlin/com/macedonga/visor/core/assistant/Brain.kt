@@ -538,15 +538,23 @@ class Brain(
         }
         val c = config()
         val liveMemoNames = setOf("save_memo", "list_memos", "search_memos", "delete_memo")
+        val liveOciNames = liveMemoNames + "manage_schedule"
         val box = kotlinx.coroutines.withTimeoutOrNull(1_500L) {
-            runCatching { hub.toolbox { _, t -> t.name in liveMemoNames } }.getOrNull()
+            try {
+                hub.toolbox { _, t -> t.name in liveOciNames }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Toolbox(emptyList(), "")
+            }
         } ?: Toolbox(emptyList(), "")
         val apps = emptyList<AppTool>()
         val described = null
         val seed = Turn(box, glasses = described, capturePhoto = capturePhoto, cameraAction = cameraAction, apps = apps)
         val allowedLiveTools = setOf(PHOTO_TOOL, "take_photo", "record_video", "record_hyperlapse", "stop_recording", "weather", "location", "get_route", "start_navigation", "navigation_status", "stop_navigation", "media_control", "play_media", "now_playing", "phone_status", "calendar")
-        val allSpecs = specs(c, seed).filter { (name, _, _) -> name in allowedLiveTools || box.find(name)?.tool?.name in liveMemoNames }
+        val allSpecs = specs(c, seed).filter { (name, _, _) -> name in allowedLiveTools || box.find(name)?.tool?.name in liveOciNames }
         val hasSaveMemo = allSpecs.any { box.find(it.first)?.tool?.name == "save_memo" }
+        val manageScheduleTool = allSpecs.firstOrNull { box.find(it.first)?.tool?.name == "manage_schedule" }?.first
         val replyLang = if (locale.language == "ko") "Korean" else locale.getDisplayLanguage(Locale.ENGLISH).ifBlank { "Korean" }
         val system = "You are Visor on smart glasses. Reply in $replyLang in 1-2 short spoken sentences unless asked for detail. " +
             "Now: ${ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ENGLISH))}. " +
@@ -559,6 +567,7 @@ class Brain(
             "Use calendar for today's or upcoming schedule, play_media to start a specific song/artist/podcast (media_control only pauses/resumes/skips), now_playing for the current track, and phone_status for phone battery, charging, network, or ringer/DND state. " +
             (if (checkPrice != null) "When asked for a product's price, lowest price, price comparison, or used/market rate (e.g. '이거 얼마야', '최저가 얼마', '중고 시세'), FIRST confirm the exact product name, model number, and capacity/option (use the confirm-gated 720p -> ev73 flow if blurry), then call check_price(query=..., kind='retail'|'used'|'market') silently before answering. Summarize concisely, note shipping/option/coupon variation, and never invent ungrounded numbers. " else "") +
             (if (clockAction != null) "When asked to set a timer (e.g. '3분 타이머'), set an alarm (e.g. '내일 7시 알람'), or open timers/alarms, call clock(action='set_timer'|'set_alarm'|'show_timers'|'show_alarms', ...) immediately and never claim it is set without calling the tool. " else "") +
+            (if (manageScheduleTool != null) "For persistent OCI alarms and schedules with Telegram reminders (list, add, toggle ON/OFF or done, delete — e.g. '내 일정 목록', '알람 삭제', '스케줄 등록'), call $manageScheduleTool(action='list'|'add_alarm'|'toggle_alarm'|'delete_alarm'|'add_schedule'|'toggle_schedule'|'delete_schedule', ...). For toggle/delete, call action='list' first to confirm the exact id if unknown. Use clock for immediate phone timers/ringing alarms, calendar for reading phone calendars, and $manageScheduleTool for OCI alarms/schedules with reminders. " else "") +
             "Never repeat generic greetings, speak unprompted fillers when no clear question was asked, or invent unrelated topics. If a question is unclear, briefly ask the wearer to repeat. " +
             (if (note.isNotBlank()) note.take(260) else "")
         val openAi = JSONArray()
