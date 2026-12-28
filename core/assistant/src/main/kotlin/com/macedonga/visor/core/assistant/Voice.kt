@@ -381,19 +381,29 @@ internal fun parseWav(bytes: ByteArray): SpeechPcm {
 /** [pcm] on this phone's own speaker, until it has played. */
 suspend fun playAloud(pcm: SpeechPcm) {
     check(pcm.samples.isNotEmpty()) { "the speech is empty" }
+    val rate = pcm.rate.takeIf { it > 0 } ?: 44_100
+    val tailFrames = rate * 600 / 1000
+    val padded = pcm.samples.copyOf(pcm.samples.size + tailFrames)
     val track = AudioTrack.Builder()
         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
         .setAudioFormat(
-            AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(pcm.rate)
+            AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate)
                 .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build(),
         )
         .setTransferMode(AudioTrack.MODE_STATIC)
-        .setBufferSizeInBytes(pcm.samples.size * 2)
+        .setBufferSizeInBytes(padded.size * 2)
         .build()
     try {
-        track.write(pcm.samples, 0, pcm.samples.size)
+        val written = track.write(padded, 0, padded.size)
+        val totalFrames = if (written > 0) written else padded.size
         track.play()
-        delay(pcm.samples.size * 1000L / pcm.rate + 300)
+        val deadlineMs = System.currentTimeMillis() + (totalFrames * 1000L / rate) + 1_200L
+        while (System.currentTimeMillis() < deadlineMs) {
+            val played = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+            if (played >= totalFrames.toLong()) break
+            delay(40L)
+        }
+        delay(250L)
     } finally {
         runCatching { track.stop() }
         track.release()

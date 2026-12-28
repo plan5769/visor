@@ -481,20 +481,7 @@ object LocalTtsManager {
         val requestedSteps = if (numStepsOverride in 3..12) numStepsOverride else pack.defaultNumSteps
         val pm = runCatching { context.applicationContext.getSystemService(android.os.PowerManager::class.java) }.getOrNull()
         val screenOff = pm != null && !pm.isInteractive
-        val powerSave = pm?.isPowerSaveMode == true
-        val rtfAgeMs = System.currentTimeMillis() - lastObservedRtfAtMs
-        val recentVerySlow = lastObservedRtf >= 1.05f && rtfAgeMs in 0..300_000L
-        val recentSlow = lastObservedRtf >= 0.72f && rtfAgeMs in 0..300_000L
-        val effectiveSteps = if (allowFallback && pack.arch == LocalTtsArch.SUPERTONIC && requestedSteps > 3) {
-            when {
-                isContinuation -> 3
-                powerSave || recentVerySlow || (screenOff && cleanText.length >= 34) -> 3
-                screenOff || recentSlow || cleanText.length >= 40 -> minOf(requestedSteps, 4)
-                else -> requestedSteps
-            }
-        } else {
-            requestedSteps
-        }
+        val effectiveSteps = requestedSteps
         val cacheKey = "${pack.id}:${pack.defaultLang}:$baseSpeed:$safePitch:$effectiveSteps:${voiceId.trim().ifEmpty { "0" }}:$cleanText"
         if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] }?.let {
             val hitStats = "cache=hit pack=${pack.id} steps=$effectiveSteps len=${cleanText.length}"
@@ -511,17 +498,7 @@ object LocalTtsManager {
                         acquire(25_000L)
                     }
                 }.getOrNull()
-                val tid = runCatching { android.os.Process.myTid() }.getOrDefault(0)
-                val prevPrio = if (tid != 0) runCatching { android.os.Process.getThreadPriority(tid) }.getOrDefault(0) else 0
-                val boostedPrio = runCatching {
-                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
-                    true
-                }.getOrElse {
-                    runCatching {
-                        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
-                        true
-                    }.getOrDefault(false)
-                }
+                val boostedPrio = false
                 try {
                 val waitDoneMs = System.currentTimeMillis()
                 val wasLoadedId = loadedPackId
@@ -590,9 +567,6 @@ object LocalTtsManager {
                     if (cleanText.length <= 64) synchronized(pcmCache) { pcmCache[cacheKey] = pcm }
                 }
                 } finally {
-                    if (boostedPrio) {
-                        runCatching { android.os.Process.setThreadPriority(prevPrio) }
-                    }
                     runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
                 }
             }
