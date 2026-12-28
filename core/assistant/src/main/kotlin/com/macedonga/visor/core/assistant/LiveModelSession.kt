@@ -717,6 +717,8 @@ internal class LiveModelSession(
         scope.cancel()
     }
 
+    private val wsGen = AtomicInteger(0)
+
     private fun connect(resuming: Boolean) {
         if (closed.get()) return
         if (resuming) {
@@ -735,14 +737,18 @@ internal class LiveModelSession(
             }
         }.build()
         playout.note("Live AI: connecting to ${provider.title.ifEmpty { "server" }} ($model)")
-        ws = client.newWebSocket(req, Listener())
+        val gen = wsGen.incrementAndGet()
+        val prevWs = ws
+        ws = null
+        if (prevWs != null) runCatching { prevWs.cancel() }
+        ws = client.newWebSocket(req, Listener(gen))
     }
 
-    private inner class Listener : WebSocketListener() {
+    private inner class Listener(private val gen: Int) : WebSocketListener() {
         private var updateSent = false
 
         override fun onOpen(webSocket: WebSocket, response: Response) {
-            if (closed.get()) return
+            if (closed.get() || gen != wsGen.get()) return
             when (protocol) {
                 LiveProtocol.GEMINI -> sendGeminiSetup(webSocket)
                 LiveProtocol.OPENAI_GPT_LIVE -> sendGptLiveStart(webSocket)
@@ -759,10 +765,16 @@ internal class LiveModelSession(
             }
         }
 
-        override fun onMessage(webSocket: WebSocket, text: String) = handleMessage(webSocket, text) { updateSent = true }
+        override fun onMessage(webSocket: WebSocket, text: String) {
+            if (gen != wsGen.get()) return
+            handleMessage(webSocket, text) { updateSent = true }
+        }
 
         // Gemini BidiGenerateContent delivers UTF-8 JSON inside binary WebSocket frames.
-        override fun onMessage(webSocket: WebSocket, bytes: ByteString) = handleMessage(webSocket, bytes.utf8()) { updateSent = true }
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            if (gen != wsGen.get()) return
+            handleMessage(webSocket, bytes.utf8()) { updateSent = true }
+        }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
             runCatching { webSocket.close(code, null) }

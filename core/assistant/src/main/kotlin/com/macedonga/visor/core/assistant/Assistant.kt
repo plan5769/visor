@@ -5332,6 +5332,7 @@ class Assistant(
 
         override fun pushAudio(turnId: String, samples: ShortArray, rate: Int, question: String, answer: String) {
             if (!turnId.startsWith("cue-") && store.config.value.diagWavEnabled) recordRxPcm(samples, rate)
+            var reopenedMsg: String? = null
             val burst = synchronized(lock) {
                 val cur = activeBurst
                 if (turnId.startsWith("cue-") && cur != null && !cur.closing && !cur.turnId.startsWith("cue-") && !cur.interrupted) {
@@ -5354,6 +5355,9 @@ class Assistant(
                         prev.chunks.close()
                     }
                     val sub = if (openedTurns.add(turnId)) turnId else UUID.randomUUID().toString()
+                    if (sub != turnId) {
+                        reopenedMsg = "Live AI diag: reopened burst turnId=$turnId sub=$sub prevClosing=${cur?.closing} prevInt=${cur?.interrupted}"
+                    }
                     val prev = cur ?: lastBurst
                     AudioBurst(sub, turnId, rate, question, answer, prev?.done).also {
                         activeBurst = it
@@ -5362,6 +5366,7 @@ class Assistant(
                     }
                 }
             } ?: return
+            reopenedMsg?.let(::say)
             burst.chunks.trySend(samples)
         }
 
@@ -6047,7 +6052,15 @@ class Assistant(
             say("A file of ${bytes.size / 1000} KB from $from is not an image I can read: ${hex(bytes)}")
             return false
         }
-        if (waiting.image.complete(jpeg)) say("Got the photo from $from, ${bytes.size / 1000} KB")
+        if (waiting.image.complete(jpeg)) {
+            val rawOpts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            val encOpts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            runCatching { android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, rawOpts) }
+            runCatching { android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, encOpts) }
+            val rawFmt = rawOpts.outMimeType?.substringAfter("/") ?: "?"
+            val sig = bytes.take(12).joinToString("") { "%02x".format(it) }
+            say("Got the photo from $from, ${bytes.size / 1000} KB (raw=${rawOpts.outWidth}x${rawOpts.outHeight} $rawFmt ${bytes.size}B sig=$sig -> enc=${encOpts.outWidth}x${encOpts.outHeight} ${jpeg.size}B)")
+        }
         return true
     }
 
