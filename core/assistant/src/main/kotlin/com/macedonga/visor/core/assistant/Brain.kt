@@ -217,6 +217,10 @@ class Brain(
             return@withContext Reply(text, turn.remembered, turn.actions, !result.isError)
         }
         val baseCfg = config()
+        if (NavigationEngine.currentState().active && NavigationEngine.isStopNavigationCommand(localQuestion)) {
+            val (msg, _) = NavigationEngine.stopGuidance("voice")
+            return@withContext Reply(msg, actions = listOf(ToolAction("Nav", "길안내 종료", true, kind = "stop_navigation")), ends = true)
+        }
         if (isActiveModelQuery(localQuestion)) {
             val summary = describeActiveModel(baseCfg, includeRemoteOci = true, spoken = audience == Audience.GLASSES)
             return@withContext Reply(summary, actions = listOf(ToolAction("Visor", "현재 모델 확인", true)))

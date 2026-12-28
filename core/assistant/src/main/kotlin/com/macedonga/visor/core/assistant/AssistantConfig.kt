@@ -657,6 +657,8 @@ class AssistantConfigStore(context: Context) {
             .putFloat("edge_tts_pitch", next.edgeTtsPitch.coerceIn(0.85f, 1.15f))
             .putString("phrase_base_url", next.phraseBaseUrl)
             .putString("phrase_api_key", next.phraseApiKey)
+            .putString("kakao_rest_api_key", next.kakaoRestApiKey)
+            .putString("google_maps_api_key", next.googleMapsApiKey)
             .putString("phrase_model", next.phraseModel)
             .putBoolean("quiet_after_actions", next.quietAfterActions)
             .putString("speech_language", next.speechLanguage)
@@ -776,6 +778,8 @@ class AssistantConfigStore(context: Context) {
             edgeTtsPitch = prefs.getFloat("edge_tts_pitch", d.edgeTtsPitch).coerceIn(0.85f, 1.15f),
             phraseBaseUrl = prefs.getString("phrase_base_url", d.phraseBaseUrl).orEmpty(),
             phraseApiKey = prefs.getString("phrase_api_key", d.phraseApiKey).orEmpty(),
+            kakaoRestApiKey = prefs.getString("kakao_rest_api_key", d.kakaoRestApiKey).orEmpty(),
+            googleMapsApiKey = prefs.getString("google_maps_api_key", d.googleMapsApiKey).orEmpty(),
             phraseModel = prefs.getString("phrase_model", d.phraseModel).orEmpty(),
             quietAfterActions = prefs.getBoolean("quiet_after_actions", d.quietAfterActions),
             speechLanguage = prefs.getString("speech_language", d.speechLanguage).orEmpty(),

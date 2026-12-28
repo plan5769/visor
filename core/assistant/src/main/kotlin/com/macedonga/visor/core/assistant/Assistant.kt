@@ -980,6 +980,12 @@ class Assistant(
     private fun handleLiveUserSpeech(text: String): Boolean {
         val cleaned = withoutWakeWord(text).trim()
         if (cleaned.isEmpty()) return false
+        if (NavigationEngine.currentState().active && NavigationEngine.isStopNavigationCommand(cleaned)) {
+            val (msg, _) = NavigationEngine.stopGuidance("live voice")
+            say("Nav voice stop (live): $msg")
+            scope.launch(Dispatchers.IO) { speakNavCue(msg) }
+            return true
+        }
         if (isSwitchToMetaCommand(cleaned)) {
             say("Live AI voice switch to Meta AI: \"$cleaned\"")
             scope.launch {
@@ -3995,6 +4001,30 @@ class Assistant(
         }.getOrNull()
     }
 
+    init {
+        NavigationEngine.bindRuntime(
+            configProvider = { store.config.value },
+            speakCue = { msg -> speakNavCue(msg) },
+            log = ::say,
+        )
+    }
+
+    private suspend fun speakNavCue(text: String) {
+        if (text.isBlank()) return
+        say("Nav cue: $text")
+        val waitUntil = System.currentTimeMillis() + 4_500L
+        while (link?.isTtsStreaming == true && System.currentTimeMillis() < waitUntil) {
+            delay(200L)
+        }
+        val session = activeLiveSession
+        if (session != null) {
+            val muteMs = (2_200L + text.length * 85L).coerceIn(2_400L, 6_000L)
+            val until = System.currentTimeMillis() + muteMs
+            if (until > session.muteInputUntilMs) session.muteInputUntilMs = until
+        }
+        speakCueMessage(text)
+    }
+
     private suspend fun speakCueMessage(text: String) {
         val c = store.config.value
         val pcm = when (c.tts) {
@@ -5738,7 +5768,11 @@ class Assistant(
         } else {
             scope.launch(Dispatchers.Default) {
                 try {
-                    for (chunk in inCh) outCh.trySend(chunk.length to runCatching { synthesizeChunkPcm(cfg, chunk, locale) })
+                    var idx = 0
+                    for (chunk in inCh) {
+                        val ci = idx++
+                        outCh.trySend(chunk.length to runCatching { synthesizeChunkPcm(cfg, chunk, locale, chunkIndex = ci) })
+                    }
                 } catch (c: CancellationException) {
                     throw c
                 } finally {
@@ -5760,26 +5794,45 @@ class Assistant(
             val openBr = s.lastIndexOf('[')
             val closeBr = s.lastIndexOf(']')
             if (openBr > closeBr && s.length < 60) return -1
-            for (i in 0 until s.length) {
-                val ch = s[i]
-                if (ch == '\n' || ch == '。' || ch == '？' || ch == '！' || ch == '?' || ch == '!') {
-                    if (i >= 3) return i + 1
-                } else if (ch == '.' && i >= 3) {
-                    val prevDigit = s[i - 1].isDigit()
-                    val nextDigit = i + 1 < s.length && s[i + 1].isDigit()
-                    if (!(prevDigit && nextDigit)) return i + 1
-                }
-            }
+            val mdMid = s.lastIndexOf("](")
+            if (mdMid >= 0 && s.indexOf(')', mdMid + 2) < 0 && s.length < 90) return -1
+            val firstEnd = KoreanTurnPolicy.findSentenceEnd(s, startFrom = 0, streaming = true)
             if (cfg.tts == TtsPath.LOCAL) {
-                // Keep Korean sentences intact for local TTS; split mid-sentence only for very long run-ons.
-                if (s.length >= 85) {
-                    val comma = s.lastIndexOf(',', startIndex = 80)
-                    if (comma in 35..80) return comma + 1
-                    val sp = s.lastIndexOf(' ', startIndex = 80)
-                    if (sp in 45..80) return sp + 1
+                if (firstEnd > 0) {
+                    val firstSub = s.substring(0, firstEnd)
+                    val firstCleanLen = cleanForSpeech(firstSub).trim().length
+                    if (firstCleanLen > 52) {
+                        val subCut = KoreanTurnPolicy.findLocalClauseCut(firstSub, minCut = 20, maxCut = 48, minRest = 10)
+                        if (subCut in 1..firstEnd) return subCut
+                        return firstEnd.coerceAtMost(s.length)
+                    }
+                    if (queuedChunkCount == 0 && firstCleanLen in 1..19) {
+                        val secondEnd = KoreanTurnPolicy.findSentenceEnd(s, startFrom = firstEnd, streaming = true)
+                        if (secondEnd > firstEnd) {
+                            val twoCleanLen = cleanForSpeech(s.substring(0, secondEnd)).trim().length
+                            if (twoCleanLen <= 54) return secondEnd.coerceAtMost(s.length)
+                            val remBudget = (52 - firstCleanLen).coerceIn(20, 44)
+                            val subCut = KoreanTurnPolicy.findLocalClauseCut(s.substring(firstEnd, secondEnd), minCut = 16, maxCut = remBudget, minRest = 10)
+                            if (subCut > 0 && firstEnd + subCut <= s.length) return firstEnd + subCut
+                            return firstEnd.coerceAtMost(s.length)
+                        }
+                        if (s.length - firstEnd >= 42) {
+                            val remBudget = (52 - firstCleanLen).coerceIn(20, 44)
+                            val subCut = KoreanTurnPolicy.findLocalClauseCut(s.substring(firstEnd), minCut = 16, maxCut = remBudget, minRest = 10)
+                            if (subCut > 0 && firstEnd + subCut <= s.length) return firstEnd + subCut
+                            return firstEnd.coerceAtMost(s.length)
+                        }
+                        return -1
+                    }
+                    return firstEnd.coerceAtMost(s.length)
+                }
+                if (s.length >= 56) {
+                    val subCut = KoreanTurnPolicy.findLocalClauseCut(s, minCut = 20, maxCut = 48, minRest = 10)
+                    if (subCut in 1..s.length) return subCut
                 }
                 return -1
             }
+            if (firstEnd > 0) return firstEnd.coerceAtMost(s.length)
             if (queuedChunkCount == 0 && s.length >= 45) {
                 val comma = s.indexOf(',')
                 if (comma in 20..48) return comma + 1
@@ -6166,7 +6219,7 @@ class Assistant(
                 return null
             }
             if (tail.isNotEmpty()) {
-                for (tc in splitSpeechChunks(tail, maxLen = if (cfg.tts == TtsPath.LOCAL) 45 else 65, splitFirst = false)) {
+                for (tc in splitSpeechChunks(tail, maxLen = if (cfg.tts == TtsPath.LOCAL) 48 else 65, splitFirst = false)) {
                     curIn.trySend(tc)
                 }
             }
@@ -6202,7 +6255,7 @@ class Assistant(
             val (ok, tail) = computeTail(finalText, queuedStr, allowAnchorFallback = false)
             if (!ok) { cancel(); return null }
             if (tail.isNotEmpty()) {
-                for (tc in splitSpeechChunks(tail, maxLen = if (cfg.tts == TtsPath.LOCAL) 45 else 65, splitFirst = false)) inCh.trySend(tc)
+                for (tc in splitSpeechChunks(tail, maxLen = if (cfg.tts == TtsPath.LOCAL) 48 else 65, splitFirst = false)) inCh.trySend(tc)
             }
             inCh.close()
             return outCh to job
@@ -6249,7 +6302,7 @@ class Assistant(
         }
     }
 
-    private suspend fun synthesizeChunkPcm(c: AssistantConfig, chunk: String, locale: Locale): SpeechPcm {
+    private suspend fun synthesizeChunkPcm(c: AssistantConfig, chunk: String, locale: Locale, chunkIndex: Int = 0): SpeechPcm {
         if (c.tts == TtsPath.EDGE) {
             return try {
                 withTimeoutOrNull(10_000L) {
@@ -6258,17 +6311,19 @@ class Assistant(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
-                LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, chunk, speedMultiplier = c.localTtsSpeed, numStepsOverride = c.localTtsNumSteps, pitchMultiplier = c.localTtsPitch)
+                LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, chunk, speedMultiplier = c.localTtsSpeed, numStepsOverride = c.localTtsNumSteps, pitchMultiplier = c.localTtsPitch, isContinuation = chunkIndex > 0)
             }
         }
-        if (LocalTtsManager.isCpuThrottled()) {
-            val spd = c.localTtsSpeed.coerceIn(0.85f, 1.25f)
-            synthesizeEdgeOrLocalFallback(chunk, speed = spd, localSpeed = spd)?.let { fb ->
-                say("Speech: local TTS throttled (rtf=${String.format(Locale.US, "%.2f", LocalTtsManager.lastObservedRtf)}); switched chunk (${chunk.length} chars) to Edge TTS")
-                return fb
-            }
-        }
-        return LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, chunk, speedMultiplier = c.localTtsSpeed, numStepsOverride = c.localTtsNumSteps, pitchMultiplier = c.localTtsPitch)
+        return LocalTtsManager.synthesize(
+            context,
+            c.localTtsModel,
+            c.localTtsVoice,
+            chunk,
+            speedMultiplier = c.localTtsSpeed,
+            numStepsOverride = c.localTtsNumSteps,
+            pitchMultiplier = c.localTtsPitch,
+            isContinuation = chunkIndex > 0,
+        )
     }
 
     private suspend fun deliverChunkedStreaming(
@@ -6293,7 +6348,7 @@ class Assistant(
             producer = specReady.second
             chunkCountLabel = "sse-spec"
         } else {
-            val chunks = splitSpeechChunks(text, maxLen = if (c.tts == TtsPath.LOCAL) 45 else 65, splitFirst = (c.tts != TtsPath.LOCAL))
+            val chunks = splitSpeechChunks(text, maxLen = if (c.tts == TtsPath.LOCAL) 48 else 65, splitFirst = (c.tts != TtsPath.LOCAL))
             if (chunks.isEmpty()) return 0L
             chunkCountLabel = "${chunks.size} chunks"
             pcmChannel = Channel(Channel.UNLIMITED)
@@ -6308,7 +6363,7 @@ class Assistant(
             } else {
                 scope.launch(Dispatchers.Default) {
                     try {
-                        for (ch in chunks) pcmChannel.trySend(ch.length to runCatching { synthesizeChunkPcm(c, ch, locale) })
+                        for ((ci, ch) in chunks.withIndex()) pcmChannel.trySend(ch.length to runCatching { synthesizeChunkPcm(c, ch, locale, chunkIndex = ci) })
                     } catch (cancel: CancellationException) { throw cancel }
                     finally { pcmChannel.close() }
                 }
@@ -6392,6 +6447,9 @@ class Assistant(
                     if (err is CancellationException) throw err
                     if (res.isFailure) { say("Speech: TTS failed on chunk ${chunkIdx + 1} (${err?.message}); finishing early"); break }
                     val pcm = res.getOrThrow()
+                    if (store.config.value.tts == TtsPath.LOCAL) {
+                        say("Speech chunk ${chunkIdx + 1}: (${pcm.synthStats}, ${pcm.gainStats})")
+                    }
                     if (pcm.rate != firstPcm.rate) { say("Speech: rate changed (${firstPcm.rate} -> ${pcm.rate}); skipping chunk ${chunkIdx + 1}"); chunkIdx++; continue }
                     if (pcm.samples.isNotEmpty()) {
                         recordReferenceTtsRms(pcm.samples, pcm.rate, refTag)
@@ -6533,6 +6591,9 @@ class Assistant(
                     if (err is CancellationException) throw err
                     if (res.isFailure) { say("Speech: local TTS failed on chunk ${chunkIdx + 1} (${err?.message}); finishing early"); break }
                     val pcm = res.getOrThrow()
+                    if (store.config.value.tts == TtsPath.LOCAL) {
+                        say("Speech chunk ${chunkIdx + 1}: (${pcm.synthStats}, ${pcm.gainStats})")
+                    }
                     if (pcm.rate != firstPcm.rate) { say("Speech: rate changed (${firstPcm.rate} -> ${pcm.rate}); skipping chunk ${chunkIdx + 1}"); chunkIdx++; continue }
                     if (pcm.samples.isNotEmpty()) {
                         recordReferenceTtsRms(pcm.samples, pcm.rate, localRefTag)

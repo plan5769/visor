@@ -902,6 +902,22 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                             onClick = { sheet = "phrase_model" },
                         )
                     } else null,
+                    row {
+                        ValueRow(
+                            "국내 네비 카카오 REST 키 (선택)",
+                            masked(config.kakaoRestApiKey) ?: stringResource(R.string.settings_not_set),
+                            onClick = { sheet = "kakao_nav_key" },
+                            sub = "입력 시 국내 자동차 실시간 교통 반영",
+                        )
+                    },
+                    row {
+                        ValueRow(
+                            "해외 네비 Google Maps 키 (선택)",
+                            masked(config.googleMapsApiKey) ?: stringResource(R.string.settings_not_set),
+                            onClick = { sheet = "google_maps_key" },
+                            sub = "비워두면 국내외 무료 오픈맵(OSRM) 사용",
+                        )
+                    },
                 )
             }
         }
@@ -1550,6 +1566,18 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
         )
         "phrase_key" -> TextSheet(
             stringResource(R.string.ai_phrase_key), config.phraseApiKey, onSave = { key -> model.store.update { it.copy(phraseApiKey = key.trim()) } },
+            onDismiss = { sheet = null }, secret = true, keyboard = KeyboardType.Password,
+            extra = { set -> ActionPill(stringResource(R.string.ai_paste), { paste(context)?.let { set(it.trim()) } }, quiet = true) },
+        )
+        "kakao_nav_key" -> TextSheet(
+            "국내 네비 카카오 REST API 키", config.kakaoRestApiKey,
+            onSave = { key -> model.store.update { it.copy(kakaoRestApiKey = key.trim()) } },
+            onDismiss = { sheet = null }, secret = true, keyboard = KeyboardType.Password,
+            extra = { set -> ActionPill(stringResource(R.string.ai_paste), { paste(context)?.let { set(it.trim()) } }, quiet = true) },
+        )
+        "google_maps_key" -> TextSheet(
+            "해외 네비 Google Maps API 키", config.googleMapsApiKey,
+            onSave = { key -> model.store.update { it.copy(googleMapsApiKey = key.trim()) } },
             onDismiss = { sheet = null }, secret = true, keyboard = KeyboardType.Password,
             extra = { set -> ActionPill(stringResource(R.string.ai_paste), { paste(context)?.let { set(it.trim()) } }, quiet = true) },
         )
