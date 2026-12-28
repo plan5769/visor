@@ -10,8 +10,8 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Looper
 import java.net.URLEncoder
-import java.time.Duration
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -76,9 +76,9 @@ data class NavState(
 
 object NavigationEngine {
     private val http = OkHttpClient.Builder()
-        .callTimeout(Duration.ofSeconds(14))
-        .connectTimeout(Duration.ofSeconds(6))
-        .readTimeout(Duration.ofSeconds(11))
+        .callTimeout(14, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(11, TimeUnit.SECONDS)
         .build()
 
     private val navScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -208,7 +208,7 @@ object NavigationEngine {
             runCatching { searchKakaoPlace(cfg.kakaoRestApiKey.trim(), q, bias) }.getOrNull()?.let { return@withContext it }
         }
 
-        // 2) Google Places Text Search (New) (best for overseas POIs when key is set)
+        // 2) Google Places Text Search (New) (best for overseas POIs, or KR fallback when Kakao key is unset)
         if (cfg.googleMapsApiKey.isNotBlank() && (!inKoreaBias || cfg.kakaoRestApiKey.isBlank())) {
             runCatching { searchGooglePlace(cfg.googleMapsApiKey.trim(), q, bias) }.getOrNull()?.let { return@withContext it }
         }
@@ -380,7 +380,7 @@ object NavigationEngine {
                     val guidance = gd.optString("guidance").trim()
                     val name = gd.optString("name").trim()
                     val gType = gd.optInt("type", -1)
-                    if (gType == 100) continue // origin marker
+                    if (gType == 100) continue
                     val spoken = when {
                         guidance.isNotEmpty() -> guidance
                         name.isNotEmpty() -> name
@@ -552,7 +552,6 @@ object NavigationEngine {
     private fun sanitizeForKoreanTts(raw: String): String {
         val cleaned = raw.replace('\n', ' ').replace(Regex("""\s+"""), " ").trim()
         if (cleaned.isEmpty()) return ""
-        // Strip non-Korean/non-ASCII foreign scripts (e.g. CJK ideographs/kana) that break local Korean TTS pronunciation.
         val stripped = cleaned.replace(Regex("""[^\uAC00-\uD7A3a-zA-Z0-9\s.,~/-]"""), "").replace(Regex("""\s+"""), " ").trim()
         return stripped.ifBlank { "안내 방향 이동" }.take(60)
     }

@@ -60,8 +60,8 @@ internal class HandsetTools(private val handset: Handset, private val messaging:
     val prompt = " On the phone you can also call a contact or a number with call, at once when the wearer asks, and send a " +
         "text message with send_text. messages reads the chats in the phone's notifications and reply_message answers one. " +
         "recent_calls says who called, find_phone rings the phone, location says where the wearer is, phone_status gives " +
-        "the phone's battery and sound mode, calendar reads the wearer's events, weather gives the weather here or in a " +
-        "place the wearer names."
+        "the phone's battery and sound mode, calendar reads the wearer's events, weather gives the weather here or in a place the wearer names, " +
+        "get_route gives travel distance/time from here to any place worldwide, start_navigation starts live turn-by-turn voice guidance, navigation_status reports ETA/next turn, and stop_navigation ends guidance."
 
     val tools: List<Triple<String, String, JSONObject>> = listOf(
         Triple(
