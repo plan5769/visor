@@ -1747,6 +1747,7 @@ class Brain(
             var fastAckMsg: String? = null
             var calledToolsCount = 0
             var hasToolErr = false
+            var sawSaveMemo = false
             val results = JSONArray()
             var photo: ByteArray? = null
             for (call in calls) {
@@ -1754,7 +1755,7 @@ class Brain(
                 val toolT0 = System.currentTimeMillis()
                 val out = runTool(name, call.optJSONObject("args") ?: JSONObject(), turn)
                 onUsage?.invoke("Brain tool: $name (${System.currentTimeMillis() - toolT0}ms err=${out.isError})")
-                if (!out.isError) { fastToolAckKo(name, args, out.text)?.let { fastAckMsg = it }; calledToolsCount++ } else { hasToolErr = true }
+                if (!out.isError) { val _tName = name; if (_tName == "save_memo" || _tName.endsWith("__save_memo")) sawSaveMemo = true; fastToolAckKo(_tName, call.optJSONObject("args") ?: JSONObject(), out.text)?.let { fastAckMsg = it }; calledToolsCount++ } else { hasToolErr = true }
                 if (out.isError && name in CONFIRM_FALLBACK_TOOLS) {
                     turn.pendingFallback = ToolFallback(question.trim(), name, "google_search")
                     return ""
@@ -1766,8 +1767,8 @@ class Brain(
             }
             photo?.let { results.put(geminiImage(it)) }
             contents.put(geminiTurn("user", results))
-            if (!hasToolErr && fastAckMsg != null && (calledToolsCount == 1 || name.endsWith("save_memo"))) {
-                val fastAck = fastAckMsg!!
+            if (!hasToolErr && fastAckMsg != null && (calledToolsCount == 1 || sawSaveMemo)) {
+                val fastAck = if (sawSaveMemo) "저장했습니다." else fastAckMsg!!
                 onStreamReset?.invoke()
                 onTextDelta?.invoke(fastAck)
                 return fastAck
