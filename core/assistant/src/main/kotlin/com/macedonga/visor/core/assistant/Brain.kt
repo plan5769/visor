@@ -560,7 +560,7 @@ class Brain(
                         .put("confirmed", JSONObject().put("type", "boolean").put("description", "true ONLY after the wearer confirmed or explicitly requested raising/resetting resolution.")),
                 )
                 .put("required", JSONArray().put("action").put("confirmed"))
-            val resHelp = "Temporarily raise Live AI camera from 360p to 720p (fallback 504p) for small text after wearer confirmation, or restore to 360p. Auto-restores after 15s idle."
+            val resHelp = "Temporarily raise Live AI camera from 360p to 720p (fallback 504p) for small text after wearer confirmation, or restore to 360p. Auto-restores after 30s idle."
             openAi.put(
                 JSONObject().put("type", "function").put("name", "set_camera_resolution").put("description", resHelp)
                     .put("parameters", JSONObject(resSchema.toString())),

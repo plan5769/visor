@@ -1008,7 +1008,7 @@ class Assistant(
             }
         }
 
-        private val HOLD_MS = 15_000L
+        private val HOLD_MS = 30_000L
         private val MAX_CONTINUOUS_MS = 45_000L
         private val COOLDOWN_MS = 5_000L
         private val WAIT_FRAME_MS = 3_500L
@@ -1016,6 +1016,29 @@ class Assistant(
     }
 
     private val liveHighResCtrl by lazy { LiveHighResController() }
+
+    /** Boosts the live stream and picks the most detailed of a few frames (largest JPEG at the same size). */
+    private suspend fun readSharpestLiveFrame(): LiveToolOutcome {
+        val failed = LiveToolOutcome(
+            ToolResult("Could not get a high-resolution frame. Say only that the higher-resolution capture failed. Do NOT guess the text.", true),
+            null, emptyList(), emptyList(),
+        )
+        val boosted = liveHighResCtrl.boostAndWait(confirmed = true) as? HighResOutcome.Ready ?: return failed
+        val frames = mutableListOf(boosted.jpeg)
+        repeat(4) {
+            delay(550L)
+            val raw = runCatching { liveFrame() }.getOrNull() ?: return@repeat
+            if (jpegLongSide(raw) >= jpegLongSide(boosted.jpeg)) {
+                frames += toModelJpeg(raw, maxSide = 1280, quality = 85) ?: raw
+            }
+        }
+        val best = frames.filter { jpegLongSide(it) == jpegLongSide(boosted.jpeg) }.maxByOrNull { it.size } ?: boosted.jpeg
+        say("Live AI ocr-frame: picked ${jpegLongSide(best)}px ${best.size / 1000}KB from ${frames.size} frames")
+        return LiveToolOutcome(
+            ToolResult("Sharpest live video frame attached (not an original still photo). Read only the text that is clearly legible in it. Do NOT guess the rest.", false),
+            best, emptyList(), emptyList(),
+        )
+    }
 
     private fun resetLiveCameraState() {
         liveHighResCtrl.resetLocalOnly()
@@ -4305,9 +4328,9 @@ class Assistant(
                         is HighResOutcome.Ready -> {
                             val label = if (res.quality == "HIGH") "720p" else "504p"
                             val noteMsg = if (res.reused) {
-                                "Camera is already at $label (auto-resets to 360p after 15s idle). Read the attached fresh $label frame now. If text is STILL unreadable, do NOT ask to boost again and do NOT guess; automatically offer briefly: '원본 사진으로 찍어 볼까요?' Call read_original_photo(confirmed=true) ONLY after the wearer confirms (never use take_photo to read text)."
+                                "Camera is already at $label (auto-resets to 360p after 30s idle). Read the attached fresh $label frame now. If text is STILL unreadable, do NOT ask to boost again and do NOT guess; automatically offer briefly: '원본 사진으로 찍어 볼까요?' Call read_original_photo(confirmed=true) ONLY after the wearer confirms (never use take_photo to read text)."
                             } else {
-                                "Camera raised to $label (auto-resets to 360p after 15s idle). Read the attached fresh $label frame carefully. If text is STILL unreadable at $label, do NOT ask to boost again and do NOT guess; automatically offer briefly: '원본 사진으로 찍어 볼까요?' Call read_original_photo(confirmed=true) ONLY after the wearer confirms (never use take_photo to read text)."
+                                "Camera raised to $label (auto-resets to 360p after 30s idle). Read the attached fresh $label frame carefully. If text is STILL unreadable at $label, do NOT ask to boost again and do NOT guess; automatically offer briefly: '원본 사진으로 찍어 볼까요?' Call read_original_photo(confirmed=true) ONLY after the wearer confirms (never use take_photo to read text)."
                             }
                             LiveToolOutcome(ToolResult(noteMsg, false), res.jpeg, emptyList(), emptyList())
                         }
@@ -4349,6 +4372,9 @@ class Assistant(
                         ToolResult("NEEDS_CONFIRMATION: Do NOT guess blurry text. Ask briefly: '원본 사진으로 찍어 볼까요?' Call read_original_photo(confirmed=true) only after the wearer agrees.", false),
                         null, emptyList(), emptyList(),
                     )
+                } else if (liveCameraOn) {
+                    // ev73 got no reply while the live stream was running, so read from the stream instead.
+                    readSharpestLiveFrame()
                 } else {
                     val jpeg = captureEv73Photo(waitMs = 5_000L, maxSide = 1600, quality = 88)
                     if (jpeg != null) {
@@ -4358,7 +4384,7 @@ class Assistant(
                         )
                     } else {
                         LiveToolOutcome(
-                            ToolResult("Could not capture an original ev73 photo right now (timed out or blocked while streaming). Do NOT guess the text; advise holding closer, staying still, or pausing live video briefly.", true),
+                            ToolResult("Could not capture an original photo. Say only that the photo capture failed. Do NOT claim the image was shaky or out of focus, and do NOT guess the text.", true),
                             null, emptyList(), emptyList(),
                         )
                     }
