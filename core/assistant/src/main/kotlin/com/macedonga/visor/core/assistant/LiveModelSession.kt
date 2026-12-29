@@ -972,6 +972,10 @@ internal class LiveModelSession(
         if (!ready || closed.get() || exactPhrase.isBlank()) return
         if (protocol == LiveProtocol.GEMINI) {
             noteTurnInput()
+            synchronized(stateLock) {
+                pendingToolUserText.setLength(0)
+                pendingToolUserTextAtMs = 0L
+            }
             val prompt = "[System] Immediately say ONLY this exact Korean sentence aloud with no extra words, greeting, or explanation: $exactPhrase"
             val part = JSONObject().put("text", prompt)
             val turn = JSONObject().put("role", "user").put("parts", JSONArray().put(part))
@@ -1481,6 +1485,12 @@ internal class LiveModelSession(
             noteTurnInput()
                 var inTrLog: String? = null
                 synchronized(stateLock) {
+                    val cur = currentTurn
+                    if (cur == null || cur.done || (pendingToolUserTextAtMs > 0L && nowIn - pendingToolUserTextAtMs > 20_000L)) {
+                        pendingToolUserText.setLength(0)
+                    }
+                    pendingToolUserText.append(delta)
+                    pendingToolUserTextAtMs = nowIn
                     if (diagInTrLines < 80) {
                         diagInTrLines++
                         val clean = delta.replace("\n", " ").replace("\r", " ")
@@ -1581,8 +1591,18 @@ internal class LiveModelSession(
                 val hasToolCallInFrame = (json.optJSONObject("toolCall")?.optJSONArray("functionCalls")?.length() ?: 0) > 0
                 if (consumeSuppressedTurnComplete(hasToolCallInFrame) || wasGhost) {
                     playout.note("Live AI diag: suppressed turnComplete for local command pcm=$pcm outTr=\"$outTr\" txt=\"$txt\"")
+                    synchronized(stateLock) {
+                        pendingToolUserText.setLength(0)
+                        pendingToolUserTextAtMs = 0L
+                    }
                 } else {
                     playout.note("Live AI diag: turnComplete pcm=$pcm outTr=\"$outTr\" txt=\"$txt\"")
+                    if (!hasToolCallInFrame && (pcm > 0 || outTr.isNotBlank() || txt.isNotBlank())) {
+                        synchronized(stateLock) {
+                            pendingToolUserText.setLength(0)
+                            pendingToolUserTextAtMs = 0L
+                        }
+                    }
                     finishModelTurn()
                 }
             }
@@ -1903,10 +1923,23 @@ internal class LiveModelSession(
         }
     }
 
+    private val pendingToolUserText = StringBuilder()
+    private var pendingToolUserTextAtMs: Long = 0L
+
     private suspend fun currentTurnUserTextForTool(name: String): String {
         fun read(): String = synchronized(stateLock) {
             val cur = currentTurn
-            if (cur != null && !cur.done) cur.question.toString().trim() else ""
+            val activeText = if (cur != null && !cur.done) cur.question.toString().trim() else ""
+            if (activeText.isNotEmpty()) {
+                activeText
+            } else {
+                val snap = pendingToolUserText.toString().trim()
+                if (snap.isNotEmpty() && pendingToolUserTextAtMs > 0L && System.currentTimeMillis() - pendingToolUserTextAtMs <= 20_000L) {
+                    snap
+                } else {
+                    ""
+                }
+            }
         }
         var text = read()
         if (!toolset.shouldWaitForTranscript(name, text)) return text

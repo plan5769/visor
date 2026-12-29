@@ -528,12 +528,12 @@ class Brain(
         val replyLang = if (locale.language == "ko") "Korean" else locale.getDisplayLanguage(Locale.ENGLISH).ifBlank { "Korean" }
         val system = "You are Visor on smart glasses. Reply in $replyLang in 1 short spoken sentence under 40 Korean characters unless asked for detail (always polite 존댓말 '-요'/'-습니다', never 반말). For completed actions (save/delete/timer/alarm/schedule/media), confirm in 1-3 words only (e.g. '저장했습니다.', '타이머를 맞췄습니다.'). " +
             "Now: ${ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ENGLISH))}. " +
-            "Call location for current address/coordinates, get_route for travel time or distance from here to any destination worldwide (leave origin empty for current GPS), start_navigation ONLY when the wearer explicitly asks to start turn-by-turn guidance in this turn (never for distance/time questions—use get_route—or unclear speech), navigation_status for remaining time/next turn, and stop_navigation to end guidance. Invoke navigation/location tools silently without speaking a filler sentence first, then answer once after the result arrives. NEVER call location unprompted, and never say you lack location without calling the tool first. " +
+            "Distinguish '주소' by context: for a website, app, store, or online service just discussed (e.g. '거기 주소', '주소 링크', 'URL'), use web_lookup or the URL in context and NEVER call location (GPS). Call location ONLY for physical street addresses or current GPS location. Call location for current address/coordinates, get_route for travel time or distance from here to any destination worldwide (leave origin empty for current GPS), start_navigation ONLY when the wearer explicitly asks to start turn-by-turn guidance in this turn (never for distance/time questions—use get_route—or unclear speech), navigation_status for remaining time/next turn, and stop_navigation to end guidance. Invoke navigation/location tools silently without speaking a filler sentence first, then answer once after the result arrives. NEVER call location unprompted, and never say you lack location without calling the tool first. " +
             "When a tool call (such as location or weather) is needed, emit the tool call immediately without speaking an apology or filler first, wait for the tool result, and answer once clearly. Reuse any location or address already obtained in this session for follow-up questions about directions or nearby places. " +
             (if (capturePhoto != null) "When live video frames are already streaming from the glasses, answer visual questions directly from those frames and do NOT call look_at_view. NEVER guess, invent, or fabricate text, titles, numbers, or document content that are too small or blurry to read clearly—if you cannot read every word clearly from the live stream, do NOT capture a photo automatically; ask briefly '잘 안 보여요. 720p로 화질을 올려서 확인해 볼까요?' and call read_original_photo(confirmed=true) ONLY after the wearer agrees. Call look_at_view ONLY when no live video frames are streaming and the wearer asks to see, read, translate, or analyze what is in front of them; call it at most once per question. Call take_photo, record_video, or record_hyperlapse ONLY when the wearer explicitly asks to shoot/record media to save without analysis (never on unclear speech or visual questions). " else "") +
             (if (setCameraResolution != null) "At default 360p, tiny or blurry text/numbers cannot be read reliably. NEVER guess unreadable text. If the wearer asks about something whose text is too small or blurry to read clearly, do NOT call read_original_photo(confirmed=true) without asking first—ask briefly '잘 안 보여요. 720p로 화질을 올려서 확인해 볼까요?' and call read_original_photo(confirmed=true) ONLY after the wearer confirms or explicitly asks to raise resolution / read small text (when live camera is on, this boosts to 720p with 30s idle auto-restore and runs OCR; when off, it uses fast Bluetooth capture; never use take_photo to read text). Call read_original_photo at most once per question. Call set_camera_resolution(action='boost'|'normal', confirmed=true) only when the wearer explicitly asks to raise, keep, or lower live stream resolution directly. " else "") +
             (if (identifyPlace != null) "When the wearer asks what building, shop, or place they are looking at (e.g. '저 건물 뭐야', '여기 어디야'), read any visible signboard/building text in the current frame and call identify_place(sign_text=...) silently first, then cross-check the GPS address and nearby POI candidates against the visible facade/signage. Do NOT guess if GPS is coarse or candidates do not match. If signs look blurry or tiny, ask '잘 안 보여요. 720p로 화질을 올려서 확인해 볼까요?' first and call read_original_photo(confirmed=true) only after confirmation. " else "") +
-            (if (hasSaveMemo) "ONLY when the wearer explicitly asks in this turn to save a memo (e.g. '메모 저장', '기록해 줘')—NEVER from unclear speech, ambient noise, or normal questions—save a photo/view memo: (0) When the wearer explicitly asks to save a photo/view memo in this turn and read_original_photo is available with no recent 720p OCR frame captured yet, call read_original_photo(confirmed=true) first (staying silent while reading) before calling save_memo. (1) If readable text exists, organize ONLY the readable text (verbatim OCR, numbers, dates, prices, key items) in save_memo content and NEVER pad with surrounding scenery or background object descriptions. (2) If NO readable text exists (or text remains illegible), do NOT describe scenery or guess text; call location first (if not already known in this session) and save ONLY current location (address/coordinates) plus current date and time in content. After save_memo succeeds, reply ONLY '저장했습니다.' with no extra explanation. Use list_memos, search_memos, and delete_memo to manage memos. " else "") +
+            (if (hasSaveMemo) "ONLY when the wearer explicitly commands in this turn to save a memo (e.g. '저장해 줘', '메모해 줘', '남겨 줘')—NEVER from questions, complaints, unclear speech, ambient noise, or mere mentions of '사진'/'메모'/'저장'. If the wearer asks for a text or URL memo without asking for a photo, save the requested text/URL directly with save_memo (do NOT call read_original_photo or location). Only for an explicit photo/view memo: (0) If read_original_photo is available with no recent 720p OCR frame captured yet, call read_original_photo(confirmed=true) first before save_memo. (1) If readable text exists, write ONLY the organized readable text (verbatim OCR, numbers, dates, prices, key items) in content without scenery descriptions. (2) If NO readable text exists, call location first and save ONLY location plus current date and time. After save_memo succeeds (and ONLY if it did not return an error/guard block), reply ONLY '저장했습니다.'. NEVER claim a memo was saved or deleted when a tool returns an error. Call delete_memo ONLY when the wearer explicitly asks to delete a memo in this turn. Use list_memos, search_memos, and delete_memo to manage memos. " else "") +
             "Use calendar for today's or upcoming schedule, play_media to start a specific song/artist/podcast (media_control only pauses/resumes/skips), now_playing for the current track, and phone_status for phone battery, charging, network, or ringer/DND state. " +
             (if (checkPrice != null) "When asked for a product's price, lowest price, price comparison, or used/market rate (e.g. '이거 얼마야', '최저가 얼마', '중고 시세'), FIRST confirm the exact product name, model number, and capacity/option (ask '잘 안 보여요. 720p로 화질을 올려서 확인해 볼까요?' first if blurry, then call read_original_photo(confirmed=true) after confirmation), then call check_price(query=..., kind='retail'|'used'|'market') silently before answering. State ONLY the price range in 1 short sentence under 35 Korean characters without extra disclaimers, and never invent numbers. " else "") +
             (if (effWebLookup != null) "When asked for current web facts, store hours, news, or prices that location/get_route/weather cannot answer, call web_lookup(query=...) silently and answer briefly; NEVER call web_lookup for routes, distances, navigation, location, weather, or unclear speech. " else "") +
@@ -1154,6 +1154,9 @@ class Brain(
     private fun isSaveMemoTool(name: String, mcpToolName: String?): Boolean =
         name == "save_memo" || name.endsWith("__save_memo") || mcpToolName == "save_memo"
 
+    private fun isDeleteMemoTool(name: String, mcpToolName: String?): Boolean =
+        name == "delete_memo" || name.endsWith("__delete_memo") || mcpToolName == "delete_memo"
+
     private fun isNavStartTool(name: String, glassesToolShort: String): Boolean =
         name == "start_navigation" || name == "navigateTo" ||
             glassesToolShort == "navigateTo" || name.endsWith("navigateTo")
@@ -1170,15 +1173,17 @@ class Brain(
 
     private fun needsTranscriptWait(name: String, mcpToolName: String?, rawUserText: String): Boolean {
         val isSaveMemo = isSaveMemoTool(name, mcpToolName)
+        val isDeleteMemo = isDeleteMemoTool(name, mcpToolName)
         val isNavStart = isNavStartTool(name, name)
         val isPhotoCapture = isPhotoCaptureTool(name, name)
         val isCall = isCallTool(name)
         val isSwitchModel = isSwitchModelTool(name, mcpToolName)
         val isReadOriginal = name == "read_original_photo"
-        if (!isSaveMemo && !isNavStart && !isPhotoCapture && !isCall && !isSwitchModel && !isReadOriginal) return false
+        if (!isSaveMemo && !isDeleteMemo && !isNavStart && !isPhotoCapture && !isCall && !isSwitchModel && !isReadOriginal) return false
         val q = rawUserText.trim()
         if (q.isEmpty()) return true
         return (isSaveMemo && !isSaveMemoIntent(q)) ||
+            (isDeleteMemo && !isDeleteMemoIntent(q)) ||
             (isNavStart && !NAV_START_INTENT_RX.containsMatchIn(q)) ||
             (isPhotoCapture && !PHOTO_CAPTURE_INTENT_RX.containsMatchIn(q)) ||
             (isCall && (CALL_DEFER_RX.containsMatchIn(q) || !CALL_INTENT_RX.containsMatchIn(q))) ||
@@ -1194,16 +1199,20 @@ class Brain(
         requireTranscript: Boolean = false,
     ): String? {
         val isSaveMemo = isSaveMemoTool(name, mcpToolName)
+        val isDeleteMemo = isDeleteMemoTool(name, mcpToolName)
         val isNavStart = isNavStartTool(name, glassesToolShort)
         val isPhotoCapture = isPhotoCaptureTool(name, glassesToolShort)
-        if (!isSaveMemo && !isNavStart && !isPhotoCapture) return null
+        if (!isSaveMemo && !isDeleteMemo && !isNavStart && !isPhotoCapture) return null
         val q = rawUserText.trim()
         if (q.isEmpty() || q == AUDIO_TURN_TEXT) {
             if (!requireTranscript) return null
-            return "no clear request for $name was transcribed in this turn. Do NOT execute it; briefly ask the wearer to confirm or repeat clearly."
+            return "no clear request for $name was transcribed in this turn. Do NOT execute it and do NOT claim '저장했습니다.' or '삭제했습니다.'; briefly ask the wearer to confirm or repeat clearly."
         }
         if (isSaveMemo && !isSaveMemoIntent(q)) {
             return "the wearer did not ask to save a memo in this turn. Do NOT save anything and do NOT reply '저장했습니다.'. Answer the wearer's question normally."
+        }
+        if (isDeleteMemo && !isDeleteMemoIntent(q)) {
+            return "the wearer did not explicitly ask to delete a memo in this turn. Do NOT delete anything and do NOT reply '삭제했습니다.'. Answer normally or ask for confirmation."
         }
         if (isNavStart && !NAV_START_INTENT_RX.containsMatchIn(q)) {
             return "the wearer did not ask to start navigation in this turn. Do NOT start navigation. Answer the wearer's question normally."
@@ -2338,15 +2347,34 @@ class Brain(
             return STILL_SHORT_YES_RX.matches(q) || STILL_COMBO_YES_RX.matches(q) || STILL_EXPLICIT_RX.containsMatchIn(q)
         }
         private val SAVE_MEMO_INTENT_RX = Regex(
-            """(?:저장\s*(?:해\s*(?:줘|줘요|주세요|달라(?:고)?|라|놔|둬|놓아|주라|주실래|주시겠)|해줘|해주세요|해라|해놔|해둬|좀\s*해|부탁)|""" +
-                """메모\s*(?:해\s*(?:줘|줘요|주세요|달라(?:고)?|라|놔|둬|놓아|주라)|해줘|해주세요|해라|해놔|해둬|좀\s*해|부탁)|""" +
-                """(?:메모|노트|oci|오씨아이)(?:에|로|으로)?\s*(?:저장|기록|적어|남겨|올려)\s*(?:해\s*(?:줘|줘요|주세요|달라(?:고)?|라|놔|둬)|해줘|해주세요|줘|줘요|주세요|달라(?:고)?|놔|둬|놓아|라|좀|부탁)|""" +
-                """기록\s*(?:해\s*(?:줘|줘요|주세요|달라(?:고)?|라|놔|둬)|해줘|해주세요|해라|남겨\s*(?:줘|줘요|둬|놔|주세요)|좀\s*해|부탁)|""" +
-                """(?:적어|남겨)\s*(?:줘|줘요|주세요|둬|놔|놓아|달라(?:고)?|라)|""" +
+            """(?:저장\s*(?:해\s*(?:줘|줘요|줘라|주세요|달라(?:고)?|라|놔|둬|놓아|주라|줄래(?:요)?|주실래(?:요)?|주시겠|주겠|줄\s*수\s*있)|해줘|해주세요|해라|해놔|해둬|좀\s*해|부탁)|""" +
+                """메모\s*(?:해\s*(?:줘|줘요|줘라|주세요|달라(?:고)?|라|놔|둬|놓아|주라|줄래(?:요)?|주실래(?:요)?|주시겠|주겠|줄\s*수\s*있)|해줘|해주세요|해라|해놔|해둬|좀\s*해|부탁)|""" +
+                """(?:메모|노트|oci|오씨아이)(?:에|로|으로)?\s*(?:저장|기록|적어|남겨|올려)\s*(?:해\s*(?:줘|줘요|줘라|주세요|달라(?:고)?|라|놔|둬|줄래(?:요)?|주실래(?:요)?|주시겠|주겠|줄\s*수\s*있)|해줘|해주세요|줘|줘요|줘라|주세요|달라(?:고)?|놔|둬|놓아|라|주라|줄래(?:요)?|주실래(?:요)?|주시겠|주겠|줄\s*수\s*있|좀|부탁)|""" +
+                """기록\s*(?:해\s*(?:줘|줘요|줘라|주세요|달라(?:고)?|라|놔|둬|줄래(?:요)?|주실래(?:요)?|주시겠|주겠|줄\s*수\s*있)|해줘|해주세요|해라|남겨\s*(?:줘|줘요|둬|놔|주세요|줄래(?:요)?)|좀\s*해|부탁)|""" +
+                """(?:적어|남겨)\s*(?:줘|줘요|줘라|주세요|둬|놔|놓아|달라(?:고)?|라|주라|줄래(?:요)?|주실래(?:요)?|주시겠|주겠|줄\s*수\s*있)|""" +
                 """(?:메모|기록|저장)\s*(?:해|좀)[.!~\s]*$|""" +
                 """\b(?:save\s+(?:this|that|it|a\s+memo|memo|a\s+note|note|to\s+memo)|take\s+a?\s+note|add\s+(?:a\s+)?(?:memo|note)|write\s+(?:this|that|it)\s+down)\b)""",
             RegexOption.IGNORE_CASE,
         )
+        private val DELETE_MEMO_INTENT_RX = Regex(
+            """(?:삭제\s*(?:해\s*(?:줘|줘요|줘라|주세요|달라(?:고)?|라|주라|줄래(?:요)?|주실래(?:요)?|주시겠|주겠|줄\s*수\s*있)?|해줘|해주세요|해라|좀|부탁)|""" +
+                """(?:지워|없애)\s*(?:줘|줘요|줘라|주세요|달라(?:고)?|라|버려|놔|둬|주라|줄래(?:요)?|주실래(?:요)?|주시겠|주겠|줄\s*수\s*있|좀)|""" +
+                """제거\s*(?:해\s*(?:줘|줘요|주세요|달라(?:고)?|라|줄래(?:요)?)|해줘|해주세요|좀|부탁)|""" +
+                """\b(?:delete|remove|erase|trash)\s+(?:this|that|it|the\s+memo|memo|note|last\s+memo)\b)""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val DELETE_MEMO_NON_DELETE_RX = Regex(
+            """(?:(?:삭제|제거)\s*(?:했니|했어|했냐|했나|됐니|됐어|할\s*수\s*있|되니|돼요|하지\s*마|하지\s*말|말고|안\s*해|마세요|마라|하는\s*법)|""" +
+                """지웠(?:니|어|냐|나)|지우지\s*(?:마|말)|""" +
+                """\b(?:don'?t\s+delete|do\s+not\s+delete|did\s+you\s+delete)\b)""",
+            RegexOption.IGNORE_CASE,
+        )
+        private fun isDeleteMemoIntent(raw: String): Boolean {
+            val q = raw.trim()
+            if (q.isEmpty()) return false
+            if (DELETE_MEMO_NON_DELETE_RX.containsMatchIn(q)) return false
+            return DELETE_MEMO_INTENT_RX.containsMatchIn(q)
+        }
         private val SAVE_MEMO_NON_SAVE_RX = Regex(
             """(?:(?:저장|메모|기록)\s*(?:했니|했어|했냐|했나|했는지|한\s*거야|한\s*건가|됐니|됐어|됐나|됐는지|할\s*수\s*있|되니|되나|돼요|하지\s*마|하지\s*말|안\s*해|안\s*하|말고|마세요|마라|필요\s*없|하는\s*법|방법|기능|어떻게)|""" +
                 """(?:저장|메모|기록)(?:해|하)?\s*(?:달라고\s*(?:하|그럴|하면|그러면)|하면|할\s*때|할때|하는\s*거지|하라고\s*하면)|""" +
@@ -2475,7 +2503,7 @@ class Brain(
                 "No markdown, lists, emoji, or status tags. Only claim actions after calling a tool. " +
                 "ONLY call save_memo when the wearer explicitly commands you to save a memo right now—NEVER for questions, complaints, rules, or mere mentions of '사진'/'메모'/'저장'. For text-only memos without a photo, save the requested text directly without calling location. When saving a photo/view memo with save_memo: (1) If readable text is visible in the photo, write ONLY the organized readable text (verbatim OCR, key items, numbers, dates, prices) in content and NEVER describe surrounding scenery, desk/room objects, or background. (2) If NO readable text is visible (or text is too blurry to read), do NOT describe scenery or guess text; call location first to get the current address/coordinates and save ONLY location, date, and time in content. After save_memo succeeds, reply ONLY '저장했습니다.' with no extra explanation. " +
                 "When recommending restaurants, cafes, or places, always state the verified actual business name from results instead of generic descriptions, and only pass a confirmed exact place name to get_route or start_navigation. " +
-                "For travel time, distance, or directions from here or current location to any destination worldwide, call get_route directly (leave origin empty to use current phone GPS) rather than saying you cannot see location; call start_navigation for live turn-by-turn voice guidance, navigation_status for ETA, and stop_navigation to stop it. " +
+                "Distinguish '주소' by context: for a website, store, or online service (e.g. '거기 주소', 'URL', '링크'), NEVER call location (GPS); provide or search the web URL. Call location ONLY for physical street addresses or current GPS. For travel time, distance, or directions from here or current location to any destination worldwide, call get_route directly (leave origin empty to use current phone GPS) rather than saying you cannot see location; call start_navigation for live turn-by-turn voice guidance, navigation_status for ETA, and stop_navigation to stop it. " +
                 "If the transcript is garbled, incomplete, or nonsensical, do not guess or call tools; ask one brief clarifying question to repeat."
         const val PHONE_PROMPT =
             "You are Visor on the user's phone. Reply briefly in plain text in the user's language without markdown, emoji, or status tags. Only claim actions after calling a tool. " +
