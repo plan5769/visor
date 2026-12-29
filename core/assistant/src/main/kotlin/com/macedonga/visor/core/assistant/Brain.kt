@@ -239,7 +239,7 @@ class Brain(
             return@withContext Reply(summary, actions = listOf(ToolAction("Visor", "현재 모델 확인", true)))
         }
         val isKoLang = locale.language == "ko" || localQuestion.any { it in '가'..'힣' }
-        val defaultBudgetMs = if (image != null) 20_000L else 15_500L
+        val defaultBudgetMs = if (image != null) 22_000L else if (capturePhoto != null) 32_000L else 15_500L
         val effectiveBudgetMs = if (budgetMs > 0L) minOf(budgetMs, defaultBudgetMs) else defaultBudgetMs
         val turnDeadlineMs = System.currentTimeMillis() + effectiveBudgetMs
         val nowStamp = " It is ${ZonedDateTime.now().format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH))}."
@@ -507,7 +507,7 @@ class Brain(
         }
         val c = config()
         val effWebLookup = if (c.liveWebSearch) webLookup else null
-        val liveMemoNames = emptySet<String>()
+        val liveMemoNames = setOf("save_memo", "list_memos", "search_memos", "delete_memo")
         val liveOciNames = liveMemoNames + "manage_schedule"
         val box = kotlinx.coroutines.withTimeoutOrNull(1_500L) {
             try {
@@ -530,7 +530,7 @@ class Brain(
             "Now: ${ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ENGLISH))}. " +
             "Call location for current address/coordinates, get_route for travel time or distance from here to any destination worldwide (leave origin empty for current GPS), start_navigation ONLY when the wearer explicitly asks to start turn-by-turn guidance in this turn (never for distance/time questions—use get_route—or unclear speech), navigation_status for remaining time/next turn, and stop_navigation to end guidance. Invoke navigation/location tools silently without speaking a filler sentence first, then answer once after the result arrives. NEVER call location unprompted, and never say you lack location without calling the tool first. " +
             "When a tool call (such as location or weather) is needed, emit the tool call immediately without speaking an apology or filler first, wait for the tool result, and answer once clearly. Reuse any location or address already obtained in this session for follow-up questions about directions or nearby places. " +
-            (if (capturePhoto != null) "When live video frames are already streaming from the glasses, answer visual questions directly from those frames and do NOT call look_at_view. NEVER guess, invent, or fabricate text, titles, numbers, or document content that are too small or blurry to read clearly—if you cannot read every word clearly, call read_original_photo(confirmed=true) first if available, and if it is still unreadable, state honestly that it is too blurry to read. Call look_at_view ONLY when no live video frames are streaming and the wearer asks to see, read, translate, or analyze what is in front of them; call it at most once per question. Call take_photo, record_video, or record_hyperlapse ONLY when the wearer explicitly asks to shoot/record media to save without analysis (never on unclear speech or visual questions). " else "") +
+            (if (capturePhoto != null) "When live video frames are already streaming from the glasses, answer visual questions directly from those frames and do NOT call look_at_view. NEVER guess, invent, or fabricate text, titles, numbers, or document content that are too small or blurry to read clearly—if you cannot read every word clearly, call read_original_photo(confirmed=true) immediately WITHOUT first saying it is blurry or unreadable (stay silent or say at most '잠시만요.' while calling the tool), and only if the returned readout still has no legible text, state honestly that it is too blurry to read. Call look_at_view ONLY when no live video frames are streaming and the wearer asks to see, read, translate, or analyze what is in front of them; call it at most once per question. Call take_photo, record_video, or record_hyperlapse ONLY when the wearer explicitly asks to shoot/record media to save without analysis (never on unclear speech or visual questions). " else "") +
             (if (setCameraResolution != null) "At default 360p, tiny or blurry text/numbers cannot be read reliably. NEVER guess unreadable text. Whenever the wearer asks to read, translate, or check text, numbers, labels, receipts, screens, or signs and any text is small, blurry, or not clearly legible, do NOT ask for confirmation and do NOT call set_camera_resolution first—call read_original_photo(confirmed=true) directly right away to capture a 1600px ev73 still photo (never use take_photo to read text, because take_photo only saves without returning an image). Call read_original_photo at most once per question. Call set_camera_resolution(action='boost'|'normal', confirmed=true) only when the wearer explicitly asks to raise, keep, or lower the live video stream resolution. " else "") +
             (if (identifyPlace != null) "When the wearer asks what building, shop, or place they are looking at (e.g. '저 건물 뭐야', '여기 어디야'), read any visible signboard/building text in the current frame and call identify_place(sign_text=...) silently first, then cross-check the GPS address and nearby POI candidates against the visible facade/signage. Do NOT guess if GPS is coarse or candidates do not match. If signs look blurry or tiny, call read_original_photo(confirmed=true) directly without asking first and call identify_place again with the clearer sign_text. " else "") +
             (if (hasSaveMemo) "ONLY when the wearer explicitly asks in this turn to save a memo (e.g. '메모 저장', '기록해 줘')—NEVER from unclear speech, ambient noise, or normal questions—save a photo/view memo: (0) If read_original_photo is available and no 1600px still photo was captured yet in this turn, call read_original_photo(confirmed=true) directly FIRST without asking before reading text or calling save_memo. (1) If readable text exists, organize ONLY the readable text (verbatim OCR, numbers, dates, prices, key items) in save_memo content and NEVER pad with surrounding scenery or background object descriptions. (2) If NO readable text exists (or text remains illegible), do NOT describe scenery or guess text; call location first (if not already known in this session) and save ONLY current location (address/coordinates) plus current date and time in content. After save_memo succeeds, reply ONLY '저장했습니다.' with no extra explanation. Use list_memos, search_memos, and delete_memo to manage memos. " else "") +
@@ -714,13 +714,64 @@ class Brain(
                 if (name == "web_lookup" && effWebLookup != null) {
                     return@withContext effWebLookup(input.optString("query", "").trim())
                 }
-                val turn = Turn(box, photo = latestFrame, glasses = described, capturePhoto = capturePhoto, cameraAction = cameraAction, apps = apps)
+                var effectivePhoto = latestFrame
+                var capturedForTool: ByteArray? = null
+                val mcpName = box.find(name)?.tool?.name
+                if (isSaveMemoTool(name, mcpName) && capturePhoto != null &&
+                    toolIntentBlockReason(name, mcpName, "", userText, requireTranscript = true) == null
+                ) {
+                    val wantsVisualMemo = effectivePhoto != null ||
+                        Regex("""사진|찍|화면|보이는|보고|앞에|눈앞|이거|저거|영수증|카드|간판|문서|글씨|라벨""").containsMatchIn(userText)
+                    val curLong = effectivePhoto?.let { bytes ->
+                        val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        runCatching { android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) }
+                        maxOf(opts.outWidth, opts.outHeight)
+                    } ?: 0
+                    if (wantsVisualMemo && curLong < 1000) {
+                        runCatching { capturePhoto() }.getOrNull()?.let { hi ->
+                            effectivePhoto = hi
+                            capturedForTool = hi
+                        }
+                    }
+                }
+                val turn = Turn(box, photo = effectivePhoto, glasses = described, capturePhoto = capturePhoto, cameraAction = cameraAction, apps = apps)
                 turn.userText = userText
                 turn.requireTranscriptForGuardedTools = true
                 turn.appNames.putAll(seed.appNames)
                 val out = runTool(name, input, turn)
-                LiveToolOutcome(out, if (name == PHOTO_TOOL && !out.isError) turn.photo else null, turn.remembered, turn.actions)
+                val outPhoto = when {
+                    out.isError -> null
+                    name == PHOTO_TOOL -> turn.photo
+                    capturedForTool != null -> capturedForTool
+                    else -> null
+                }
+                LiveToolOutcome(out, outPhoto, turn.remembered, turn.actions)
             }
+        }
+    }
+
+    internal suspend fun analyzeStillForLive(
+        image: ByteArray,
+        locale: Locale = Locale.KOREAN,
+    ): String = withContext(Dispatchers.IO) {
+        val baseCfg = config()
+        val c = (if (baseCfg.routingMode == RoutingMode.OCI_EXTERNAL) baseCfg.ociConfig else null)
+            ?: runCatching { ready() }.getOrNull()
+            ?: return@withContext ""
+        val lang = if (locale.language == "ko") "Korean" else locale.getDisplayLanguage(Locale.ENGLISH).ifBlank { "Korean" }
+        val sys = "You are a high-resolution OCR and visual reader for smart glasses. " +
+            "Transcribe ALL clearly legible text, numbers, dates, prices, names, and labels in the image verbatim without guessing blurry characters. " +
+            "Add a 1-line factual summary in $lang of what document/card/object is shown."
+        val q = "Read all legible text verbatim and briefly identify what is shown."
+        val deadline = System.currentTimeMillis() + 12_000L
+        val emptyTurn = Turn(Toolbox(emptyList(), ""), photo = image, skipFunctions = true)
+        runCatching {
+            ask(c, sys, emptyList(), q, image, null, PHONE_TOKENS, false, emptyTurn, deadline)
+                .replace(VISOR_NOTE, "")
+                .trim()
+        }.getOrElse { err ->
+            onUsage?.invoke("Live high-res OCR helper failed: ${err.message}")
+            ""
         }
     }
 

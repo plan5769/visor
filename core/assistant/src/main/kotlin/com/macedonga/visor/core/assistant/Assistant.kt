@@ -570,7 +570,7 @@ class Assistant(
         }
     }
 
-    private fun turnOnLiveCamera(reason: String, explicit: Boolean = true) {
+    private fun turnOnLiveCamera(reason: String, explicit: Boolean = true, silent: Boolean = false) {
         if (!liveAi.active) return
         if (_translateMode.value) {
             if (explicit) {
@@ -613,7 +613,7 @@ class Assistant(
         lastThermalWasThrottled = false
         liveCameraOn = true
         _liveCameraStarting.value = !wasOn
-        if (!wasOn) {
+        if (!wasOn && !silent) {
             announceCameraCue(CameraFeedback("STARTING", "카메라를 켜는 중입니다.", "Wi-Fi 시야 연결 중…"), cooldownMs = 1_500L, updateNotice = true)
         }
         liveCameraJob?.cancel()
@@ -649,6 +649,15 @@ class Assistant(
                                     delay(200L)
                                 }
                             }
+                            if (silent && (connection.state.value.link != LinkState.READY || link?.m0 == null)) {
+                                withTimeoutOrNull(12_000L) {
+                                    while (liveCameraOn && liveAi.active &&
+                                        (connection.state.value.link != LinkState.READY || link?.m0 == null)
+                                    ) {
+                                        delay(200L)
+                                    }
+                                }
+                            }
                             if (!liveCameraOn || !liveAi.active || _translateMode.value ||
                                 activeLiveSession !== session || liveCameraEpoch.get() != myCamEpoch
                             ) break
@@ -679,12 +688,29 @@ class Assistant(
                     if (!ready) {
                         val rawErr = failReason ?: "NO_FRAMES"
                         lastCameraFailAtMs = System.currentTimeMillis()
-                        session.clearLatestFrame()
+                        if (!silent) session.clearLatestFrame()
                         camera.off()
-                        say("Live AI camera ON ($reason) failed: $rawErr")
-                        val failFb = cameraFailFeedback(rawErr)
-                        announceCameraCue(failFb, delayBeforeSpeakMs = 0L, cooldownMs = 1_500L, updateNotice = true, toneFreqs = intArrayOf(440, 311))
-                        session.sendContextNote("[System] Could not start the live video stream over Wi-Fi Direct ($rawErr). Do NOT call take_photo or record_video; tell the user live video could not start.")
+                        say("Live AI camera ON ($reason) failed: $rawErr (attempt=$attempt silent=$silent)")
+                        if (silent && attempt < maxAutoRetries) {
+                            attempt++
+                            withTimeoutOrNull(10_000L) {
+                                while (liveCameraOn && liveAi.active &&
+                                    (connection.state.value.link != LinkState.READY || link?.m0 == null)
+                                ) {
+                                    delay(250L)
+                                }
+                            }
+                            delay(1_500L)
+                            continue
+                        }
+                        if (!silent) {
+                            val failFb = cameraFailFeedback(rawErr)
+                            announceCameraCue(failFb, delayBeforeSpeakMs = 0L, cooldownMs = 1_500L, updateNotice = true, toneFreqs = intArrayOf(440, 311))
+                            session.sendContextNote("[System] Could not start the live video stream over Wi-Fi Direct ($rawErr). Do NOT call take_photo or record_video; tell the user live video could not start.")
+                        } else {
+                            liveCameraOn = false
+                            _liveCameraStarting.value = false
+                        }
                         break
                     }
 
@@ -696,10 +722,14 @@ class Assistant(
                     _liveCameraStarting.value = false
                     _liveCameraThrottled.value = false
                     if (attempt > 0) {
-                        announceCameraCue(CameraFeedback("RECOVERED", "카메라가 다시 연결됐습니다.", null), delayBeforeSpeakMs = 0L, cooldownMs = 1_500L, updateNotice = true, toneFreqs = intArrayOf(587, 880))
-                        session.sendContextNote("[System] Live video stream recovered. Frames are arriving again from the glasses.")
+                        if (!silent) {
+                            announceCameraCue(CameraFeedback("RECOVERED", "카메라가 다시 연결됐습니다.", null), delayBeforeSpeakMs = 0L, cooldownMs = 1_500L, updateNotice = true, toneFreqs = intArrayOf(587, 880))
+                            session.sendContextNote("[System] Live video stream recovered. Frames are arriving again from the glasses.")
+                        }
                     } else {
-                        announceCameraCue(CameraFeedback("ON", "카메라가 켜졌습니다.", null), delayBeforeSpeakMs = 0L, cooldownMs = 1_500L, updateNotice = true, toneFreqs = intArrayOf(587, 880))
+                        if (!silent) {
+                            announceCameraCue(CameraFeedback("ON", "카메라가 켜졌습니다.", null), delayBeforeSpeakMs = 0L, cooldownMs = 1_500L, updateNotice = true, toneFreqs = intArrayOf(587, 880))
+                        }
                         if (explicit) {
                             session.sendContextNote("[System] Camera is now ON. Live video frames are arriving from the glasses.")
                         }
@@ -1020,18 +1050,36 @@ class Assistant(
 
     private val liveHighResCtrl by lazy { LiveHighResController() }
 
-    /** Stops the live stream, takes a full-size still over the normal link, then turns the stream back on. */
+    /** Stops the live stream silently, takes a full-size still over the normal link, then silently resumes the stream once BT is ready. */
     private suspend fun captureStillPausingLive(): ByteArray? {
+        val resumeAfter = liveCameraOn || liveCameraJob?.isActive == true
         liveHighResCtrl.resetLocalOnly()
-        turnOffLiveCamera("ocr-still")
+        turnOffLiveCamera("ocr-still", silent = true)
         camera.off()
         try {
-            withTimeoutOrNull(8_000L) { while (camera.isBusy) delay(200L) }
-            delay(2_000L) // let the glasses move back from Wi-Fi
-            withTimeoutOrNull(8_000L) { while (link?.m0 == null) delay(200L) }
+            withTimeoutOrNull(8_000L) { while (camera.isBusy) delay(150L) }
+            delay(800L)
+            withTimeoutOrNull(10_000L) {
+                while (connection.state.value.link != LinkState.READY || link?.m0 == null) delay(150L)
+            }
+            delay(300L)
             return takeStill()
         } finally {
-            if (liveAi.active && !_translateMode.value) turnOnLiveCamera("ocr-still-resume", explicit = false)
+            if (resumeAfter && liveAi.active && !_translateMode.value) {
+                scope.launch {
+                    withTimeoutOrNull(15_000L) {
+                        while (liveAi.active && !_translateMode.value &&
+                            (connection.state.value.link != LinkState.READY || link?.m0 == null)
+                        ) {
+                            delay(200L)
+                        }
+                    }
+                    delay(4_000L)
+                    if (liveAi.active && !_translateMode.value && !liveCameraOn) {
+                        turnOnLiveCamera("ocr-still-resume", explicit = false, silent = true)
+                    }
+                }
+            }
         }
     }
 
@@ -1050,7 +1098,7 @@ class Assistant(
         lastThermalWasThrottled = false
     }
 
-    private fun turnOffLiveCamera(reason: String) {
+    private fun turnOffLiveCamera(reason: String, silent: Boolean = false) {
         if (!liveCameraOn && liveCameraJob?.isActive != true) return
         liveCameraEpoch.incrementAndGet()
         liveCameraOn = false
@@ -1062,16 +1110,20 @@ class Assistant(
         lastThermalWasThrottled = false
         liveCameraJob?.cancel()
         liveCameraJob = null
-        announceCameraCue(CameraFeedback("OFF_USER", "카메라가 꺼졌습니다.", null), delayBeforeSpeakMs = 0L, cooldownMs = 1_500L, updateNotice = true, toneFreqs = intArrayOf(660, 440))
-        val keepWarm = liveAi.active && !_translateMode.value &&
+        if (!silent) {
+            announceCameraCue(CameraFeedback("OFF_USER", "카메라가 꺼졌습니다.", null), delayBeforeSpeakMs = 0L, cooldownMs = 1_500L, updateNotice = true, toneFreqs = intArrayOf(660, 440))
+        }
+        val keepWarm = !silent && liveAi.active && !_translateMode.value &&
             !reason.contains("thermal", ignoreCase = true) &&
             !reason.contains("severe", ignoreCase = true)
         camera.off(keepWarm = keepWarm)
-        activeLiveSession?.let {
-            it.clearLatestFrame()
-            it.sendContextNote("[System] Camera is now OFF. No video frames are being sent; do not describe any visual scene.")
+        if (!silent) {
+            activeLiveSession?.let {
+                it.clearLatestFrame()
+                it.sendContextNote("[System] Camera is now OFF. No video frames are being sent; do not describe any visual scene.")
+            }
         }
-        say("Live AI camera OFF ($reason) -> camera.off(keepWarm=$keepWarm) requested")
+        say("Live AI camera OFF ($reason, silent=$silent) -> camera.off(keepWarm=$keepWarm) requested")
     }
 
     private suspend fun captureEv73Photo(waitMs: Long = 5_000L, maxSide: Int = 1600, quality: Int = 88): ByteArray? {
@@ -1368,6 +1420,7 @@ class Assistant(
     @Volatile private var activeHoldOnJob: Job? = null
     @Volatile private var activeTurnId: String? = null
     @Volatile private var activeTurnLink: Link? = null
+    @Volatile private var survivingStillTurnToken = 0L
     @Volatile private var isToolInFlight = false
     @Volatile private var toolInFlightAtMs = 0L
     private var lastAcceptedText = ""
@@ -1390,6 +1443,7 @@ class Assistant(
             activeTurnLink = null
             isToolInFlight = false
             toolInFlightAtMs = 0L
+            survivingStillTurnToken = 0L
             turnSeq.incrementAndGet()
         }
         if (prevId != null && prevLink != null && !prevLink.partnerSessions.containsKey(prevId)) {
@@ -2791,7 +2845,18 @@ class Assistant(
     /** The link went or is replaced: its partner sessions end and the ears for its microphone stop. */
     private fun dropLink() {
         val old = link
-        cancelActiveTurn(old, "link dropped", resetPhase = false)
+        val keepForStill = synchronized(turnLock) {
+            activeTurnJob?.isActive == true && survivingStillTurnToken != 0L && survivingStillTurnToken == turnSeq.get()
+        }
+        if (!keepForStill) {
+            cancelActiveTurn(old, "link dropped", resetPhase = false)
+        } else {
+            say("Keeping active turn ($activeTurnId) alive across Wi-Fi still transfer")
+            synchronized(turnLock) {
+                activeHoldOnJob?.cancel()
+                activeHoldOnJob = null
+            }
+        }
         old?.let { k -> k.partnerSessions.values.forEach(k::end) }
         ears?.stop()
         ears = null
@@ -3745,13 +3810,20 @@ class Assistant(
             ?: matchCameraKeyword(withoutCustomWake(rawCommandText), spoken(l))
             ?: matchCameraKeyword(normalizedCmd, spoken(l))
         val alwaysPhoto = store.config.value.alwaysPhoto
-        val visualQuestion = directCamera == null && (live != null || (store.config.value.vision &&
+        val isPhotoMemoAsk = directCamera == null && store.config.value.vision &&
+            Regex("""(?:사진|화면|보이는|보고\s*있는|앞에|눈앞|이거|저거|영수증|카드|간판|문서|글씨|라벨).*(?:메모|기록|저장)|(?:메모|기록).*(?:사진|찍|저장)""")
+                .containsMatchIn(rawCommandText)
+        val visualQuestion = directCamera == null && (live != null || isPhotoMemoAsk || (store.config.value.vision &&
             (alwaysPhoto || visual.glassesCaptured || visual.glassesWantImage || KoreanTurnPolicy.isKoreanVisualRequest(rawCommandText) || isVisualAnalysisRequest(rawCommandText) || (!partner && audio == null && soundsVisual(transcript)))))
+        var usedWifiStill = false
         val waiting = scope.launch { holdOn(l, interaction, turnToken) }.also { registerHoldOn(turnToken, it) }
         val image = live ?: if (visualQuestion) {
             try {
+                usedWifiStill = true
+                survivingStillTurnToken = turnToken
                 takeStill()
             } catch (cancel: CancellationException) {
+                if (survivingStillTurnToken == turnToken) survivingStillTurnToken = 0L
                 cancelHoldOn(turnToken)
                 throw cancel
             }
@@ -3763,9 +3835,12 @@ class Assistant(
         }
         val capturePhoto: (suspend () -> ByteArray?)? = if ((partner || audio != null) && store.config.value.vision && !visualQuestion) {
             {
-                checkCameraTurn()
+                check(store.config.value.vision) { "camera use is disabled" }
+                check(turnSeq.get() == turnToken && interaction !in l.preempted) { "the glasses closed this question" }
+                usedWifiStill = true
+                survivingStillTurnToken = turnToken
                 takeStill().also { captured ->
-                    checkCameraTurn()
+                    check(turnSeq.get() == turnToken && interaction !in l.preempted) { "the glasses closed this question" }
                     if (captured != null) keepPhoto(turn, captured)
                 }
             }
@@ -3867,19 +3942,24 @@ class Assistant(
             val queryForBrain = activeFallback?.originalQuery ?: routedQuestion
             if (activeFallback != null) say("Tool fallback confirmed: ${activeFallback.failedTool} -> ${activeFallback.fallbackTool} for \"$queryForBrain\"")
             else if (fallbackRejected) say("Tool fallback declined by \"$bareNorm\"")
-            val specEnabled = useSpecTts && !fallbackRejected
+            val specEnabled = useSpecTts && !fallbackRejected && !usedWifiStill && link === l
             if (specEnabled) specTts = SpeculativeTtsPipeline(cfgTurn, spoken(l), earlyTarget = earlyTarget)
+            val effectiveLeft = when {
+                usedWifiStill -> maxOf(left, 22_000L)
+                capturePhoto != null -> maxOf(left, 32_000L)
+                else -> left
+            }
             if (fallbackRejected) {
                 Reply(if (spoken(l).language == "ko") "알겠어요." else "Okay.", ends = true)
             } else {
-                withTimeout(left) {
+                withTimeout(effectiveLeft) {
                     brain.answer(
                         queryForBrain, spoken(l), pastOf(turn), image, note, glasses = glasses,
                         canEnd = interaction !in l.partnerTurns, capturePhoto = capturePhoto, cameraAction = cameraForTurn,
                         audio = if (fallbackForcedTool != null) null else audio,
                         fallbackQuestion = if (fallbackForcedTool != null) "" else withoutWakeWord(fallbackTranscript),
                         byPhrase = byPhrase,
-                        budgetMs = (left - 400L).coerceAtLeast(if (image != null) 9_000L else 4_500L),
+                        budgetMs = (effectiveLeft - 400L).coerceAtLeast(if (image != null || usedWifiStill) 18_000L else if (capturePhoto != null) 28_000L else 4_500L),
                         onTextDelta = if (specEnabled) { delta ->
                             if (specTtftMs < 0L) specTtftMs = System.currentTimeMillis() - started
                             specTts?.onDelta(delta)
@@ -3930,8 +4010,14 @@ class Assistant(
         val modelMs = System.currentTimeMillis() - started
         if (problem.isNotEmpty()) say("The model did not answer: $problem")
         else say("Model answered in $modelMs ms (${text.length} chars, audio=${reply.heardAudio}, actions=${reply.actions.size})")
-        if (interaction in l.closed || interaction in l.preempted || turnSeq.get() != turnToken ||
-            (interaction in l.partnerTurns && (link !== l || !l.partnerCanAnswer(interaction)))
+        val linkLostToWifiStill = usedWifiStill &&
+            turnSeq.get() == turnToken &&
+            interaction !in l.preempted &&
+            (link !== l || interaction in l.closed || (interaction in l.partnerTurns && !l.partnerCanAnswer(interaction)))
+        if (!linkLostToWifiStill && (
+                interaction in l.closed || interaction in l.preempted || turnSeq.get() != turnToken ||
+                    (interaction in l.partnerTurns && (link !== l || !l.partnerCanAnswer(interaction)))
+                )
         ) {
             specTts?.abortAndJoin(preempted = true)
             cancelHoldOn(turnToken)
@@ -3958,10 +4044,25 @@ class Assistant(
         val quiet = store.config.value.quietAfterActions && !(specTts?.hasOpenedStream == true) && problem.isEmpty() && (!l.sessionTurn || interaction in l.partnerTurns) &&
             reply.actions.isNotEmpty() && reply.actions.all { it.ok } && !ASKS.containsMatchIn(text)
         try {
-            val activeSpec = specTts?.takeIf { !quiet && problem.isEmpty() && text.isNotBlank() }
+            val activeSpec = specTts?.takeIf { !quiet && !linkLostToWifiStill && problem.isEmpty() && text.isNotBlank() }
             if (activeSpec == null) specTts?.abortAndJoin(preempted = false)
             val deliverStartMs = System.currentTimeMillis()
-            val sentMs = if (quiet) {
+            val sentMs = if (linkLostToWifiStill) {
+                withTimeoutOrNull(12_000L) {
+                    while (turnSeq.get() == turnToken && connection.state.value.link != LinkState.READY) {
+                        delay(150L)
+                    }
+                }
+                delay(350L)
+                if (!quiet && text.isNotBlank() && turnSeq.get() == turnToken) {
+                    val speakStart = System.currentTimeMillis()
+                    say("Delivering answer via Bluetooth audio after Wi-Fi still import (${text.length} chars)")
+                    speakCueMessage(text)
+                    System.currentTimeMillis() - speakStart
+                } else {
+                    0L
+                }
+            } else if (quiet) {
                 speakOnGlasses(l, interaction, shownQuestion, "", listen = shouldListen, turnToken = turnToken)
                 0L
             } else {
@@ -3990,8 +4091,12 @@ class Assistant(
             say("The answer did not reach the glasses: ${error.message}")
             update(turn) { it.copy(problem = error.why()) }
         } finally {
+            if (survivingStillTurnToken == turnToken) survivingStillTurnToken = 0L
             cancelHoldOn(turnToken)
-            if (turnSeq.get() == turnToken) setPhase(l, AssistantPhase.LISTENING)
+            if (turnSeq.get() == turnToken) {
+                val activeLink = link
+                if (activeLink != null) setPhase(activeLink, AssistantPhase.LISTENING)
+            }
         }
     }
 
@@ -4382,30 +4487,20 @@ class Assistant(
                         ToolResult("NEEDS_CONFIRMATION: Do NOT guess blurry text. Ask briefly: '원본 사진으로 찍어 볼까요?' Call read_original_photo(confirmed=true) only after the wearer agrees.", false),
                         null, emptyList(), emptyList(),
                     )
-                } else if (liveCameraOn) {
-                    // Pause the stream, take a full-resolution still, resume.
-                    val still = captureStillPausingLive()
+                } else {
+                    val still = if (liveCameraOn) captureStillPausingLive() else takeStill()
                     if (still != null) {
-                        LiveToolOutcome(
-                            ToolResult("Original still photo captured and attached. Read only the clearly legible text. Do NOT guess the rest.", false),
-                            still, emptyList(), emptyList(),
-                        )
+                        val ocr = brain.analyzeStillForLive(still, locale)
+                        say("Live AI full-still OCR (${still.size / 1000} KB): ${if (ocr.isBlank()) "empty" else "${ocr.length} chars"}")
+                        val msg = if (ocr.isNotBlank()) {
+                            "High-resolution 1600px still photo captured and attached.\n[High-Res OCR & Visual Readout]\n$ocr\n[End Readout]\nUse ONLY the clearly legible text above to answer the wearer or populate save_memo(content=...). Do NOT guess blurry or missing characters."
+                        } else {
+                            "Original high-resolution still photo captured and attached, but no clear text could be decoded. If text remains blurry, state plainly that it is out of focus or blurry without guessing."
+                        }
+                        LiveToolOutcome(ToolResult(msg, false), still, emptyList(), emptyList())
                     } else {
                         LiveToolOutcome(
                             ToolResult("Could not capture a full-resolution photo. Say only that the photo capture failed. Do NOT guess the text.", true),
-                            null, emptyList(), emptyList(),
-                        )
-                    }
-                } else {
-                    val jpeg = takeStill()
-                    if (jpeg != null) {
-                        LiveToolOutcome(
-                            ToolResult("Original high-resolution still photo captured and attached. Read the text directly from this attached photo now. Do NOT guess any characters that remain blurry.", false),
-                            jpeg, emptyList(), emptyList(),
-                        )
-                    } else {
-                        LiveToolOutcome(
-                            ToolResult("Could not capture an original photo. Say only that the photo capture failed. Do NOT claim the image was shaky or out of focus, and do NOT guess the text.", true),
                             null, emptyList(), emptyList(),
                         )
                     }

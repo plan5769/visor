@@ -996,6 +996,9 @@ internal class LiveModelSession(
     }
     internal val isLowLightBoostActive: Boolean get() = lowLightBoostActive
 
+    @Volatile private var lastHighResPhoto: ByteArray? = null
+    @Volatile private var lastHighResPhotoAtMs: Long = 0L
+
     fun clearLatestFrame() {
         latestFrame = null
         lastSentLuma = null
@@ -1911,8 +1914,18 @@ internal class LiveModelSession(
 
     private suspend fun runToolAndRecord(name: String, args: JSONObject): LiveToolOutcome {
         val userText = currentTurnUserTextForTool(name)
-        val latest = if (vision) runCatching { frameProvider() }.getOrNull()?.also { latestFrame = it } ?: latestFrame else null
+        val recentHighRes = lastHighResPhoto?.takeIf { System.currentTimeMillis() - lastHighResPhotoAtMs <= 60_000L }
+        val streamFrame = if (vision) runCatching { frameProvider() }.getOrNull()?.also { latestFrame = it } ?: latestFrame else null
+        val isSaveMemo = name == "save_memo" || name.endsWith("__save_memo")
+        val latest = if (isSaveMemo) (recentHighRes ?: streamFrame) else (streamFrame ?: recentHighRes)
         val outcome = toolset.call(name, args, latest, userText)
+        if (outcome.photo != null) {
+            latestFrame = outcome.photo
+            if (name == "read_original_photo" || name == "look_at_view" || isSaveMemo) {
+                lastHighResPhoto = outcome.photo
+                lastHighResPhotoAtMs = System.currentTimeMillis()
+            }
+        }
         if (outcome.result.isError && outcome.result.text.startsWith("[GUARD_BLOCKED]")) {
             playout.note("Live AI guard: blocked $name userText=\"${userText.take(60)}\"")
         }

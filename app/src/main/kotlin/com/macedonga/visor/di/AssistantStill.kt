@@ -88,9 +88,15 @@ class AssistantStill(
                 log("Full still: original ${w}x$h")
             }
             val out = ByteArrayOutputStream()
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
+            if (out.size() > 1_900_000) {
+                out.reset()
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 76, out)
+            }
             bitmap.recycle()
-            out.toByteArray()
+            val bytes = out.toByteArray()
+            log("Full still: encoded 1600px (${bytes.size / 1000} KB)")
+            bytes
         }
     }
 }
