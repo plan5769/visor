@@ -1313,7 +1313,7 @@ class Brain(
         if (turn.skipFunctions) return emptyList()
         return buildList {
         add(Triple("remember", REMEMBER_HELP, schema("fact", FACT_HELP)))
-        if (diary.facts().isNotEmpty()) add(Triple("forget", FORGET_HELP, schema("id", "The fact's id.")))
+        if (diary.memories.value.isNotEmpty()) add(Triple("forget", FORGET_HELP, schema("id", "The fact's id.")))
         if (turn.synthesis && config().hasOciServer) {
             add(Triple(EXTERNAL_AI_TOOL, EXTERNAL_AI_HELP, EXTERNAL_AI_SCHEMA))
         }
@@ -2351,13 +2351,13 @@ class Brain(
                 "Keep every spoken reply ultra-concise (under 40 Korean characters, 1 short sentence; for completed actions say only '저장했습니다.'/'삭제했습니다.'/'등록했습니다.'; for lists state top 2 items only) unless explicitly asked for detail. " +
                 "No markdown, lists, emoji, or status tags. Only claim actions after calling a tool. " +
                 "When saving a photo/view memo with save_memo: (1) If readable text is visible in the photo, write ONLY the organized readable text (verbatim OCR, key items, numbers, dates, prices) in content and NEVER describe surrounding scenery, desk/room objects, or background. (2) If NO readable text is visible (or text is too blurry to read), do NOT describe scenery or guess text; call location first to get the current address/coordinates and save ONLY location, date, and time in content. After save_memo succeeds, reply ONLY '저장했습니다.' with no extra explanation. " +
-                "When recommending restaurants, cafes, or places, always state the verified actual business name from results instead of generic descriptions, and only pass a confirmed exact place name to directions. " +
+                "When recommending restaurants, cafes, or places, always state the verified actual business name from results instead of generic descriptions, and only pass a confirmed exact place name to get_route or start_navigation. " +
                 "For travel time, distance, or directions from here or current location to any destination worldwide, call get_route directly (leave origin empty to use current phone GPS) rather than saying you cannot see location; call start_navigation for live turn-by-turn voice guidance, navigation_status for ETA, and stop_navigation to stop it. " +
                 "If the transcript is garbled, incomplete, or nonsensical, do not guess or call tools; ask one brief clarifying question to repeat."
         const val PHONE_PROMPT =
             "You are Visor on the user's phone. Reply briefly in plain text in the user's language without markdown, emoji, or status tags. Only claim actions after calling a tool. " +
                 "When replying in Korean, ALWAYS use polite speech (존댓말, '-요' or '-습니다') and NEVER use casual speech (반말). " +
-                "When recommending places, state verified actual business names from results, and only pass a confirmed exact place name to directions. " +
+                "When recommending places, state verified actual business names from results, and only pass a confirmed exact place name to get_route or start_navigation. " +
                 "When saving a photo memo with save_memo: if readable text exists, put ONLY the organized extracted text (OCR, numbers, dates, prices, key items) in content without surrounding scenery descriptions; if no readable text exists, call location and save ONLY location, date, and time in content. After save_memo succeeds, reply ONLY '저장했습니다.'."
         const val REMEMBER_HELP = "Keep a lasting fact about the wearer for later conversations."
         const val FORGET_HELP = "Drop a fact you remember that is wrong or outdated, or that the wearer asks you to forget."
