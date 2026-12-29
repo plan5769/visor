@@ -1184,7 +1184,7 @@ class Brain(
         if (q.isEmpty()) return true
         return (isSaveMemo && !isSaveMemoIntent(q)) ||
             (isDeleteMemo && !isDeleteMemoIntent(q)) ||
-            (isNavStart && !NAV_START_INTENT_RX.containsMatchIn(q)) ||
+            (isNavStart && !isNavStartIntent(q)) ||
             (isPhotoCapture && !PHOTO_CAPTURE_INTENT_RX.containsMatchIn(q)) ||
             (isCall && (CALL_DEFER_RX.containsMatchIn(q) || !CALL_INTENT_RX.containsMatchIn(q))) ||
             (isSwitchModel && !SWITCH_MODEL_INTENT_RX.containsMatchIn(q)) ||
@@ -1214,8 +1214,8 @@ class Brain(
         if (isDeleteMemo && !isDeleteMemoIntent(q)) {
             return "the wearer did not explicitly ask to delete a memo in this turn. Do NOT delete anything and do NOT reply '삭제했습니다.'. Answer normally or ask for confirmation."
         }
-        if (isNavStart && !NAV_START_INTENT_RX.containsMatchIn(q)) {
-            return "the wearer did not ask to start navigation in this turn. Do NOT start navigation. Answer the wearer's question normally."
+        if (isNavStart && !isNavStartIntent(q)) {
+            return "the wearer did not explicitly ask to start navigation in this turn. Do NOT start navigation and do NOT say '안내를 시작하겠습니다.' or pretend guidance started. Only ask briefly whether to start navigation to the exact confirmed place name from earlier results (do not invent a different store)."
         }
         if (isPhotoCapture && !PHOTO_CAPTURE_INTENT_RX.containsMatchIn(q)) {
             return "the wearer did not ask to take or save a photo in this turn. Do NOT capture a photo. Answer the wearer's question normally."
@@ -2403,7 +2403,23 @@ class Brain(
             if (PHOTO_MEMO_EXCLUDE_RX.containsMatchIn(q)) return false
             return PHOTO_MEMO_VISUAL_RX.containsMatchIn(q)
         }
-        private val NAV_START_INTENT_RX = Regex("""(?:네비|내비|길\s*안내|길안내|경로\s*안내|안내\s*(?:시작|켜|해\s*줘|해줘)|가는\s*길\s*안내|navigate|start\s+nav|turn[\s-]+by[\s-]+turn)""", RegexOption.IGNORE_CASE)
+        private val NAV_START_INTENT_RX = Regex(
+            """(?:네비|내비|길\s*안내|길안내|경로\s*안내|가는\s*길\s*안내|""" +
+                """안내\s*(?:시작|켜|해\s*(?:줘|줘요|줘라|주세요|달라(?:고)?|라|주라|줄래(?:요)?|주실래(?:요)?|주시겠|주겠|줄\s*수\s*있)|해줘|해주세요|해라|좀|부탁)|""" +
+                """(?:데려다|길\s*찾아|길찾아)\s*(?:줘|줘요|주세요|줄래(?:요)?|주실래(?:요)?|좀)|""" +
+                """\b(?:navigate|start\s+nav|turn[\s-]+by[\s-]+turn|take\s+me\s+to)\b)""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val NAV_START_NON_START_RX = Regex(
+            """(?:안내\s*(?:하지\s*마|하지\s*말|말고|멈춰|중지|종료|취소|꺼|했니|했어|됐니|됐어|할\s*수\s*있)|(?:네비|내비)\s*(?:꺼|종료|중지|취소|하지\s*마))""",
+            RegexOption.IGNORE_CASE,
+        )
+        private fun isNavStartIntent(raw: String): Boolean {
+            val q = raw.trim()
+            if (q.isEmpty()) return false
+            if (NAV_START_NON_START_RX.containsMatchIn(q)) return false
+            return NAV_START_INTENT_RX.containsMatchIn(q)
+        }
         private val PHOTO_CAPTURE_INTENT_RX = Regex("""(?:사진\s*(?:찍|촬영|한\s*장|남겨|저장)|찍어\s*(?:줘|주|봐|놔|둬|달라|라)|촬영\s*(?:해|하|시작|좀)|찰칵|take\s+(?:a\s+)?(?:photo|picture)|capture\s+(?:a\s+)?photo|snap\s+(?:a\s+)?photo)""", RegexOption.IGNORE_CASE)
         const val AUDIO_PROMPT = " The wearer's spoken question is attached as audio from the glasses' microphone. It may " +
             "begin with the wake phrase \"Hey Meta\"; ignore the wake phrase and answer what follows, in the language the wearer spoke."
