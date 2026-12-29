@@ -1656,7 +1656,7 @@ internal class LiveModelSession(
                                 if (liveStreaming || recentPhotoCall) {
                                     skippedPhoto = true
                                     val skipMsg = if (liveStreaming) {
-                                        "Live video frames are already streaming in this session. Do NOT guess small or blurry text; if text is unreadable, ask '잘 안 보이는데 사진으로 찍어서 확인해 볼까요?' and call read_original_photo(confirmed=true) ONLY after the wearer confirms."
+                                        "Live video frames are already streaming in this session. Do NOT guess small or blurry text; if text is unreadable, ask '잘 안 보여요. 720p로 화질을 올려서 확인해 볼까요?' and call read_original_photo(confirmed=true) ONLY after the wearer confirms."
                                     } else {
                                         "A photo from the glasses was just provided moments ago. Answer the wearer's last question directly from that image. Do NOT call look_at_view again."
                                     }
@@ -1938,7 +1938,7 @@ internal class LiveModelSession(
         val outcome = toolset.call(name, args, latest, userText)
         if (outcome.photo != null) {
             latestFrame = outcome.photo
-            if (name == "read_original_photo" || name == "look_at_view" || isSaveMemo) {
+            if (name == "read_original_photo" || name == "set_camera_resolution" || name == "look_at_view" || isSaveMemo) {
                 lastHighResPhoto = outcome.photo
                 lastHighResPhotoAtMs = System.currentTimeMillis()
             }
