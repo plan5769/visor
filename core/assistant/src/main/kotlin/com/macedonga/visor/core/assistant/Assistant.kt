@@ -1026,7 +1026,7 @@ class Assistant(
             withTimeoutOrNull(8_000L) { while (camera.isBusy) delay(200L) }
             delay(2_000L) // let the glasses move back from Wi-Fi
             withTimeoutOrNull(8_000L) { while (link?.m0 == null) delay(200L) }
-            return captureEv73Photo(waitMs = 6_000L, maxSide = 4096, quality = 90)
+            return captureEv73Photo(waitMs = 6_000L, maxSide = 1600, quality = 88)
         } finally {
             if (liveAi.active && !_translateMode.value) turnOnLiveCamera("ocr-still-resume", explicit = false)
         }
@@ -1149,26 +1149,38 @@ class Assistant(
         if (liveCameraOn && liveCameraJob?.isActive != true) {
             resetLiveCameraState()
         }
-        runCatching { liveFrame() }.getOrNull()?.let { frame ->
-            say("Live AI photo: grabbed live Wi-Fi frame (${frame.size / 1000} KB)")
-            return toModelJpeg(frame, maxSide = 1280, quality = 85) ?: frame
+        val backupLive = runCatching { liveFrame() }.getOrNull()?.let { frame ->
+            toModelJpeg(frame, maxSide = 1600, quality = 88) ?: frame
         }
         if (liveCameraOn) {
+            if (liveAi.active && !_translateMode.value) {
+                say("Live AI photo: pausing live stream for 1600px ev73 still")
+                val still = captureStillPausingLive()
+                if (still != null) {
+                    say("Live AI photo: captured ev73 still (${jpegLongSide(still)}px ${still.size / 1000} KB)")
+                    return still
+                }
+                say("Live AI photo: ev73 still missed, falling back to live frame")
+            }
+            if (backupLive != null) {
+                say("Live AI photo: grabbed live Wi-Fi frame (${backupLive.size / 1000} KB)")
+                return backupLive
+            }
             val waitUntil = System.currentTimeMillis() + 15_000L
             while (liveCameraOn && liveAi.active && System.currentTimeMillis() < waitUntil) {
                 runCatching { liveFrame() }.getOrNull()?.let { frame ->
                     say("Live AI photo: waited for live Wi-Fi frame (${frame.size / 1000} KB)")
-                    return toModelJpeg(frame, maxSide = 1280, quality = 85) ?: frame
+                    return toModelJpeg(frame, maxSide = 1600, quality = 88) ?: frame
                 }
                 delay(250L)
             }
         }
-        val ev73WaitMs = 3_500L
+        val ev73WaitMs = 6_000L
         val inFlight = pending
         if (inFlight != null && !inFlight.image.isCompleted) {
             say("Live AI photo: reusing in-flight ev73 req=${inFlight.interaction}")
             val reused = withTimeoutOrNull(ev73WaitMs) { inFlight.image.await() }
-            if (reused != null) return toModelJpeg(reused, maxSide = 1280, quality = 85) ?: reused
+            if (reused != null) return toModelJpeg(reused, maxSide = 1600, quality = 88) ?: reused
         }
         val l = link
         val m0 = l?.m0
@@ -1192,7 +1204,7 @@ class Assistant(
                     say("Live AI photo: ev73 req=$interaction airId=${airId.ifEmpty { "empty" }} ks=$killswitch")
                     val image = withTimeoutOrNull(ev73WaitMs) { waiting.image.await() }
                     if (image != null) {
-                        return toModelJpeg(image, maxSide = 1280, quality = 85) ?: image
+                        return toModelJpeg(image, maxSide = 1600, quality = 88) ?: image
                     }
                     say(
                         "Live AI photo: ev73 missed in ${ev73WaitMs}ms " +
@@ -1209,7 +1221,7 @@ class Assistant(
             if (!liveAi.active) return null
             runCatching { liveFrame() }.getOrNull()?.let { frame ->
                 say("Live AI photo: grabbed live Wi-Fi frame (${frame.size / 1000} KB)")
-                return toModelJpeg(frame, maxSide = 1280, quality = 85) ?: frame
+                return toModelJpeg(frame, maxSide = 1600, quality = 88) ?: frame
             }
             if (liveCameraOn) {
                 say("Live AI photo: skipping one-shot fallback (live camera stream is already active/recovering)")
@@ -4400,7 +4412,7 @@ class Assistant(
                         backup
                     }
                 } else {
-                    val jpeg = captureEv73Photo(waitMs = 6_000L, maxSide = 4096, quality = 90)
+                    val jpeg = captureEv73Photo(waitMs = 6_000L, maxSide = 1600, quality = 88)
                     if (jpeg != null) {
                         LiveToolOutcome(
                             ToolResult("Original high-resolution still photo captured and attached. Read the text directly from this attached photo now. Do NOT guess any characters that remain blurry.", false),
