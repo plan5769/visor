@@ -3821,20 +3821,28 @@ class Assistant(
             ?: matchCameraKeyword(withoutCustomWake(rawCommandText), spoken(l))
             ?: matchCameraKeyword(normalizedCmd, spoken(l))
         val alwaysPhoto = store.config.value.alwaysPhoto
-        val isMemoQueryOrNegation = Regex(
-            """(?:저장\s*(?:했니|했어|했냐|한\s*거야|됐니|됐어|할\s*수\s*있|되니|돼요|하지\s*마|안\s*해)|찍지\s*마|사진\s*(?:말고|없이|빼고)|메모만\s*저장)""",
+        val isPhotoMemoBlocked = Regex(
+            """(?:(?:저장|메모|기록)\s*(?:했니|했어|했냐|했나|했는지|한\s*거야|한\s*건가|됐니|됐어|됐나|됐는지|할\s*수\s*있|되니|되나|돼요|하지\s*마|하지\s*말|안\s*해|안\s*하|말고|마세요|마라|필요\s*없|하는\s*법|방법|기능|어떻게)|""" +
+                """(?:저장|메모|기록)(?:해|하)?\s*(?:달라고\s*(?:하|그럴|하면|그러면)|하면|할\s*때|할때|하는\s*거지|하라고\s*하면)|""" +
+                """(?:왜|어떻게|어디에?|언제)\s*(?:자꾸\s*|계속\s*|자동으로\s*)?(?:사진|메모|저장|기록|찍)|""" +
+                """찍지\s*(?:마|말)|사진\s*(?:말고|없이|빼고|안\s*찍|넣지\s*마|첨부하지\s*마)|(?:메모|텍스트|글|내용)만\s*저장)""",
             RegexOption.IGNORE_CASE,
         ).containsMatchIn(rawCommandText)
         val hasVisualMemoTarget = Regex(
-            """(?:사진|화면|보이는|보고\s*있는|앞에|눈앞|이거|저거|영수증|카드|간판|문서|글씨|라벨|찍어|찍고)""",
+            """(?:찍어(?:서)?|찍고|촬영\s*(?:해|해서|하고)|사진(?:도|이랑|과|으로|을|까지)?\s*(?:같이|함께|찍|저장|첨부|넣어|메모)|화면\s*(?:속|에|내용|캡처)|보이는\s*(?:거|것|내용|글|화면)|보고\s*있는|앞에\s*(?:있는|보이는)|눈앞|영수증|명함|간판|메뉴판|문서|라벨|표지판)""",
             RegexOption.IGNORE_CASE,
         ).containsMatchIn(rawCommandText)
-        val hasMemoSaveAction = Regex(
-            """(?:저장\s*(?:해|하|좀|부탁)|기록\s*(?:해|하|남|좀)|메모(?:\s*로)?\s*(?:저장|해|하|남|좀)|적어\s*(?:둬|놓|줘|주)|남겨\s*(?:둬|놓|줘|주))""",
+        val hasMemoSaveCommand = Regex(
+            """(?:저장\s*(?:해\s*(?:줘|줘요|주세요|달라(?:고)?|라|놔|둬|놓아|주라)|해줘|해주세요|해라|해놔|해둬|좀\s*해|부탁)|""" +
+                """메모\s*(?:해\s*(?:줘|줘요|주세요|달라(?:고)?|라|놔|둬|놓아|주라)|해줘|해주세요|해라|해놔|해둬|좀\s*해|부탁)|""" +
+                """(?:메모|노트|oci|오씨아이)(?:에|로|으로)?\s*(?:저장|기록|적어|남겨)\s*(?:해\s*(?:줘|줘요|주세요|달라(?:고)?|라|놔|둬)|해줘|해주세요|줘|줘요|주세요|달라(?:고)?|놔|둬|놓아|라|좀|부탁)|""" +
+                """기록\s*(?:해\s*(?:줘|줘요|주세요|달라(?:고)?|라|놔|둬)|해줘|해주세요|해라|남겨\s*(?:줘|줘요|둬|놔|주세요)|좀\s*해|부탁)|""" +
+                """(?:적어|남겨)\s*(?:줘|줘요|주세요|둬|놔|놓아|달라(?:고)?|라)|""" +
+                """(?:메모|기록|저장)\s*(?:해|좀)[.!~\s]*$)""",
             RegexOption.IGNORE_CASE,
         ).containsMatchIn(rawCommandText)
         val isPhotoMemoAsk = directCamera == null && store.config.value.vision &&
-            !isMemoQueryOrNegation && hasVisualMemoTarget && hasMemoSaveAction
+            !isPhotoMemoBlocked && hasVisualMemoTarget && hasMemoSaveCommand
         val visualQuestion = directCamera == null && (live != null || isPhotoMemoAsk || (store.config.value.vision &&
             (alwaysPhoto || visual.glassesCaptured || visual.glassesWantImage || KoreanTurnPolicy.isKoreanVisualRequest(rawCommandText) || isVisualAnalysisRequest(rawCommandText) || (!partner && audio == null && soundsVisual(transcript)))))
         var usedWifiStill = false
