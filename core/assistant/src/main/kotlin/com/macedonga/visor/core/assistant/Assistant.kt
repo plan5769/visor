@@ -514,7 +514,7 @@ class Assistant(
             lastTerminalCameraCueAtMs = now
         }
         say("Camera cue [${fb.key}]: ${fb.spoken}")
-        val wantSpeak = speak && fb.spoken.isNotBlank()
+        val wantSpeak = speak && fb.isError && fb.spoken.isNotBlank()
         if (!wantSpeak && toneFreqs == null) return
         val session = activeLiveSession
         if (wantSpeak && session != null) {
@@ -532,7 +532,7 @@ class Assistant(
                 val playout = activeLivePlayout
                 if (playout != null && liveAi.active) {
                     val outRate = 24_000
-                    val preRoll = ShortArray(outRate * 220 / 1000)
+                    val preRoll = ShortArray(outRate * (if (wantSpeak) 220 else 40) / 1000)
                     val chime = toneFreqs?.let { generateChime24k(it) } ?: ShortArray(0)
                     val gap = if (chime.isNotEmpty() && wantSpeak) ShortArray(outRate * 180 / 1000) else ShortArray(0)
                     val ttsOut = if (wantSpeak) {
@@ -600,7 +600,7 @@ class Assistant(
                 } else {
                     CameraFeedback("ALREADY_STARTING", "카메라를 켜는 중입니다. 잠시만 기다려 주세요.", "Wi-Fi 시야 연결 중…")
                 }
-                announceCameraCue(fb, cooldownMs = 3_000L)
+                announceCameraCue(fb, cooldownMs = 3_000L, toneFreqs = intArrayOf(660))
             }
             return
         }
@@ -649,11 +649,19 @@ class Assistant(
                                     delay(200L)
                                 }
                             }
-                            if (silent && (connection.state.value.link != LinkState.READY || link?.m0 == null)) {
-                                withTimeoutOrNull(12_000L) {
-                                    while (liveCameraOn && liveAi.active &&
-                                        (connection.state.value.link != LinkState.READY || link?.m0 == null)
-                                    ) {
+                            if (silent) {
+                                withTimeoutOrNull(25_000L) {
+                                    var quietSince = 0L
+                                    while (liveCameraOn && liveAi.active) {
+                                        val readyNow = connection.state.value.link == LinkState.READY && link?.m0 != null
+                                        val speakingNow = activeLivePlayout?.isSpeaking == true
+                                        if (readyNow && !speakingNow) {
+                                            val nowMs = System.currentTimeMillis()
+                                            if (quietSince == 0L) quietSince = nowMs
+                                            if (nowMs - quietSince >= 1_500L) break
+                                        } else {
+                                            quietSince = 0L
+                                        }
                                         delay(200L)
                                     }
                                 }
@@ -1067,14 +1075,22 @@ class Assistant(
         } finally {
             if (resumeAfter && liveAi.active && !_translateMode.value) {
                 scope.launch {
-                    withTimeoutOrNull(15_000L) {
-                        while (liveAi.active && !_translateMode.value &&
-                            (connection.state.value.link != LinkState.READY || link?.m0 == null)
-                        ) {
+                    delay(3_000L)
+                    withTimeoutOrNull(30_000L) {
+                        var quietSince = 0L
+                        while (liveAi.active && !_translateMode.value && !liveCameraOn) {
+                            val readyNow = connection.state.value.link == LinkState.READY && link?.m0 != null
+                            val speakingNow = activeLivePlayout?.isSpeaking == true
+                            if (readyNow && !speakingNow) {
+                                val nowMs = System.currentTimeMillis()
+                                if (quietSince == 0L) quietSince = nowMs
+                                if (nowMs - quietSince >= 1_800L) break
+                            } else {
+                                quietSince = 0L
+                            }
                             delay(200L)
                         }
                     }
-                    delay(4_000L)
                     if (liveAi.active && !_translateMode.value && !liveCameraOn) {
                         turnOnLiveCamera("ocr-still-resume", explicit = false, silent = true)
                     }
@@ -1377,7 +1393,7 @@ class Assistant(
         if (liveAi.active && !_translateMode.value) {
             if (cameraOffPhrase.containsMatchIn(cleaned)) {
                 if (!liveCameraOn && liveCameraJob?.isActive != true) {
-                    announceCameraCue(CameraFeedback("ALREADY_OFF", "카메라가 이미 꺼져 있습니다.", null), cooldownMs = 3_000L)
+                    announceCameraCue(CameraFeedback("ALREADY_OFF", "카메라가 이미 꺼져 있습니다.", null), cooldownMs = 3_000L, toneFreqs = intArrayOf(440))
                 } else {
                     turnOffLiveCamera("voice: $cleaned")
                 }
@@ -1774,7 +1790,7 @@ class Assistant(
                         }
                     }
                 }
-                kotlinx.coroutines.delay(150)
+                kotlinx.coroutines.delay(60)
                 if (translateEpoch.get() != myEpoch) return@launch
                 val withVision = translateLang == null && visionLiveStartPhrase.containsMatchIn(cleanedWords)
                 val why = if (translateLang != null) "translate: $rawWords" else if (withVision) "voice vision: $rawWords" else "voice: $rawWords"
@@ -4484,7 +4500,7 @@ class Assistant(
                     LiveToolOutcome(ToolResult("Live AI is not active right now.", true), null, emptyList(), emptyList())
                 } else if (!confirmed) {
                     LiveToolOutcome(
-                        ToolResult("NEEDS_CONFIRMATION: Do NOT guess blurry text. Ask briefly: '원본 사진으로 찍어 볼까요?' Call read_original_photo(confirmed=true) only after the wearer agrees.", false),
+                        ToolResult("NEEDS_CONFIRMATION: Do NOT guess blurry text and do NOT capture yet. Ask briefly: '잘 안 보이는데 사진으로 찍어서 확인해 볼까요?' Call read_original_photo(confirmed=true) ONLY after the wearer agrees.", false),
                         null, emptyList(), emptyList(),
                     )
                 } else {
@@ -4659,7 +4675,7 @@ class Assistant(
         activeLiveSession = session
         activeLivePlayout = livePlayout
         session.onSessionReady = {
-            playLiveEntryFeedback(livePlayout, session, "라이브 모드가 켜졌습니다.")
+            playLiveEntryFeedback(livePlayout, session, "", liveGreeting = "라이브 모드로 전환했습니다.")
         }
         session.start()
         return session
@@ -4798,13 +4814,41 @@ class Assistant(
         }
     }
 
-    private suspend fun speakCueMessage(text: String) {
+    private suspend fun synthesizeCueOrCloudPcm(text: String): SpeechPcm? {
         val c = store.config.value
-        val pcm = when (c.tts) {
-            TtsPath.EDGE -> synthesizeEdgeOrLocalFallback(text, speed = c.edgeTtsSpeed, pitch = c.edgeTtsPitch)
-            TtsPath.LOCAL -> runCatching { LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, text, speedMultiplier = c.localTtsSpeed, numStepsOverride = c.localTtsNumSteps, pitchMultiplier = c.localTtsPitch) }.getOrNull()
-            else -> null
+        if (c.tts == TtsPath.EDGE) {
+            return synthesizeEdgeOrLocalFallback(text, speed = c.edgeTtsSpeed, pitch = c.edgeTtsPitch)
         }
+        if (c.tts == TtsPath.LOCAL) {
+            return runCatching {
+                LocalTtsManager.synthesize(
+                    context, c.localTtsModel, c.localTtsVoice, text,
+                    speedMultiplier = c.localTtsSpeed,
+                    numStepsOverride = c.localTtsNumSteps,
+                    pitchMultiplier = c.localTtsPitch,
+                )
+            }.getOrNull()
+        }
+        val cloudReady = c.ttsModel.isNotBlank() && (
+            if (isGeminiTts(c.ttsBaseUrl, c.ttsModel)) effectiveGeminiTtsKey(c).isNotBlank()
+            else c.ttsBaseUrl.isNotBlank()
+            )
+        if (c.tts != TtsPath.PHONE && (c.tts == TtsPath.CLOUD || cloudReady)) {
+            val cloud = runCatching {
+                withTimeoutOrNull(CLOUD_SPEECH_WAIT_MS) { cloudSpeech(c, text) }
+            }.onFailure { err ->
+                say("Speech (BT audio): cloud TTS failed (${err.message}); falling back to phone TTS")
+            }.getOrNull()
+            if (cloud != null && cloud.samples.isNotEmpty()) {
+                say("Speech (BT audio): ${text.length} characters from ${c.ttsModel}")
+                return cloud
+            }
+        }
+        return null
+    }
+
+    private suspend fun speakCueMessage(text: String) {
+        val pcm = synthesizeCueOrCloudPcm(text)
         if (pcm != null && pcm.samples.isNotEmpty()) {
             playPcmViaAudioTrack(pcm.samples, pcm.rate, isSpeechRef = true)
         } else {
@@ -4847,33 +4891,40 @@ class Assistant(
         return out
     }
 
-    private fun playLiveEntryFeedback(playout: LivePlayout, session: LiveModelSession, spokenKo: String) {
+    private fun playLiveEntryFeedback(
+        playout: LivePlayout,
+        session: LiveModelSession,
+        spokenKo: String,
+        liveGreeting: String = "",
+    ) {
         lastExitCueAtMs = 0L
-        val until = System.currentTimeMillis() + 2_800L
+        val until = System.currentTimeMillis() + 2_200L
         if (until > session.muteInputUntilMs) session.muteInputUntilMs = until
         scope.launch(Dispatchers.IO) {
-            val c = store.config.value
-            val pcm = if (spokenKo.isNotBlank()) {
-                when (c.tts) {
-                    TtsPath.EDGE -> synthesizeEdgeOrLocalFallback(spokenKo, speed = c.edgeTtsSpeed, pitch = c.edgeTtsPitch)
-                    TtsPath.LOCAL -> runCatching { LocalTtsManager.synthesize(context, c.localTtsModel, c.localTtsVoice, spokenKo, speedMultiplier = c.localTtsSpeed, numStepsOverride = c.localTtsNumSteps, pitchMultiplier = c.localTtsPitch) }.getOrNull()
-                    else -> null
-                }
-            } else null
+            val pcm = if (spokenKo.isNotBlank()) synthesizeCueOrCloudPcm(spokenKo) else null
             if (activeLiveSession !== session) return@launch
             val waitStart = System.currentTimeMillis()
             if (liveAi.manual) {
-                while (activeLiveSession === session && System.currentTimeMillis() - waitStart < 2_200L) {
+                while (activeLiveSession === session && System.currentTimeMillis() - waitStart < 1_800L) {
                     if (liveAi.hsActive || liveAi.s0MicSeen || (liveAi.localMicActive && !liveAi.usingCommAudio)) break
-                    kotlinx.coroutines.delay(40L)
+                    kotlinx.coroutines.delay(30L)
                 }
             }
             if (activeLiveSession !== session) return@launch
             val waitedMs = System.currentTimeMillis() - waitStart
-            if (liveAi.hsActive) kotlinx.coroutines.delay(500L)
+            if (liveAi.hsActive) kotlinx.coroutines.delay(120L)
             if (activeLiveSession !== session) return@launch
             if (spokenKo.isBlank()) {
+                say("Live AI entry cue (beep+live): waited=${waitedMs}ms hs=${liveAi.hsActive} comm=${liveAi.usingCommAudio} greeting=${liveGreeting.isNotBlank()}")
                 playToneCue(playout, intArrayOf(784, 1047))
+                if (liveGreeting.isNotBlank()) {
+                    val muteUntil = System.currentTimeMillis() + 2_200L
+                    if (muteUntil > session.muteInputUntilMs) session.muteInputUntilMs = muteUntil
+                    kotlinx.coroutines.delay(220L)
+                    if (activeLiveSession === session) {
+                        session.speakLiveAnnouncement(liveGreeting)
+                    }
+                }
                 return@launch
             }
             if (pcm != null && pcm.samples.isNotEmpty()) {
@@ -6066,7 +6117,7 @@ class Assistant(
                             }
                         }
                         val hasQueuedNext = synchronized(lock) { activeBurst !== this@AudioBurst && activeBurst != null }
-                        if (!interrupted && !trackBroken && sentSamples > 0L && !hasQueuedNext) delay(120L)
+                        if (!interrupted && !trackBroken && sentSamples > 0L && !hasQueuedNext) delay(280L)
                         if (chunkCount > 0 && !turnId.startsWith("cue-")) {
                             val endU = runCatching { track.underrunCount }.getOrDefault(-1)
                             val deltaU = if (startUnderruns >= 0 && endU >= 0) endU - startUnderruns else -1
