@@ -2002,7 +2002,9 @@ class Assistant(
             say("Dropped echo during TTS: \"$text\"")
             return true
         }
-        if (!isFreshWake && l.ttsFinishedAtMs > 0L && now - l.ttsFinishedAtMs in 0..ECHO_COOLDOWN_MS) {
+        val isLongNewSpeech = cleaned.filter(Char::isLetterOrDigit).length >= 8 &&
+            cleaned.split(Regex("\\s+")).size >= 2
+        if (!isFreshWake && !isLongNewSpeech && l.ttsFinishedAtMs > 0L && now - l.ttsFinishedAtMs in 0..ECHO_COOLDOWN_MS) {
             say("Dropped echo in cooldown: \"$text\"")
             return true
         }
@@ -2027,7 +2029,8 @@ class Assistant(
             say("Dropped backchannel: \"$text\"")
             return true
         }
-        if (cleaned.filter(Char::isLetterOrDigit).length < MIN_UTTERANCE_CHARS) {
+        val isOneCharQuestion = Regex("""^(?:왜|뭐|몇)[.!?,~\s]*$""").matches(cleaned)
+        if (!isOneCharQuestion && cleaned.filter(Char::isLetterOrDigit).length < MIN_UTTERANCE_CHARS) {
             say("Dropped too-short utterance: \"$text\"")
             return true
         }
@@ -3807,7 +3810,7 @@ class Assistant(
         val normalizedCmd = withoutWakeWord(rawCommandText)
         val bareRaw = rawCommandText.trim().trimEnd('.', '!', '?', '~', ',', '…', '。', '！', '？').trim()
         val bareNorm = normalizedCmd.trim().trimEnd('.', '!', '?', '~', ',', '…', '。', '！', '？').trim()
-        val standaloneWakes = setOf("에메타", "에미터", "헤이미터", "헤이 미터", "매매타", "매매타 베타", "해임했다", "혜미타", "메타야", "메타", "헬멧타", "헬멧 타", "헬메타", "헬메 타", "해미타", "해미 타", "헤미타", "헤미 타", "해메타", "헤메타", "해이타", "헤이타")
+        val standaloneWakes = setOf("에메타", "에미터", "헤이미터", "헤이 미터", "매매타", "매매타 베타", "해임했다", "혜미타", "메타야", "메타", "헬멧타", "헬멧 타", "헬메타", "헬메 타", "해미타", "해미 타", "헤미타", "헤미 타", "해메타", "헤메타", "해이타", "헤이타", "애미타", "애미 타", "에미타", "에미 타", "헤비타", "헤비 타", "해비타", "해비 타", "1m", "100m")
         if (bareRaw in standaloneWakes || bareNorm in standaloneWakes) {
             cancelHoldOn(turnToken)
             say("0-token dropped standalone misheard wake: \"$rawCommandText\"")
@@ -3818,9 +3821,20 @@ class Assistant(
             ?: matchCameraKeyword(withoutCustomWake(rawCommandText), spoken(l))
             ?: matchCameraKeyword(normalizedCmd, spoken(l))
         val alwaysPhoto = store.config.value.alwaysPhoto
+        val isMemoQueryOrNegation = Regex(
+            """(?:저장\s*(?:했니|했어|했냐|한\s*거야|됐니|됐어|할\s*수\s*있|되니|돼요|하지\s*마|안\s*해)|찍지\s*마|사진\s*(?:말고|없이|빼고)|메모만\s*저장)""",
+            RegexOption.IGNORE_CASE,
+        ).containsMatchIn(rawCommandText)
+        val hasVisualMemoTarget = Regex(
+            """(?:사진|화면|보이는|보고\s*있는|앞에|눈앞|이거|저거|영수증|카드|간판|문서|글씨|라벨|찍어|찍고)""",
+            RegexOption.IGNORE_CASE,
+        ).containsMatchIn(rawCommandText)
+        val hasMemoSaveAction = Regex(
+            """(?:저장\s*(?:해|하|좀|부탁)|기록\s*(?:해|하|남|좀)|메모(?:\s*로)?\s*(?:저장|해|하|남|좀)|적어\s*(?:둬|놓|줘|주)|남겨\s*(?:둬|놓|줘|주))""",
+            RegexOption.IGNORE_CASE,
+        ).containsMatchIn(rawCommandText)
         val isPhotoMemoAsk = directCamera == null && store.config.value.vision &&
-            Regex("""(?:사진|화면|보이는|보고\s*있는|앞에|눈앞|이거|저거|영수증|카드|간판|문서|글씨|라벨).*(?:메모|기록|저장)|(?:메모|기록).*(?:사진|찍|저장)""")
-                .containsMatchIn(rawCommandText)
+            !isMemoQueryOrNegation && hasVisualMemoTarget && hasMemoSaveAction
         val visualQuestion = directCamera == null && (live != null || isPhotoMemoAsk || (store.config.value.vision &&
             (alwaysPhoto || visual.glassesCaptured || visual.glassesWantImage || KoreanTurnPolicy.isKoreanVisualRequest(rawCommandText) || isVisualAnalysisRequest(rawCommandText) || (!partner && audio == null && soundsVisual(transcript)))))
         var usedWifiStill = false
@@ -3986,7 +4000,15 @@ class Assistant(
             throw cancel
         } catch (error: Exception) {
             problem = error.why() + lanHint(error)
-            Reply(fallback(spoken(l)))
+            val blockedByPolicy = problem.contains("PROHIBITED_CONTENT", ignoreCase = true) ||
+                problem.contains("SAFETY", ignoreCase = true) ||
+                problem.contains("BLOCKLIST", ignoreCase = true)
+            val replyText = if (blockedByPolicy && spoken(l).language == "ko") {
+                "안전 정책상 답변하기 어려운 내용이에요."
+            } else {
+                fallback(spoken(l))
+            }
+            Reply(replyText)
         } finally {
             if (turnSeq.get() == turnToken) {
                 isToolInFlight = false
@@ -4090,9 +4112,20 @@ class Assistant(
             throw cancel
         } catch (error: Exception) {
             specTts?.abortAndJoin(preempted = false)
-            if (turnSeq.get() == turnToken) l.partnerSession(interaction)?.let(l::end)
-            say("The answer did not reach the glasses: ${error.message}")
-            update(turn) { it.copy(problem = error.why()) }
+            val closedBeforePlayback = error.message?.contains("closed this 3p turn before playback", ignoreCase = true) == true
+            if (closedBeforePlayback && !quiet && text.isNotBlank() && turnSeq.get() == turnToken && interaction !in l.preempted) {
+                say("3p turn closed before playback; delivering answer via Bluetooth audio (${text.length} chars)")
+                runCatching { speakCueMessage(text) }.onFailure { fbErr ->
+                    say("BT audio fallback after 3p close failed: ${fbErr.message}")
+                }
+                l.answered.add(interaction)
+                l.sessionOf[interaction]?.let { l.answered.add(it) }
+                update(turn) { it.copy(problem = "") }
+            } else {
+                if (turnSeq.get() == turnToken) l.partnerSession(interaction)?.let(l::end)
+                say("The answer did not reach the glasses: ${error.message}")
+                update(turn) { it.copy(problem = error.why()) }
+            }
         } finally {
             if (survivingStillTurnToken == turnToken) survivingStillTurnToken = 0L
             cancelHoldOn(turnToken)
@@ -4351,7 +4384,13 @@ class Assistant(
                 failoverBaseCreditMinutes = c.keyRetryMinutes,
             )
             activeLiveSession = session
-            session.onSessionReady = { playLiveEntryFeedback(translatePlayout, session, spokenCue) }
+            session.onSessionReady = {
+                playLiveEntryFeedback(translatePlayout, session, spokenCue)
+                scope.launch(Dispatchers.IO) {
+                    kotlinx.coroutines.delay(2_500L)
+                    warmCueMessage("통역모드가 꺼졌습니다.")
+                }
+            }
             session.start()
             return session
         }
@@ -4972,7 +5011,16 @@ class Assistant(
         val until = System.currentTimeMillis() + 2_200L
         if (until > session.muteInputUntilMs) session.muteInputUntilMs = until
         scope.launch(Dispatchers.IO) {
-            val pcm = if (spokenKo.isNotBlank()) synthesizeCueOrCloudPcm(spokenKo) else null
+            val pcmPair: Pair<ShortArray, Int>? = if (spokenKo.isNotBlank()) {
+                val ck = cueCacheKey(spokenKo)
+                cuePcmCache[ck]?.let { (s, r) ->
+                    say("Live AI entry cue (cached): ${spokenKo.length} chars")
+                    s.copyOf() to r
+                } ?: synthesizeCueOrCloudPcm(spokenKo)?.takeIf { it.samples.isNotEmpty() }?.let { fresh ->
+                    cuePcmCache[ck] = fresh.samples.copyOf() to fresh.rate
+                    fresh.samples to fresh.rate
+                }
+            } else null
             if (activeLiveSession !== session) return@launch
             val waitStart = System.currentTimeMillis()
             if (liveAi.manual) {
@@ -4985,33 +5033,40 @@ class Assistant(
             val waitedMs = System.currentTimeMillis() - waitStart
             if (liveAi.hsActive) kotlinx.coroutines.delay(120L)
             if (activeLiveSession !== session) return@launch
+            val glassesAudioMissing = liveAi.manual && !liveAi.hsActive && liveAi.localMicActive
+            if (glassesAudioMissing) {
+                say("Live AI audio warning: glasses BT headset not connected; using phone mic / non-glasses audio output")
+            }
             if (spokenKo.isBlank()) {
                 say("Live AI entry cue (beep+live): waited=${waitedMs}ms hs=${liveAi.hsActive} comm=${liveAi.usingCommAudio} greeting=${liveGreeting.isNotBlank()}")
                 playToneCue(playout, intArrayOf(784, 1047))
                 if (liveGreeting.isNotBlank()) {
-                    val muteUntil = System.currentTimeMillis() + 2_200L
+                    val effGreeting = if (glassesAudioMissing) "안경 오디오가 미연결 상태입니다. $liveGreeting" else liveGreeting
+                    val muteUntil = System.currentTimeMillis() + (if (glassesAudioMissing) 3_600L else 2_200L)
                     if (muteUntil > session.muteInputUntilMs) session.muteInputUntilMs = muteUntil
                     kotlinx.coroutines.delay(220L)
                     if (activeLiveSession === session) {
-                        session.speakLiveAnnouncement(liveGreeting)
+                        session.speakLiveAnnouncement(effGreeting)
                     }
                 }
                 return@launch
             }
-            if (pcm != null && pcm.samples.isNotEmpty()) {
-                val outRate = if (session.isUsingLocalTts && pcm.rate > 0) pcm.rate else 24_000
+            if (pcmPair != null && pcmPair.first.isNotEmpty()) {
+                val pcmSamples = pcmPair.first
+                val pcmRate = pcmPair.second
+                val outRate = if (session.isUsingLocalTts && pcmRate > 0) pcmRate else 24_000
                 val preRoll = ShortArray(outRate * 220 / 1000)
                 val chimeRaw = generateChime24k(intArrayOf(784, 1047))
                 val chime = if (outRate == 24_000) chimeRaw else resampleMonoPcm(chimeRaw, 24_000, outRate)
                 val gap = ShortArray(outRate * 240 / 1000)
-                val ttsOut = if (pcm.rate == outRate) pcm.samples else resampleMonoPcm(pcm.samples, pcm.rate, outRate)
+                val ttsOut = if (pcmRate == outRate) pcmSamples else resampleMonoPcm(pcmSamples, pcmRate, outRate)
                 val combined = ShortArray(preRoll.size + chime.size + gap.size + ttsOut.size)
                 System.arraycopy(chime, 0, combined, preRoll.size, chime.size)
                 System.arraycopy(ttsOut, 0, combined, preRoll.size + chime.size + gap.size, ttsOut.size)
                 val totalMs = combined.size * 1000L / outRate.toLong()
                 val muteUntil = System.currentTimeMillis() + totalMs + 350L
                 if (muteUntil > session.muteInputUntilMs) session.muteInputUntilMs = muteUntil
-                say("Live AI entry cue: waited=${waitedMs}ms hs=${liveAi.hsActive} localMic=${liveAi.localMicActive} comm=${liveAi.usingCommAudio} srcRate=${pcm.rate} outRate=$outRate totalMs=$totalMs")
+                say("Live AI entry cue: waited=${waitedMs}ms hs=${liveAi.hsActive} localMic=${liveAi.localMicActive} comm=${liveAi.usingCommAudio} srcRate=$pcmRate outRate=$outRate totalMs=$totalMs")
                 val cueId = "cue-tts-${UUID.randomUUID()}"
                 playout.pushAudio(cueId, combined, outRate, "", "")
                 playout.finishAudio(cueId)
@@ -7997,7 +8052,7 @@ class Assistant(
         const val LIVE_TRIGGER_DEBOUNCE_MS = 2_500L
         private val ELEVATOR_ONLY_RX = Regex("^엘리베이터[.?!,~]*$")
         private val ELEVATOR_CONT_RX = Regex("(?:어디|몇\\s*층|위치|고장|버튼|타야|있어|있나|보여)")
-        val MISHEARD_WAKE_WORD = Regex("^(?:(?:헤이|하이|에이|오케이|이|일|해이)?\\s*(?:메타|매타|메따|메다|베타|네타)|(?:hey|hi|ok|okay)\\s+meta|hey|meta|[1-9]\\s*m|헬멧\\s*타|헬메\\s*타|해임\\s*했다|혜미\\s*타|에메\\s*타|에미터|헤이\\s*미터|매매\\s*타(?:\\s*베타)?|해\\s*미\\s*타|헤\\s*미\\s*타|해\\s*메\\s*타|헤\\s*메\\s*타|해\\s*미\\s*따|헤\\s*미\\s*따|해\\s*이\\s*타|헤\\s*이\\s*타)[.?!,~]*$", RegexOption.IGNORE_CASE)
+        val MISHEARD_WAKE_WORD = Regex("^(?:(?:헤이|하이|에이|오케이|이|일|해이)?\\s*(?:메타|매타|메따|메다|베타|네타)|(?:hey|hi|ok|okay)\\s+meta|hey|meta|[1-9][0-9]*\\s*m|헬멧\\s*타|헬메\\s*타|해임\\s*했다|혜미\\s*타|에메\\s*타|에미터|헤이\\s*미터|매매\\s*타(?:\\s*베타)?|해\\s*미\\s*타|헤\\s*미\\s*타|해\\s*메\\s*타|헤\\s*메\\s*타|해\\s*미\\s*따|헤\\s*미\\s*따|해\\s*이\\s*타|헤\\s*이\\s*타|애\\s*미\\s*타|에\\s*미\\s*타|헤\\s*비\\s*타|해\\s*비\\s*타)[.?!,~]*$", RegexOption.IGNORE_CASE)
         const val FOLLOW_UP_STOP_WINDOW_MS = 25_000L
         const val MIN_UTTERANCE_CHARS = 2
         val SENTENCE_SPLIT_REGEX = Regex("(?<=[.!?。？！])\\s+|\\n+")
@@ -8030,8 +8085,10 @@ class Assistant(
         )
         val TRANSLATE_START_TRIGGER = Regex(
             """^(?:지금부터\s*)?(?:(?:일본어|중국어|영어|스페인어|프랑스어|독일어|베트남어|태국어)(?:로|으로)?\s*)?""" +
-                """(?:실시간(?:으로)?\s*)?통역(?:\s*(?:모드(?:로)?(?:\s*(?:시작|해\s*줘|해줘|켜\s*줘|켜줘))?""" +
-                """|시작|해\s*줘|해줘|켜\s*줘|켜줘|부탁해|부탁해요))?[.!?,~\s]*$""" +
+                """(?:실시간(?:으로)?\s*)?통역(?:\s*(?:모드(?:로)?(?:\s*(?:시작|해\s*줘|해줘|켜\s*줘|켜줘|켜\s*주세요|켜\s*달라(?:고)?|틀어\s*줘|전환(?:해\s*줘)?))?""" +
+                """|시작|해\s*줘|해줘|켜\s*줘|켜줘|켜\s*주세요|켜\s*달라(?:고)?|부탁해|부탁해요))?[.!?,~\s]*$""" +
+                """|^(?:[0-9]+\s*m\s*)?(?:지금부터\s*)?(?:(?:일본어|중국어|영어|스페인어|프랑스어|독일어|베트남어|태국어)(?:로|으로)?\s*)?""" +
+                """(?:실시간(?:으로)?\s*)?(?:통영|분용|동역)\s*모드(?:로)?\s*(?:시작|해\s*줘|해줘|켜\s*줘|켜줘|켜\s*주세요|켜\s*달라(?:고)?|틀어\s*줘|부탁해|부탁해요)[.!?,~\s]*$""" +
                 """|^(?:(?:start|open|turn\s+on)\s+)?""" +
                 """(?:(?:live|real[- ]?time)\s+(?:translate|translation|interpreter)(?:\s+mode)?""" +
                 """|(?:translate|translation|interpreter)\s+mode)""" +
@@ -8039,7 +8096,7 @@ class Assistant(
             RegexOption.IGNORE_CASE,
         )
         val KO_BACKCHANNEL_ONLY = Regex(
-            """^(응|어|음|으음|네|예|아|오|흠|허|그래|알았어|알겠어|맞아|오케이|uh|um|mm|hmm|yeah|yes|ok|okay)[.!?,~\s]*$""",
+            """^(응|어|음|으음|네|예|아|오|흠|허|그래|알았어|알겠어|맞아|오케이|근데\s*음|근데\s*어|그러면\s*아|그럼\s*아|어\s*음|음\s*어|uh|um|mm|hmm|yeah|yes|ok|okay)[.!?,~\s]*$""",
             RegexOption.IGNORE_CASE,
         )
         val INCOMPLETE_PAUSE_END = Regex(
