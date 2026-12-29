@@ -607,7 +607,8 @@ internal class LiveModelSession(
                 maybeLogUplink()
                 return
             }
-            val speechActive = uplinkVad.onPcmFrame(samples, now) || uplinkVad.isSpeechActive(now)
+            uplinkVad.onPcmFrame(samples, now)
+            val speechActive = uplinkVad.isSpeechActive(now)
             if (speechActive) lastVoiceActivityAtMs = now
             val outSamples = uplinkVad.boostIfQuiet(samples, speechActive)
             offlineEars?.hearPcm(outSamples)
@@ -624,8 +625,8 @@ internal class LiveModelSession(
                 maybeLogUplink()
                 return@synchronized null
             }
-            val speechHit = uplinkVad.onPcmFrame(samples, now)
-            val speechActive = speechHit || uplinkVad.isSpeechActive(now)
+            uplinkVad.onPcmFrame(samples, now)
+            val speechActive = uplinkVad.isSpeechActive(now)
             val needKeepalive = ready && lastUplinkSendAtMs > 0L && (now - lastUplinkSendAtMs) >= VAD_KEEPALIVE_MS
             if (!speechActive && !needKeepalive) {
                 if (vadWasSpeech && ready && protocol == LiveProtocol.GEMINI) {
@@ -1159,7 +1160,7 @@ internal class LiveModelSession(
             .put("inputAudioTranscription", JSONObject())
             .apply { if (!useTextOnly) put("outputAudioTranscription", JSONObject()) }
         if (!isLiveTranslate) {
-            val (triggerTok, targetTok) = if (isTranslateSession) "800" to "300" else "6000" to "3000"
+            val (triggerTok, targetTok) = if (isTranslateSession) "800" to "300" else "24000" to "12000"
             setup.put("contextWindowCompression", JSONObject().put("triggerTokens", triggerTok).put("slidingWindow", JSONObject().put("targetTokens", targetTok)))
             setup.put("sessionResumption", JSONObject().apply { resumptionHandle?.let { put("handle", it) } })
         }
@@ -1588,7 +1589,7 @@ internal class LiveModelSession(
                                 if (liveStreaming || recentPhotoCall) {
                                     skippedPhoto = true
                                     val skipMsg = if (liveStreaming) {
-                                        "Live video frames are already streaming in this session. Answer the wearer's last question directly from the latest video frame in view. Do NOT call look_at_view again."
+                                        "Live video frames are already streaming at 360p in this session. Do NOT guess small or blurry text; if text is unreadable, say it is blurry and offer set_camera_resolution (720p) or read_original_photo."
                                     } else {
                                         "A photo from the glasses was just provided moments ago. Answer the wearer's last question directly from that image. Do NOT call look_at_view again."
                                     }
