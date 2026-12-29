@@ -1197,22 +1197,12 @@ class Assistant(
         if (liveCameraOn && liveCameraJob?.isActive != true) {
             resetLiveCameraState()
         }
-        // Analysis always uses a full still; a low-resolution stream frame is not a substitute.
-        if (!liveCameraOn) return takeStill()
-        if (liveAi.active && !_translateMode.value) return captureStillPausingLive()
-        val backupLive = runCatching { liveFrame() }.getOrNull()?.let { frame ->
-            toModelJpeg(frame, maxSide = 1600, quality = 88) ?: frame
-        }
-        if (liveCameraOn) {
-            if (liveAi.active && !_translateMode.value) {
-                say("Live AI photo: pausing live stream for 1600px ev73 still")
-                val still = captureStillPausingLive()
-                if (still != null) {
-                    say("Live AI photo: captured ev73 still (${jpegLongSide(still)}px ${still.size / 1000} KB)")
-                    return still
-                }
-                say("Live AI photo: ev73 still missed, falling back to live frame")
+        val backupLive = if (liveCameraOn) {
+            runCatching { liveFrame() }.getOrNull()?.let { frame ->
+                toModelJpeg(frame, maxSide = 1600, quality = 88) ?: frame
             }
+        } else null
+        if (liveCameraOn) {
             if (backupLive != null) {
                 say("Live AI photo: grabbed live Wi-Fi frame (${backupLive.size / 1000} KB)")
                 return backupLive
@@ -3835,11 +3825,8 @@ class Assistant(
         val waiting = scope.launch { holdOn(l, interaction, turnToken) }.also { registerHoldOn(turnToken, it) }
         val image = live ?: if (visualQuestion) {
             try {
-                usedWifiStill = true
-                survivingStillTurnToken = turnToken
-                takeStill()
+                photo(l, interaction, visual)
             } catch (cancel: CancellationException) {
-                if (survivingStillTurnToken == turnToken) survivingStillTurnToken = 0L
                 cancelHoldOn(turnToken)
                 throw cancel
             }
@@ -3853,9 +3840,7 @@ class Assistant(
             {
                 check(store.config.value.vision) { "camera use is disabled" }
                 check(turnSeq.get() == turnToken && interaction !in l.preempted) { "the glasses closed this question" }
-                usedWifiStill = true
-                survivingStillTurnToken = turnToken
-                takeStill().also { captured ->
+                photo(l, interaction, visual).also { captured ->
                     check(turnSeq.get() == turnToken && interaction !in l.preempted) { "the glasses closed this question" }
                     if (captured != null) keepPhoto(turn, captured)
                 }
@@ -4504,19 +4489,36 @@ class Assistant(
                         null, emptyList(), emptyList(),
                     )
                 } else {
-                    val still = if (liveCameraOn) captureStillPausingLive() else takeStill()
+                    val capturedPair: Pair<ByteArray?, String> = if (liveCameraOn) {
+                        when (val res = liveHighResCtrl.boostAndWait(true)) {
+                            is HighResOutcome.Ready -> {
+                                val label = if (res.quality == "HIGH") "720p" else "504p"
+                                val frame: ByteArray? = res.jpeg
+                                liveHighResCtrl.restoreAsync("ocr-done")
+                                (frame ?: captureLivePhoto()) to label
+                            }
+                            else -> {
+                                say("Live AI readOriginalPhoto: high-res boost returned $res; falling back to fast capture")
+                                captureLivePhoto() to "fast"
+                            }
+                        }
+                    } else {
+                        captureLivePhoto() to "bt-ev73"
+                    }
+                    val still = capturedPair.first
+                    val srcLabel = capturedPair.second
                     if (still != null) {
                         val ocr = brain.analyzeStillForLive(still, locale)
-                        say("Live AI full-still OCR (${still.size / 1000} KB): ${if (ocr.isBlank()) "empty" else "${ocr.length} chars"}")
+                        say("Live AI still OCR [$srcLabel] (${still.size / 1000} KB): ${if (ocr.isBlank()) "empty" else "${ocr.length} chars"}")
                         val msg = if (ocr.isNotBlank()) {
-                            "High-resolution 1600px still photo captured and attached.\n[High-Res OCR & Visual Readout]\n$ocr\n[End Readout]\nUse ONLY the clearly legible text above to answer the wearer or populate save_memo(content=...). Do NOT guess blurry or missing characters."
+                            "Photo captured ($srcLabel) and attached.\n[OCR & Visual Readout]\n$ocr\n[End Readout]\nUse ONLY the clearly legible text above to answer the wearer or populate save_memo(content=...). Do NOT guess blurry or missing characters."
                         } else {
-                            "Original high-resolution still photo captured and attached, but no clear text could be decoded. If text remains blurry, state plainly that it is out of focus or blurry without guessing."
+                            "Photo captured ($srcLabel) and attached, but no clear text could be decoded. If text remains blurry, state plainly that it is out of focus or blurry without guessing."
                         }
                         LiveToolOutcome(ToolResult(msg, false), still, emptyList(), emptyList())
                     } else {
                         LiveToolOutcome(
-                            ToolResult("Could not capture a full-resolution photo. Say only that the photo capture failed. Do NOT guess the text.", true),
+                            ToolResult("Could not capture a photo. Say only that the photo capture failed. Do NOT guess the text.", true),
                             null, emptyList(), emptyList(),
                         )
                     }
@@ -4676,6 +4678,10 @@ class Assistant(
         activeLivePlayout = livePlayout
         session.onSessionReady = {
             playLiveEntryFeedback(livePlayout, session, "", liveGreeting = "라이브 모드로 전환했습니다.")
+            scope.launch(Dispatchers.IO) {
+                kotlinx.coroutines.delay(2_500L)
+                warmCueMessage("라이브 모드가 꺼졌습니다.")
+            }
         }
         session.start()
         return session
@@ -4856,6 +4862,39 @@ class Assistant(
         }
     }
 
+    private val cuePcmCache = ConcurrentHashMap<String, Pair<ShortArray, Int>>()
+
+    private fun cueCacheKey(text: String): String {
+        val c = store.config.value
+        return "${c.tts}|${c.ttsModel}|${c.ttsBaseUrl}|${c.edgeTtsSpeed}|${c.edgeTtsPitch}|${c.localTtsModel}|${c.localTtsVoice}|${c.localTtsSpeed}|${c.localTtsPitch}|$text"
+    }
+
+    private suspend fun warmCueMessage(text: String) {
+        val key = cueCacheKey(text)
+        if (cuePcmCache.containsKey(key)) return
+        val pcm = synthesizeCueOrCloudPcm(text)
+        if (pcm != null && pcm.samples.isNotEmpty()) {
+            cuePcmCache[key] = pcm.samples.copyOf() to pcm.rate
+        }
+    }
+
+    private suspend fun speakCachedCueMessage(text: String) {
+        val key = cueCacheKey(text)
+        cuePcmCache[key]?.let { (samples, rate) ->
+            say("Mode cue (cached): ${text.length} chars")
+            playPcmViaAudioTrack(samples.copyOf(), rate, isSpeechRef = true)
+            return
+        }
+        val pcm = synthesizeCueOrCloudPcm(text)
+        if (pcm != null && pcm.samples.isNotEmpty()) {
+            val frozen = pcm.samples.copyOf()
+            cuePcmCache[key] = frozen to pcm.rate
+            playPcmViaAudioTrack(frozen.copyOf(), pcm.rate, isSpeechRef = true)
+        } else {
+            speakQuotaFallbackTts(text)
+        }
+    }
+
     private fun announceLiveModeOff(wasTranslate: Boolean, reason: String) {
         val r = reason.lowercase()
         if ("quota" in r || "switching to" in r || "switching mode" in r ||
@@ -4871,7 +4910,7 @@ class Assistant(
             if (cueNow - lastErrorCueAtMs >= 1_500L) {
                 playPcmViaAudioTrack(generateChime24k(intArrayOf(587, 440)), 24_000)
             }
-            speakCueMessage(msg)
+            speakCachedCueMessage(msg)
         }
     }
 
