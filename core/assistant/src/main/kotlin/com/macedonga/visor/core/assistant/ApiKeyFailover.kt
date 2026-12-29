@@ -249,7 +249,7 @@ class ApiKeyFailoverController(
             val now = clock()
             if (enabled && backupKey.isNotBlank()) {
                 val sharedFp = keyFingerprint(primaryKey)
-                val shared = sharedDailyLockLookup?.invoke(sharedFp, now)
+                val shared = sharedDailyLockLookup?.invoke("$slotId:$sharedFp", now)
                 val curBefore = _status.value
                 val sameBefore = curBefore.activeSlot == slotId && curBefore.primaryKeyFingerprint == sharedFp
                 if (shared != null && shared.first > now && !(sameBefore && curBefore.manualLock == "FREE")) {
@@ -413,7 +413,7 @@ class ApiKeyFailoverController(
                     dailyExhausted = daily,
                 ),
             )
-            if (daily) onDailyExhausted?.invoke(fp, nextRetryAt, detail.take(120))
+            if (daily) onDailyExhausted?.invoke("$slotId:$fp", nextRetryAt, detail.take(120))
         }
     }
 

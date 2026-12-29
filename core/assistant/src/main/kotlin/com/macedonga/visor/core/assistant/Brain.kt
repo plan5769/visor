@@ -1178,7 +1178,7 @@ class Brain(
         if (!isSaveMemo && !isNavStart && !isPhotoCapture && !isCall && !isSwitchModel && !isReadOriginal) return false
         val q = rawUserText.trim()
         if (q.isEmpty()) return true
-        return (isSaveMemo && !SAVE_MEMO_INTENT_RX.containsMatchIn(q)) ||
+        return (isSaveMemo && !isSaveMemoIntent(q)) ||
             (isNavStart && !NAV_START_INTENT_RX.containsMatchIn(q)) ||
             (isPhotoCapture && !PHOTO_CAPTURE_INTENT_RX.containsMatchIn(q)) ||
             (isCall && (CALL_DEFER_RX.containsMatchIn(q) || !CALL_INTENT_RX.containsMatchIn(q))) ||
@@ -1202,7 +1202,7 @@ class Brain(
             if (!requireTranscript) return null
             return "no clear request for $name was transcribed in this turn. Do NOT execute it; briefly ask the wearer to confirm or repeat clearly."
         }
-        if (isSaveMemo && !SAVE_MEMO_INTENT_RX.containsMatchIn(q)) {
+        if (isSaveMemo && !isSaveMemoIntent(q)) {
             return "the wearer did not ask to save a memo in this turn. Do NOT save anything and do NOT reply '저장했습니다.'. Answer the wearer's question normally."
         }
         if (isNavStart && !NAV_START_INTENT_RX.containsMatchIn(q)) {
@@ -2327,6 +2327,13 @@ class Brain(
             return STILL_SHORT_YES_RX.matches(q) || STILL_COMBO_YES_RX.matches(q) || STILL_EXPLICIT_RX.containsMatchIn(q)
         }
         private val SAVE_MEMO_INTENT_RX = Regex("""(?:메모|저장(?!\s*(?:공간|용량|장치|매체|소))|기록\s*(?:해|하|남|좀)|적어\s*(?:둬|놓|줘|주|놔)|남겨\s*(?:둬|놓|줘|주|놔)|save\s+(?:a\s+)?(?:memo|note|this)|take\s+a?\s+note)""", RegexOption.IGNORE_CASE)
+        private val SAVE_MEMO_NON_SAVE_RX = Regex("""(?:저장\s*(?:했니|했어|했냐|한\s*거야|됐니|됐어|할\s*수\s*있|되니|돼요|하지\s*마|안\s*해)|메모\s*(?:했니|했어|할\s*수\s*있|하지\s*마|보여|찾아|검색|조회|읽어|알려|삭제|지워|있니|있어|뭐\s*있))""", RegexOption.IGNORE_CASE)
+        private fun isSaveMemoIntent(raw: String): Boolean {
+            val q = raw.trim()
+            if (q.isEmpty()) return false
+            if (SAVE_MEMO_NON_SAVE_RX.containsMatchIn(q)) return false
+            return SAVE_MEMO_INTENT_RX.containsMatchIn(q)
+        }
         private val NAV_START_INTENT_RX = Regex("""(?:네비|내비|길\s*안내|길안내|경로\s*안내|안내\s*(?:시작|켜|해\s*줘|해줘)|가는\s*길\s*안내|navigate|start\s+nav|turn[\s-]+by[\s-]+turn)""", RegexOption.IGNORE_CASE)
         private val PHOTO_CAPTURE_INTENT_RX = Regex("""(?:사진\s*(?:찍|촬영|한\s*장|남겨|저장)|찍어\s*(?:줘|주|봐|놔|둬|달라|라)|촬영\s*(?:해|하|시작|좀)|찰칵|take\s+(?:a\s+)?(?:photo|picture)|capture\s+(?:a\s+)?photo|snap\s+(?:a\s+)?photo)""", RegexOption.IGNORE_CASE)
         const val AUDIO_PROMPT = " The wearer's spoken question is attached as audio from the glasses' microphone. It may " +

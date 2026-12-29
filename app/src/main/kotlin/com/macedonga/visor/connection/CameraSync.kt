@@ -64,7 +64,9 @@ fun keepLandscape(
             }.distinctUntilChanged(),
         ) { ready, on -> on.takeIf { ready } }.collectLatest { on ->
             on ?: return@collectLatest
-            val legacy = settings.state.value.pending[LANDSCAPE_MODE] ?: settings.value(LANDSCAPE_MODE)
+            val stateNow = settings.state.value
+            if (on && ASPECT in stateNow.kept) return@collectLatest
+            val legacy = stateNow.pending[LANDSCAPE_MODE] ?: settings.value(LANDSCAPE_MODE)
             if (!same(Kind.BOOL, legacy, on.toString()) && settings.write(LANDSCAPE_MODE, on.toString())) {
                 log.add("Camera: landscape mode follows Media orientation, ${if (on) "on" else "off"}")
             }
