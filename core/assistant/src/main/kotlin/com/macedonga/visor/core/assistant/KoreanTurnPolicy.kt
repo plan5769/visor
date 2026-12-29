@@ -17,7 +17,7 @@ internal enum class TurnCompleteness(val silenceMs: Long) {
  */
 internal object KoreanTurnPolicy {
     private val MISHEARD_WAKE = Regex(
-        "^(?:(?:헤이|하이|에이|오케이|이|일|해이)?\\s*(?:메타|매타|메따|메다|베타|네타)|(?:hey|hi|ok|okay)\\s+meta|hey|meta|[1-9]\\s*m|헬멧\\s*타|헬메\\s*타|해임\\s*했다|혜미\\s*타|에메\\s*타|에미터|헤이\\s*미터|매매\\s*타(?:\\s*베타)?|해\\s*미\\s*타|헤\\s*미\\s*타|해\\s*메\\s*타|헤\\s*메\\s*타|해\\s*미\\s*따|헤\\s*미\\s*따|해\\s*이\\s*타|헤\\s*이\\s*타)[.?!,~]*$",
+        "^(?:(?:헤이|하이|에이|오케이|이|일|해이)?\\s*(?:메타|매타|메따|메다|베타|네타)|(?:hey|hi|ok|okay)\\s+meta|hey|meta|[1-9][0-9]*\\s*m|헬멧\\s*타|헬메\\s*타|해임\\s*했다|혜미\\s*타|에메\\s*타|에미터|헤이\\s*미터|매매\\s*타(?:\\s*베타)?|해\\s*미\\s*타|헤\\s*미\\s*타|해\\s*메\\s*타|헤\\s*메\\s*타|해\\s*미\\s*따|헤\\s*미\\s*따|해\\s*이\\s*타|헤\\s*이\\s*타|애\\s*미\\s*타|에\\s*미\\s*타|헤\\s*비\\s*타|해\\s*비\\s*타)[.?!,~]*$",
         RegexOption.IGNORE_CASE,
     )
 
@@ -41,7 +41,11 @@ internal object KoreanTurnPolicy {
         """(보이는\s*거|보이는\s*것|앞에\s*뭐|이게\s*뭐|이거\s*뭐|표현해|설명해|묘사해|읽어\s*줘|읽어줘|알려\s*줘|알려줘|봐\s*줘|봐줘|확인해)""",
         RegexOption.IGNORE_CASE,
     )
-    private val PHOTO_WORD = Regex("""(사진|카메라|찍어|촬영|화면|눈앞|앞에)""")
+    private val PHOTO_WORD = Regex("""(찍어|찍고|촬영\s*(?:해|해서|하고)|사진\s*(?:찍|촬영|으로)|눈앞|앞에|보이는\s*(?:거|것|화면)|화면\s*(?:속|에\s*(?:보이|나오|있)))""")
+    private val NON_VISUAL_META = Regex(
+        """(?:찍지\s*(?:마|말)|사진\s*(?:말고|없이|빼고|안\s*찍|해상도|화질|용량|크기|설정|기능|모드|비율|저장\s*(?:했|됐|되|돼|법|방법))|(?:저장|메모)\s*(?:했니|했어|했냐|한\s*거야|됐니|됐어|할\s*수\s*있|하지\s*마|하지\s*말|하는\s*법))""",
+        RegexOption.IGNORE_CASE,
+    )
 
     fun isMisheardWake(text: String): Boolean = MISHEARD_WAKE.matches(text.trim())
 
@@ -70,7 +74,7 @@ internal object KoreanTurnPolicy {
 
     fun isKoreanVisualRequest(text: String): Boolean {
         val t = text.trim()
-        if (t.isEmpty()) return false
+        if (t.isEmpty() || NON_VISUAL_META.containsMatchIn(t)) return false
         return PHOTO_WORD.containsMatchIn(t) && VISUAL_LOOK_INTENT.containsMatchIn(t)
     }
 

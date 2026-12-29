@@ -1336,16 +1336,27 @@ class Brain(
         val glasses = turn.glasses
         if (glasses != null) glasses.tools.find { it.short == name }?.let { return glasses.call(it.full, input) }
         turn.box.find(name)?.let { tool ->
-            val photo = turn.photo
-            val callInput = if (
-                tool.tool.name == "save_memo" &&
-                photo != null &&
-                photo.size in 1..2_000_000 &&
-                listOf("photo_base64", "image_base64", "image").none { k ->
-                    input.optString(k).let { it.isNotBlank() && it != "null" }
+            val isSaveMemo = tool.tool.name == "save_memo"
+            val attachPhoto = !isSaveMemo || shouldAttachPhotoToMemo(turn.userText)
+            val photo = if (attachPhoto) turn.photo else null
+            val callInput = if (isSaveMemo) {
+                if (
+                    photo != null &&
+                    photo.size in 1..2_000_000 &&
+                    listOf("photo_base64", "image_base64", "image").none { k ->
+                        input.optString(k).let { it.isNotBlank() && it != "null" }
+                    }
+                ) {
+                    JSONObject(input.toString()).put("photo_base64", PHOTO_BASE64)
+                } else if (!attachPhoto) {
+                    JSONObject(input.toString()).apply {
+                        remove("photo_base64")
+                        remove("image_base64")
+                        remove("image")
+                    }
+                } else {
+                    input
                 }
-            ) {
-                JSONObject(input.toString()).put("photo_base64", PHOTO_BASE64)
             } else {
                 input
             }
@@ -2326,13 +2337,43 @@ class Brain(
             if (q.isEmpty()) return false
             return STILL_SHORT_YES_RX.matches(q) || STILL_COMBO_YES_RX.matches(q) || STILL_EXPLICIT_RX.containsMatchIn(q)
         }
-        private val SAVE_MEMO_INTENT_RX = Regex("""(?:메모|저장(?!\s*(?:공간|용량|장치|매체|소))|기록\s*(?:해|하|남|좀)|적어\s*(?:둬|놓|줘|주|놔)|남겨\s*(?:둬|놓|줘|주|놔)|save\s+(?:a\s+)?(?:memo|note|this)|take\s+a?\s+note)""", RegexOption.IGNORE_CASE)
-        private val SAVE_MEMO_NON_SAVE_RX = Regex("""(?:저장\s*(?:했니|했어|했냐|한\s*거야|됐니|됐어|할\s*수\s*있|되니|돼요|하지\s*마|안\s*해)|메모\s*(?:했니|했어|할\s*수\s*있|하지\s*마|보여|찾아|검색|조회|읽어|알려|삭제|지워|있니|있어|뭐\s*있))""", RegexOption.IGNORE_CASE)
+        private val SAVE_MEMO_INTENT_RX = Regex(
+            """(?:저장\s*(?:해\s*(?:줘|줘요|주세요|달라(?:고)?|라|놔|둬|놓아|주라|주실래|주시겠)|해줘|해주세요|해라|해놔|해둬|좀\s*해|부탁)|""" +
+                """메모\s*(?:해\s*(?:줘|줘요|주세요|달라(?:고)?|라|놔|둬|놓아|주라)|해줘|해주세요|해라|해놔|해둬|좀\s*해|부탁)|""" +
+                """(?:메모|노트|oci|오씨아이)(?:에|로|으로)?\s*(?:저장|기록|적어|남겨|올려)\s*(?:해\s*(?:줘|줘요|주세요|달라(?:고)?|라|놔|둬)|해줘|해주세요|줘|줘요|주세요|달라(?:고)?|놔|둬|놓아|라|좀|부탁)|""" +
+                """기록\s*(?:해\s*(?:줘|줘요|주세요|달라(?:고)?|라|놔|둬)|해줘|해주세요|해라|남겨\s*(?:줘|줘요|둬|놔|주세요)|좀\s*해|부탁)|""" +
+                """(?:적어|남겨)\s*(?:줘|줘요|주세요|둬|놔|놓아|달라(?:고)?|라)|""" +
+                """(?:메모|기록|저장)\s*(?:해|좀)[.!~\s]*$|""" +
+                """\b(?:save\s+(?:this|that|it|a\s+memo|memo|a\s+note|note|to\s+memo)|take\s+a?\s+note|add\s+(?:a\s+)?(?:memo|note)|write\s+(?:this|that|it)\s+down)\b)""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val SAVE_MEMO_NON_SAVE_RX = Regex(
+            """(?:(?:저장|메모|기록)\s*(?:했니|했어|했냐|했나|했는지|한\s*거야|한\s*건가|됐니|됐어|됐나|됐는지|할\s*수\s*있|되니|되나|돼요|하지\s*마|하지\s*말|안\s*해|안\s*하|말고|마세요|마라|필요\s*없|하는\s*법|방법|기능|어떻게)|""" +
+                """(?:저장|메모|기록)(?:해|하)?\s*(?:달라고\s*(?:하|그럴|하면|그러면)|하면|할\s*때|할때|하는\s*거지|하라고\s*하면)|""" +
+                """(?:왜|어떻게|어디에?|언제)\s*(?:자꾸\s*|계속\s*|자동으로\s*)?(?:저장|메모|기록)|""" +
+                """(?:메모|기록)\s*(?:목록|리스트|보여|찾아|검색|조회|읽어|알려|삭제|지워|있니|있어|뭐\s*있)|""" +
+                """\b(?:did\s+you\s+save|can\s+you\s+save|how\s+to\s+save|don'?t\s+save|do\s+not\s+save)\b)""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val PHOTO_MEMO_EXCLUDE_RX = Regex(
+            """(?:찍지\s*(?:마|말)|사진\s*(?:말고|없이|빼고|안\s*찍|넣지\s*마|첨부하지\s*마|저장하지\s*마)|(?:메모|텍스트|글|내용)만\s*저장)""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val PHOTO_MEMO_VISUAL_RX = Regex(
+            """(?:찍어|찍고|촬영|사진|화면|보이는|보고\s*있는|앞에|눈앞|영수증|명함|간판|메뉴판|문서|라벨|표지판|\b(?:photo|picture|image|camera|view)\b)""",
+            RegexOption.IGNORE_CASE,
+        )
         private fun isSaveMemoIntent(raw: String): Boolean {
             val q = raw.trim()
             if (q.isEmpty()) return false
             if (SAVE_MEMO_NON_SAVE_RX.containsMatchIn(q)) return false
             return SAVE_MEMO_INTENT_RX.containsMatchIn(q)
+        }
+        private fun shouldAttachPhotoToMemo(raw: String): Boolean {
+            val q = raw.trim()
+            if (q.isEmpty() || q == AUDIO_TURN_TEXT) return true
+            if (PHOTO_MEMO_EXCLUDE_RX.containsMatchIn(q)) return false
+            return PHOTO_MEMO_VISUAL_RX.containsMatchIn(q)
         }
         private val NAV_START_INTENT_RX = Regex("""(?:네비|내비|길\s*안내|길안내|경로\s*안내|안내\s*(?:시작|켜|해\s*줘|해줘)|가는\s*길\s*안내|navigate|start\s+nav|turn[\s-]+by[\s-]+turn)""", RegexOption.IGNORE_CASE)
         private val PHOTO_CAPTURE_INTENT_RX = Regex("""(?:사진\s*(?:찍|촬영|한\s*장|남겨|저장)|찍어\s*(?:줘|주|봐|놔|둬|달라|라)|촬영\s*(?:해|하|시작|좀)|찰칵|take\s+(?:a\s+)?(?:photo|picture)|capture\s+(?:a\s+)?photo|snap\s+(?:a\s+)?photo)""", RegexOption.IGNORE_CASE)
@@ -2432,7 +2473,7 @@ class Brain(
                 "When replying in Korean, ALWAYS use polite speech (존댓말, '-요' or '-습니다') and NEVER use casual speech (반말, '-야'/'-해'/'-다') even if the wearer speaks in 반말. " +
                 "Keep every spoken reply ultra-concise (under 40 Korean characters, 1 short sentence; for completed actions say only '저장했습니다.'/'삭제했습니다.'/'등록했습니다.'; for lists state top 2 items only) unless explicitly asked for detail. " +
                 "No markdown, lists, emoji, or status tags. Only claim actions after calling a tool. " +
-                "When saving a photo/view memo with save_memo: (1) If readable text is visible in the photo, write ONLY the organized readable text (verbatim OCR, key items, numbers, dates, prices) in content and NEVER describe surrounding scenery, desk/room objects, or background. (2) If NO readable text is visible (or text is too blurry to read), do NOT describe scenery or guess text; call location first to get the current address/coordinates and save ONLY location, date, and time in content. After save_memo succeeds, reply ONLY '저장했습니다.' with no extra explanation. " +
+                "ONLY call save_memo when the wearer explicitly commands you to save a memo right now—NEVER for questions, complaints, rules, or mere mentions of '사진'/'메모'/'저장'. For text-only memos without a photo, save the requested text directly without calling location. When saving a photo/view memo with save_memo: (1) If readable text is visible in the photo, write ONLY the organized readable text (verbatim OCR, key items, numbers, dates, prices) in content and NEVER describe surrounding scenery, desk/room objects, or background. (2) If NO readable text is visible (or text is too blurry to read), do NOT describe scenery or guess text; call location first to get the current address/coordinates and save ONLY location, date, and time in content. After save_memo succeeds, reply ONLY '저장했습니다.' with no extra explanation. " +
                 "When recommending restaurants, cafes, or places, always state the verified actual business name from results instead of generic descriptions, and only pass a confirmed exact place name to get_route or start_navigation. " +
                 "For travel time, distance, or directions from here or current location to any destination worldwide, call get_route directly (leave origin empty to use current phone GPS) rather than saying you cannot see location; call start_navigation for live turn-by-turn voice guidance, navigation_status for ETA, and stop_navigation to stop it. " +
                 "If the transcript is garbled, incomplete, or nonsensical, do not guess or call tools; ask one brief clarifying question to repeat."
