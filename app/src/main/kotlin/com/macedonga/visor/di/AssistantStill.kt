@@ -78,25 +78,32 @@ class AssistantStill(
             return null
         }
         return withContext(Dispatchers.IO) {
-            val source = ImageDecoder.createSource(context.contentResolver, Uri.parse(kept.uri))
-            val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                val w = info.size.width
-                val h = info.size.height
-                val long = maxOf(w, h)
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                if (long > 1600) decoder.setTargetSize(w * 1600 / long, h * 1600 / long)
-                log("Full still: original ${w}x$h")
+            try {
+                val source = ImageDecoder.createSource(context.contentResolver, Uri.parse(kept.uri))
+                val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    val w = info.size.width
+                    val h = info.size.height
+                    val long = maxOf(w, h)
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    if (long > 1600) decoder.setTargetSize(w * 1600 / long, h * 1600 / long)
+                    log("Full still: original ${w}x$h")
+                }
+                val out = ByteArrayOutputStream()
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
+                if (out.size() > 1_900_000) {
+                    out.reset()
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 76, out)
+                }
+                bitmap.recycle()
+                val bytes = out.toByteArray()
+                log("Full still: encoded 1600px (${bytes.size / 1000} KB)")
+                bytes
+            } finally {
+                runCatching { context.contentResolver.delete(Uri.parse(kept.uri), null, null) }
+                runCatching { media.index.remove(taken.handle) }
+                runCatching { media.index.dismiss(taken.handle) }
+                log("Full still: deleted temp gallery copy ${taken.handle}")
             }
-            val out = ByteArrayOutputStream()
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
-            if (out.size() > 1_900_000) {
-                out.reset()
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 76, out)
-            }
-            bitmap.recycle()
-            val bytes = out.toByteArray()
-            log("Full still: encoded 1600px (${bytes.size / 1000} KB)")
-            bytes
         }
     }
 }

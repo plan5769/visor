@@ -530,12 +530,12 @@ class Brain(
             "Now: ${ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ENGLISH))}. " +
             "Call location for current address/coordinates, get_route for travel time or distance from here to any destination worldwide (leave origin empty for current GPS), start_navigation ONLY when the wearer explicitly asks to start turn-by-turn guidance in this turn (never for distance/time questions—use get_route—or unclear speech), navigation_status for remaining time/next turn, and stop_navigation to end guidance. Invoke navigation/location tools silently without speaking a filler sentence first, then answer once after the result arrives. NEVER call location unprompted, and never say you lack location without calling the tool first. " +
             "When a tool call (such as location or weather) is needed, emit the tool call immediately without speaking an apology or filler first, wait for the tool result, and answer once clearly. Reuse any location or address already obtained in this session for follow-up questions about directions or nearby places. " +
-            (if (capturePhoto != null) "When live video frames are already streaming from the glasses, answer visual questions directly from those frames and do NOT call look_at_view. NEVER guess, invent, or fabricate text, titles, numbers, or document content that are too small or blurry to read clearly—if you cannot read every word clearly, call read_original_photo(confirmed=true) immediately WITHOUT first saying it is blurry or unreadable (stay silent or say at most '잠시만요.' while calling the tool), and only if the returned readout still has no legible text, state honestly that it is too blurry to read. Call look_at_view ONLY when no live video frames are streaming and the wearer asks to see, read, translate, or analyze what is in front of them; call it at most once per question. Call take_photo, record_video, or record_hyperlapse ONLY when the wearer explicitly asks to shoot/record media to save without analysis (never on unclear speech or visual questions). " else "") +
-            (if (setCameraResolution != null) "At default 360p, tiny or blurry text/numbers cannot be read reliably. NEVER guess unreadable text. Whenever the wearer asks to read, translate, or check text, numbers, labels, receipts, screens, or signs and any text is small, blurry, or not clearly legible, do NOT ask for confirmation and do NOT call set_camera_resolution first—call read_original_photo(confirmed=true) directly right away to capture a 1600px ev73 still photo (never use take_photo to read text, because take_photo only saves without returning an image). Call read_original_photo at most once per question. Call set_camera_resolution(action='boost'|'normal', confirmed=true) only when the wearer explicitly asks to raise, keep, or lower the live video stream resolution. " else "") +
-            (if (identifyPlace != null) "When the wearer asks what building, shop, or place they are looking at (e.g. '저 건물 뭐야', '여기 어디야'), read any visible signboard/building text in the current frame and call identify_place(sign_text=...) silently first, then cross-check the GPS address and nearby POI candidates against the visible facade/signage. Do NOT guess if GPS is coarse or candidates do not match. If signs look blurry or tiny, call read_original_photo(confirmed=true) directly without asking first and call identify_place again with the clearer sign_text. " else "") +
-            (if (hasSaveMemo) "ONLY when the wearer explicitly asks in this turn to save a memo (e.g. '메모 저장', '기록해 줘')—NEVER from unclear speech, ambient noise, or normal questions—save a photo/view memo: (0) If read_original_photo is available and no 1600px still photo was captured yet in this turn, call read_original_photo(confirmed=true) directly FIRST without asking before reading text or calling save_memo. (1) If readable text exists, organize ONLY the readable text (verbatim OCR, numbers, dates, prices, key items) in save_memo content and NEVER pad with surrounding scenery or background object descriptions. (2) If NO readable text exists (or text remains illegible), do NOT describe scenery or guess text; call location first (if not already known in this session) and save ONLY current location (address/coordinates) plus current date and time in content. After save_memo succeeds, reply ONLY '저장했습니다.' with no extra explanation. Use list_memos, search_memos, and delete_memo to manage memos. " else "") +
+            (if (capturePhoto != null) "When live video frames are already streaming from the glasses, answer visual questions directly from those frames and do NOT call look_at_view. NEVER guess, invent, or fabricate text, titles, numbers, or document content that are too small or blurry to read clearly—if you cannot read every word clearly from the live stream, do NOT capture a photo automatically; ask briefly '잘 안 보이는데 사진으로 찍어서 확인해 볼까요?' and call read_original_photo(confirmed=true) ONLY after the wearer agrees. Call look_at_view ONLY when no live video frames are streaming and the wearer asks to see, read, translate, or analyze what is in front of them; call it at most once per question. Call take_photo, record_video, or record_hyperlapse ONLY when the wearer explicitly asks to shoot/record media to save without analysis (never on unclear speech or visual questions). " else "") +
+            (if (setCameraResolution != null) "At default 360p, tiny or blurry text/numbers cannot be read reliably. NEVER guess unreadable text. If the wearer asks about something whose text is too small or blurry to read clearly, do NOT call read_original_photo(confirmed=true) without asking first—ask briefly '잘 안 보이는데 사진으로 찍어서 확인해 볼까요?' and call read_original_photo(confirmed=true) ONLY after the wearer confirms or explicitly asks to take a photo to read it (stay silent while invoking the tool after confirmation so speech and camera capture do not overlap; never use take_photo to read text). Call read_original_photo at most once per question. Call set_camera_resolution(action='boost'|'normal', confirmed=true) only when the wearer explicitly asks to raise, keep, or lower live stream resolution. " else "") +
+            (if (identifyPlace != null) "When the wearer asks what building, shop, or place they are looking at (e.g. '저 건물 뭐야', '여기 어디야'), read any visible signboard/building text in the current frame and call identify_place(sign_text=...) silently first, then cross-check the GPS address and nearby POI candidates against the visible facade/signage. Do NOT guess if GPS is coarse or candidates do not match. If signs look blurry or tiny, ask '잘 안 보이는데 사진으로 찍어서 확인해 볼까요?' first and call read_original_photo(confirmed=true) only after confirmation. " else "") +
+            (if (hasSaveMemo) "ONLY when the wearer explicitly asks in this turn to save a memo (e.g. '메모 저장', '기록해 줘')—NEVER from unclear speech, ambient noise, or normal questions—save a photo/view memo: (0) When the wearer explicitly asks to save a photo/view memo in this turn and read_original_photo is available with no 1600px still captured yet, call read_original_photo(confirmed=true) first (staying silent while capturing) before calling save_memo. (1) If readable text exists, organize ONLY the readable text (verbatim OCR, numbers, dates, prices, key items) in save_memo content and NEVER pad with surrounding scenery or background object descriptions. (2) If NO readable text exists (or text remains illegible), do NOT describe scenery or guess text; call location first (if not already known in this session) and save ONLY current location (address/coordinates) plus current date and time in content. After save_memo succeeds, reply ONLY '저장했습니다.' with no extra explanation. Use list_memos, search_memos, and delete_memo to manage memos. " else "") +
             "Use calendar for today's or upcoming schedule, play_media to start a specific song/artist/podcast (media_control only pauses/resumes/skips), now_playing for the current track, and phone_status for phone battery, charging, network, or ringer/DND state. " +
-            (if (checkPrice != null) "When asked for a product's price, lowest price, price comparison, or used/market rate (e.g. '이거 얼마야', '최저가 얼마', '중고 시세'), FIRST confirm the exact product name, model number, and capacity/option (call read_original_photo(confirmed=true) directly without asking if blurry), then call check_price(query=..., kind='retail'|'used'|'market') silently before answering. State ONLY the price range in 1 short sentence under 35 Korean characters without extra disclaimers, and never invent numbers. " else "") +
+            (if (checkPrice != null) "When asked for a product's price, lowest price, price comparison, or used/market rate (e.g. '이거 얼마야', '최저가 얼마', '중고 시세'), FIRST confirm the exact product name, model number, and capacity/option (ask '잘 안 보이는데 사진으로 찍어서 확인해 볼까요?' first if blurry, then call read_original_photo(confirmed=true) after confirmation), then call check_price(query=..., kind='retail'|'used'|'market') silently before answering. State ONLY the price range in 1 short sentence under 35 Korean characters without extra disclaimers, and never invent numbers. " else "") +
             (if (effWebLookup != null) "When asked for current web facts, store hours, news, or prices that location/get_route/weather cannot answer, call web_lookup(query=...) silently and answer briefly; NEVER call web_lookup for routes, distances, navigation, location, weather, or unclear speech. " else "") +
             (if (clockAction != null) "When asked to set a timer (e.g. '3분 타이머'), set an alarm (e.g. '내일 7시 알람'), or open timers/alarms, call clock(action='set_timer'|'set_alarm'|'show_timers'|'show_alarms', ...) immediately and never claim it is set without calling the tool. " else "") +
             (if (manageScheduleTool != null) "For persistent OCI alarms and schedules with Telegram reminders (list, add, toggle ON/OFF or done, delete — e.g. '내 일정 목록', '알람 삭제', '스케줄 등록'), call $manageScheduleTool(action='list'|'add_alarm'|'toggle_alarm'|'delete_alarm'|'add_schedule'|'toggle_schedule'|'delete_schedule', ...). For toggle/delete, call action='list' first to confirm the exact id if unknown. Use clock for immediate phone timers/ringing alarms, calendar for reading phone calendars, and $manageScheduleTool for OCI alarms/schedules with reminders. " else "") +
@@ -576,10 +576,10 @@ class Brain(
                 .put(
                     "properties",
                     JSONObject()
-                        .put("confirmed", JSONObject().put("type", "boolean").put("description", "true when reading/checking small or blurry text, signs, labels, or saving a photo memo without needing prior confirmation, or after wearer confirmation; otherwise false.")),
+                        .put("confirmed", JSONObject().put("type", "boolean").put("description", "true ONLY after the wearer confirmed taking a photo or explicitly asked in this turn to take a photo / save a photo memo; otherwise false.")),
                 )
                 .put("required", JSONArray().put("confirmed"))
-            val ocrHelp = "Capture a 1600px ev73 still photo and attach it to read text, numbers, labels, signs, or save a photo memo. Call directly with confirmed=true whenever text is not clearly legible or the wearer asks to read text or save a photo memo—no confirmation prompt needed. Not save-only take_photo."
+            val ocrHelp = "Capture a temporary 1600px still photo for high-resolution OCR or a requested photo memo. Use confirmed=true ONLY after the wearer confirms or explicitly asks to take a photo / save a photo memo; otherwise ask first with confirmed=false. Not save-only take_photo."
             openAi.put(
                 JSONObject().put("type", "function").put("name", "read_original_photo").put("description", ocrHelp)
                     .put("parameters", JSONObject(ocrSchema.toString())),
@@ -688,7 +688,12 @@ class Brain(
                     )
                 }
                 if (name == "read_original_photo" && readOriginalPhoto != null) {
-                    return@withContext readOriginalPhoto(input.optBoolean("confirmed", false))
+                    val requestedConfirmed = input.optBoolean("confirmed", false)
+                    val effectiveConfirmed = requestedConfirmed && isStillCaptureConfirmed(userText)
+                    if (requestedConfirmed && !effectiveConfirmed) {
+                        onUsage?.invoke("Live AI guard: requiring confirmation before read_original_photo userText=\"${userText.take(60)}\"")
+                    }
+                    return@withContext readOriginalPhoto(effectiveConfirmed)
                 }
                 if (name == "identify_place" && identifyPlace != null) {
                     return@withContext identifyPlace(
@@ -1169,14 +1174,16 @@ class Brain(
         val isPhotoCapture = isPhotoCaptureTool(name, name)
         val isCall = isCallTool(name)
         val isSwitchModel = isSwitchModelTool(name, mcpToolName)
-        if (!isSaveMemo && !isNavStart && !isPhotoCapture && !isCall && !isSwitchModel) return false
+        val isReadOriginal = name == "read_original_photo"
+        if (!isSaveMemo && !isNavStart && !isPhotoCapture && !isCall && !isSwitchModel && !isReadOriginal) return false
         val q = rawUserText.trim()
         if (q.isEmpty()) return true
         return (isSaveMemo && !SAVE_MEMO_INTENT_RX.containsMatchIn(q)) ||
             (isNavStart && !NAV_START_INTENT_RX.containsMatchIn(q)) ||
             (isPhotoCapture && !PHOTO_CAPTURE_INTENT_RX.containsMatchIn(q)) ||
             (isCall && (CALL_DEFER_RX.containsMatchIn(q) || !CALL_INTENT_RX.containsMatchIn(q))) ||
-            (isSwitchModel && !SWITCH_MODEL_INTENT_RX.containsMatchIn(q))
+            (isSwitchModel && !SWITCH_MODEL_INTENT_RX.containsMatchIn(q)) ||
+            (isReadOriginal && !isStillCaptureConfirmed(q))
     }
 
     private fun toolIntentBlockReason(
@@ -2302,6 +2309,19 @@ class Brain(
             """(?:(?:모델|엔진)\s*(?:을|를)?\s*(?:바꿔|바꾸|변경|전환|교체)|(?:gemini|제미나이|재미나이|gpt|지피티|claude|클로드|qwen|큐웬|groq|그록|llama|라마|deepseek|딥시크)[^\n]{0,16}(?:로|으로)\s*(?:바꿔|바꾸|변경|전환|교체)|\b(?:switch|change)\s+(?:the\s+)?(?:assistant\s+)?model\b)""",
             RegexOption.IGNORE_CASE,
         )
+        private val STILL_SHORT_YES_RX = Regex(
+            """^(?:응|어|네|예|그래|그래요|좋아|좋아요|알았어|알았어요|알겠어|알겠어요|오케이|부탁해|부탁해요|해\s*줘|해줘|해\s*주세요|확인해\s*줘|확인해\s*봐|찍어\s*줘|찍어\s*봐|ok|okay|yes|yeah|yep|sure|please|go\s+ahead)[요.!?~,\s]*$""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val STILL_EXPLICIT_RX = Regex(
+            """(?:사진|촬영|원본|찍어|찍고|찍자|확인해\s*(?:봐|줘|주)|그래\s*(?:찍|해|확인)|좋아\s*(?:찍|해|확인)|메모|저장|기록|take\s+a?\s*photo|capture\s+a?\s*photo)""",
+            RegexOption.IGNORE_CASE,
+        )
+        private fun isStillCaptureConfirmed(rawUserText: String): Boolean {
+            val q = rawUserText.trim()
+            if (q.isEmpty()) return false
+            return STILL_SHORT_YES_RX.matches(q) || STILL_EXPLICIT_RX.containsMatchIn(q)
+        }
         private val SAVE_MEMO_INTENT_RX = Regex("""(?:메모|저장(?!\s*(?:공간|용량|장치|매체|소))|기록\s*(?:해|하|남|좀)|적어\s*(?:둬|놓|줘|주|놔)|남겨\s*(?:둬|놓|줘|주|놔)|save\s+(?:a\s+)?(?:memo|note|this)|take\s+a?\s+note)""", RegexOption.IGNORE_CASE)
         private val NAV_START_INTENT_RX = Regex("""(?:네비|내비|길\s*안내|길안내|경로\s*안내|안내\s*(?:시작|켜|해\s*줘|해줘)|가는\s*길\s*안내|navigate|start\s+nav|turn[\s-]+by[\s-]+turn)""", RegexOption.IGNORE_CASE)
         private val PHOTO_CAPTURE_INTENT_RX = Regex("""(?:사진\s*(?:찍|촬영|한\s*장|남겨|저장)|찍어\s*(?:줘|주|봐|놔|둬|달라|라)|촬영\s*(?:해|하|시작|좀)|찰칵|take\s+(?:a\s+)?(?:photo|picture)|capture\s+(?:a\s+)?photo|snap\s+(?:a\s+)?photo)""", RegexOption.IGNORE_CASE)

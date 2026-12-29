@@ -967,6 +967,23 @@ internal class LiveModelSession(
         }
     }
 
+    fun speakLiveAnnouncement(exactPhrase: String) {
+        val socket = ws ?: return
+        if (!ready || closed.get() || exactPhrase.isBlank()) return
+        if (protocol == LiveProtocol.GEMINI) {
+            noteTurnInput()
+            val prompt = "[System] Immediately say ONLY this exact Korean sentence aloud with no extra words, greeting, or explanation: $exactPhrase"
+            val part = JSONObject().put("text", prompt)
+            val turn = JSONObject().put("role", "user").put("parts", JSONArray().put(part))
+            val msg = JSONObject().put(
+                "clientContent",
+                JSONObject().put("turns", JSONArray().put(turn)).put("turnComplete", true),
+            )
+            socket.send(msg.toString())
+            playout.note("Live AI: requested live announcement \"$exactPhrase\"")
+        }
+    }
+
 
     @Volatile private var lowLightBoostActive: Boolean = false
     private var lowLightStreak = 0
@@ -1639,7 +1656,7 @@ internal class LiveModelSession(
                                 if (liveStreaming || recentPhotoCall) {
                                     skippedPhoto = true
                                     val skipMsg = if (liveStreaming) {
-                                        "Live video frames are already streaming at 360p in this session. Do NOT guess small or blurry text; to read any text, call read_original_photo(confirmed=true) now."
+                                        "Live video frames are already streaming in this session. Do NOT guess small or blurry text; if text is unreadable, ask '잘 안 보이는데 사진으로 찍어서 확인해 볼까요?' and call read_original_photo(confirmed=true) ONLY after the wearer confirms."
                                     } else {
                                         "A photo from the glasses was just provided moments ago. Answer the wearer's last question directly from that image. Do NOT call look_at_view again."
                                     }

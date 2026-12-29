@@ -941,7 +941,7 @@ internal class LiveAi(
         const val AIR_SESSION_MS = 10_000
         const val MAX_EARLY_CHUNKS = 50
         const val START_GRACE_MS = 1_500L
-        const val MANUAL_MIC_FALLBACK_MS = 1_200L
+        const val MANUAL_MIC_FALLBACK_MS = 150L
         const val S0_IDLE_FALLBACK_MS = 2_000L
         const val LOCAL_MIC_RATE = 16_000
         const val LOCAL_MIC_CHUNK_SAMPLES = 640

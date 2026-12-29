@@ -73,6 +73,11 @@ class GalleryIndex(context: Context) {
 
     fun put(kept: Kept) = write { it + (kept.handle to kept) }
 
+    fun remove(handle: String) {
+        write { it - handle }
+        originals(handle).deleteRecursively()
+    }
+
     @Synchronized
     private fun write(change: (Map<String, Kept>) -> Map<String, Kept>) {
         _entries.update(change)
