@@ -2317,10 +2317,14 @@ class Brain(
             """(?:사진|촬영|원본|찍어|찍고|찍자|확인해\s*(?:봐|줘|주)|그래\s*(?:찍|해|확인)|좋아\s*(?:찍|해|확인)|메모|저장|기록|take\s+a?\s*photo|capture\s+a?\s*photo)""",
             RegexOption.IGNORE_CASE,
         )
+        private val STILL_COMBO_YES_RX = Regex(
+            """^(?:응|어|네|예|그래|그래요|좋아|좋아요|오케이|ok|okay|yes|yeah|yep|sure)[,.\s]+(?:응|네|해\s*줘|해줘|해\s*주세요|해\s*봐|확인해\s*줘|확인해\s*봐|올려\s*줘|올려줘|올려\s*봐|올려\s*주세요|다시\s*봐\s*줘|다시\s*읽어\s*줘|부탁해|부탁해요|그래|좋아|go\s+ahead)[요.!?~,\s]*$""",
+            RegexOption.IGNORE_CASE,
+        )
         private fun isStillCaptureConfirmed(rawUserText: String): Boolean {
             val q = rawUserText.trim()
             if (q.isEmpty()) return false
-            return STILL_SHORT_YES_RX.matches(q) || STILL_EXPLICIT_RX.containsMatchIn(q)
+            return STILL_SHORT_YES_RX.matches(q) || STILL_COMBO_YES_RX.matches(q) || STILL_EXPLICIT_RX.containsMatchIn(q)
         }
         private val SAVE_MEMO_INTENT_RX = Regex("""(?:메모|저장(?!\s*(?:공간|용량|장치|매체|소))|기록\s*(?:해|하|남|좀)|적어\s*(?:둬|놓|줘|주|놔)|남겨\s*(?:둬|놓|줘|주|놔)|save\s+(?:a\s+)?(?:memo|note|this)|take\s+a?\s+note)""", RegexOption.IGNORE_CASE)
         private val NAV_START_INTENT_RX = Regex("""(?:네비|내비|길\s*안내|길안내|경로\s*안내|안내\s*(?:시작|켜|해\s*줘|해줘)|가는\s*길\s*안내|navigate|start\s+nav|turn[\s-]+by[\s-]+turn)""", RegexOption.IGNORE_CASE)
