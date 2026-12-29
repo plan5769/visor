@@ -311,44 +311,6 @@ class Brain(
         if (forcedTool == "location" || (hasDirectText && isDirectLocationQuery(localQuestion))) {
             return@withContext runLocationFast()
         }
-        val weatherPlan = if (forcedTool == null && hasDirectText) extractWeatherFastPlan(localQuestion) else null
-        if (weatherPlan != null) {
-            val fastTurn = Turn(Toolbox(emptyList(), ""), skipFunctions = true)
-            val wArgs = JSONObject()
-            val wProps = handsetTools.tools.firstOrNull { it.first == "weather" }?.third?.optJSONObject("properties")
-            if (weatherPlan.place.isNotEmpty()) {
-                val pKey = listOf("place", "location", "city", "query").firstOrNull { wProps == null || wProps.has(it) } ?: "place"
-                wArgs.put(pKey, weatherPlan.place)
-            }
-            if (wProps == null || wProps.has("days")) {
-                wArgs.put("days", weatherPlan.days)
-            }
-            val t0 = System.currentTimeMillis()
-            val out = kotlinx.coroutines.withTimeoutOrNull(7_000L) {
-                runTool("weather", wArgs, fastTurn)
-            }
-            onUsage?.invoke("Brain fast: weather (${System.currentTimeMillis() - t0}ms err=${out == null || out.isError} place='${weatherPlan.place}' days=${weatherPlan.days} detail='${out?.text?.take(90)?.replace('\n', ' ') ?: "timeout"}')")
-            if (out == null || out.isError) {
-                val msg = if (isKoLang) "날씨 응답이 없어요. 웹 검색으로 찾을까요?" else "Weather didn't respond. Search the web instead?"
-                return@withContext Reply(msg, ends = false, fallback = ToolFallback(localQuestion, "weather", "google_search"))
-            }
-            val formatted = if (isKoLang && weatherPlan.simple) formatFastWeatherKo(out.text, wantsTomorrow = weatherPlan.days == 2 && "내일" in localQuestion) else null
-            if (formatted != null) return@withContext Reply(formatted, ends = false)
-            val cFast = (if (byPhrase || baseCfg.routingMode == RoutingMode.OCI_EXTERNAL) baseCfg.ociConfig else null) ?: ready()
-            val sumSys = (if (audience == Audience.PHONE) PHONE_PROMPT else SYSTEM_PROMPT) +
-                (if (audience == Audience.GLASSES) " The glasses are set to ${locale.getDisplayLanguage(Locale.ENGLISH)}." else "") +
-                nowStamp + " Answer in 1 short spoken sentence (under 35 Korean characters, polite 존댓말, temperature and condition only) using only the weather data provided."
-            val sumAns = (try {
-                ask(cFast, sumSys, emptyList(), "$localQuestion\nWeather data: ${out.text}", null, null, fastTokens, false, Turn(Toolbox(emptyList(), ""), skipFunctions = true), turnDeadlineMs, onTextDelta = onTextDelta, onStreamReset = onStreamReset)
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (_: Exception) {
-                ""
-            }).replace(VISOR_NOTE, "").trim()
-            if (sumAns.isNotEmpty()) return@withContext Reply(sumAns, ends = false)
-            val fallbackMsg = if (isKoLang) "날씨 정보를 정리하지 못했어요. 웹 검색으로 찾을까요?" else "Could not summarize weather. Search the web instead?"
-            return@withContext Reply(fallbackMsg, ends = false, fallback = ToolFallback(localQuestion, "weather", "google_search"))
-        }
         if (forcedTool == null && hasDirectText && baseCfg.webSearch && isSearchOnlyQuery(localQuestion)) {
             return@withContext runSearchOnlyFast(localQuestion)
         }
@@ -2246,7 +2208,6 @@ class Brain(
         JSONObject().put("data", Base64.encodeToString(wav, Base64.NO_WRAP)).put("format", "wav"),
     )
 
-    private data class WeatherFastPlan(val place: String, val days: Int, val simple: Boolean)
 
     private fun fallbackPromptFor(failedTool: String, isKo: Boolean): String = when (failedTool) {
         "weather" -> if (isKo) "날씨 응답이 없어요. 웹 검색으로 찾을까요?" else "Weather didn't respond. Search the web instead?"
@@ -2265,35 +2226,6 @@ class Brain(
         return SEARCH_ONLY_RX.containsMatchIn(q)
     }
 
-    private fun extractWeatherFastPlan(raw: String): WeatherFastPlan? {
-        val q = raw.trim()
-        if (q.isEmpty()) return null
-        if (WEATHER_EXCLUDE_RX.containsMatchIn(q) || TOOL_OR_VISUAL_GUARD_RX.containsMatchIn(q)) return null
-        if (!WEATHER_CORE_RX.containsMatchIn(q)) return null
-        val days = when {
-            "이번 주" in q || "이번주" in q || "주간" in q -> 5
-            "모레" in q -> 3
-            "내일" in q || "tomorrow" in q.lowercase(Locale.US) -> 2
-            else -> 1
-        }
-        val simple = !WEATHER_COMPLEX_RX.containsMatchIn(q)
-        val enPlace = EN_WEATHER_PLACE_RX.find(q)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-        if (enPlace.isNotEmpty()) return WeatherFastPlan(enPlace, days, simple)
-        val stripped = q
-            .replace(Regex("""[?!.,~。？！]"""), " ")
-            .replace(WEATHER_STOPWORDS_RX, " ")
-            .trim()
-            .split(Regex("""\s+"""))
-            .filter { it.isNotBlank() }
-            .map { tok ->
-                if (tok.length >= 3) tok.replace(Regex("""(?:에서|으로|쪽|근처)$"""), "")
-                    .replace(Regex("""(?:은|는|이|가|의)$"""), "")
-                else tok
-            }
-            .filter { it.length >= 2 && it !in WEATHER_RESIDUAL_STOP && !it.startsWith("어떠") && !it.startsWith("어떨") && !it.startsWith("어떻") }
-        val place = stripped.firstOrNull().orEmpty()
-        return WeatherFastPlan(place, days, simple)
-    }
 
     private fun formatFastLocationKo(raw: String): String? {
         val clean = raw.substringBefore(" (").trim().removeSuffix(".")
@@ -2301,61 +2233,9 @@ class Brain(
         return "현재 위치는 ${clean} 부근입니다."
     }
 
-    private fun koSubjectParticle(word: String): String {
-        val last = word.lastOrNull() ?: return "은"
-        if (last !in '가'..'힣') return "은"
-        return if ((last.code - 0xAC00) % 28 != 0) "은" else "는"
-    }
 
-    private fun koSky(en: String): String = when (en.trim().lowercase(Locale.US)) {
-        "clear" -> "맑음"
-        "partly cloudy" -> "구름 조금"
-        "cloudy" -> "흐림"
-        "fog" -> "안개"
-        "drizzle" -> "이슬비"
-        "rain" -> "비"
-        "snow" -> "눈"
-        "thunderstorms" -> "천둥번개"
-        else -> en
-    }
 
-    private fun koTemp(numStr: String, unitStr: String): String {
-        val v = numStr.toDoubleOrNull()?.let { Math.round(it).toInt() } ?: return "${numStr}도"
-        val prefix = if ("F" in unitStr.uppercase(Locale.US)) "화씨 " else ""
-        return if (v < 0) "${prefix}영하 ${-v}도" else "${prefix}${v}도"
-    }
 
-    private fun formatFastWeatherKo(raw: String, wantsTomorrow: Boolean): String? {
-        val placeRaw = raw.substringBefore(", from Open-Meteo:").trim().ifEmpty { "현재 위치" }
-        val placeShort = placeRaw.substringBefore(",").trim().ifEmpty { "현재 위치" }
-        val nowM = WEATHER_NOW_RX.find(raw) ?: return null
-        val feelsM = WEATHER_FEELS_RX.find(raw)
-        val skyM = WEATHER_NOW_SKY_RX.find(raw)
-        val dayKey = if (wantsTomorrow) "Tomorrow" else "Today"
-        val dayM = Regex("""$dayKey:\s*([^,]+),\s*high\s*(-?\d+(?:\.\d+)?)\s*(°?[CF]|degrees?\s*[CF]?)?,\s*low\s*(-?\d+(?:\.\d+)?)\s*(°?[CF]|degrees?\s*[CF]?)?(?:,\s*rain chance\s*(\d+)%)?""", RegexOption.IGNORE_CASE).find(raw)
-        val pSub = koSubjectParticle(placeShort)
-        val nowTemp = koTemp(nowM.groupValues[1], nowM.groupValues[2])
-        val feelsPart = feelsM?.let { ", 체감 ${koTemp(it.groupValues[1], it.groupValues[2])}" }.orEmpty()
-        val skyKo = skyM?.let { koSky(it.groupValues[1]) }.orEmpty()
-        val dayPart = dayM?.let { dm ->
-            val dSky = koSky(dm.groupValues[1])
-            val high = koTemp(dm.groupValues[2], dm.groupValues[3])
-            val low = koTemp(dm.groupValues[4], dm.groupValues[5])
-            val rain = dm.groupValues[6].takeIf { it.isNotBlank() && it != "0" }?.let { ", 강수 확률 ${it}퍼센트" }.orEmpty()
-            Triple(dSky, high, "$low$rain")
-        }
-        if (wantsTomorrow && dayPart != null) {
-            return "내일 ${placeShort}${pSub} ${dayPart.first}, 최고 ${dayPart.second}, 최저 ${dayPart.third}입니다."
-        }
-        val first = if (skyKo.isNotEmpty()) {
-            "현재 ${placeShort}${pSub} ${skyKo}, 기온 ${nowTemp}${feelsPart}입니다."
-        } else {
-            "현재 ${placeShort}${pSub} ${nowTemp}${feelsPart}입니다."
-        }
-        if (dayPart == null) return first
-        val rainOnly = if ("강수 확률" in dayPart.third) ", " + dayPart.third.substringAfter(", ") else ""
-        return "$first 오늘 최고 ${dayPart.second}, 최저 ${dayPart.third.substringBefore(", ")}$rainOnly."
-    }
 
 
     private companion object {
@@ -2363,15 +2243,6 @@ class Brain(
         private val DIRECT_LOCATION_RX = Regex(
             """^(?:지금\s*|현재\s*)?(?:여기\s*어디(?:야|예요|인가요|인지)?|내\s*위치(?:\s*알려\s*줘|\s*어디(?:야|예요)?)?|현재\s*위치(?:\s*알려\s*줘|\s*어디(?:야|예요)?)?)[.!?,~\s]*$""",
         )
-        private val WEATHER_CORE_RX = Regex("""(?:날씨|기온|온도|일기예보|강수\s*확률|비\s*(?:오|와|올|내리)|눈\s*(?:오|와|올|내리)|weather|forecast)""", RegexOption.IGNORE_CASE)
-        private val WEATHER_EXCLUDE_RX = Regex("""(?:미세먼지|초미세먼지|황사|자외선|옷차림|옷\s*뭐|입을|입고|여행|축제|캠핑|등산|빨래|세차|언제|달이|몇\s*월|평균|평년|예년|통상|보통|일반적|기후|계절|월별|연간|매년|해마다|작년|지난해|전년|과거|역대|\d+\s*년|\d{1,2}\s*월|봄철|여름철|가을철|겨울철|장마|어제|그저께|그제|지난\s*(?:주|달|해)|저번\s*(?:주|달|해)|다음\s*(?:주|달|해)|거기|그쪽|저기|그곳)""")
-        private val WEATHER_COMPLEX_RX = Regex("""(?:왜|비교|차이|우산|챙겨|괜찮|좋을까|추천|이번\s*주|이번주|주간|주말|모레)""")
-        private val WEATHER_STOPWORDS_RX = Regex("""(?:오늘|지금|현재|내일|모레|글피|이번\s*주|이번주|주간|주말|여기|이곳|현재\s*위치|우리\s*동네|우리|동네|밖|바깥|실시간|요즘|아침|점심|저녁|밤|오전|오후|새벽|헤이|메타|바이저|좀|혹시|알려\s*줘|알려\s*주세요|알려줘요|어때|어때요|어떨까|어떨까요|어떻게|되나요|돼|있어|있을까|확인|검색|체크|날씨|기온|온도|일기예보|예보|강수\s*확률|강수|습도|바람|비\s*와|비\s*오나요|비\s*올까|비\s*올까요|눈\s*와|눈\s*오나요|눈\s*올까|춥|추워|추울까|덥|더워|더울까|따뜻|선선|쌀쌀|weather|forecast|today|tomorrow|now|in|at|the|is|what's|what|like)""", RegexOption.IGNORE_CASE)
-        private val WEATHER_RESIDUAL_STOP = setOf("오늘", "내일", "모레", "지금", "현재", "여기", "날씨", "기온", "온도", "어때", "어때요", "어떠니", "어떨지", "있어", "있나", "있니", "오나", "오나요", "오니", "올까", "올것", "내려", "내리나", "내리니", "인가", "인가요", "알려줄래", "알려주라", "궁금해", "궁금", "추운가", "더운가", "같아", "것", "맞아", "오늘의", "내일의", "모레의", "지금은", "오늘은", "내일은", "모레는", "여기는", "밖은", "날씨는", "기온은", "온도는", "비는", "눈은", "비올", "눈올", "어떠냐", "어떠냐고", "어떠냐고요", "어떨", "어떨까", "어떨까요", "어떻냐", "어떻냐고", "어떻냐고요", "어떻니", "어떻지", "어떻게", "같니", "같나요", "같아요", "같은데", "되나", "되니", "될까", "될까요", "될지", "알려줘", "알려줘요", "말해줘", "말해줘요")
-        private val EN_WEATHER_PLACE_RX = Regex("""\bin\s+([A-Za-z][A-Za-z\s'-]{1,28}?)(?:\s+(?:today|tomorrow|now|weather)|[?!.,]|$)""", RegexOption.IGNORE_CASE)
-        private val WEATHER_NOW_RX = Regex("""\bnow\s+(-?\d+(?:\.\d+)?)\s*(°?[CF]|degrees?\s*[CF]?)?""", RegexOption.IGNORE_CASE)
-        private val WEATHER_FEELS_RX = Regex("""\bfeels\s+like\s+(-?\d+(?:\.\d+)?)\s*(°?[CF]|degrees?\s*[CF]?)?""", RegexOption.IGNORE_CASE)
-        private val WEATHER_NOW_SKY_RX = Regex("""\bfeels\s+like\s+[^,]+,\s*([^,]+),""", RegexOption.IGNORE_CASE)
         private val TOOL_OR_VISUAL_GUARD_RX = Regex("""(?:보여|보고|봐줘|앞에|이거|이건|저거|사진|찍어|촬영|녹화|영상|카메라|네비|내비|길\s*안내|길안내|길\s*찾|경로|얼마나\s*걸려|소요\s*시간|기억|잊어|알람|타이머|문자|전화|메시지|카톡|음악|노래|볼륨|배터리|일정|캘린더|현재\s*위치|내\s*위치|여기\s*어디|집\s*까지)""")
         private const val GUARD_BLOCK_PREFIX = "[GUARD_BLOCKED]"
         private val CALL_INTENT_RX = Regex(
