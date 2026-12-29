@@ -906,6 +906,8 @@ class Assistant(
             if (!confirmed) return HighResOutcome.NeedsConfirmation
             opMutex.lock()
             try {
+                restoreJob?.cancel()
+                restoreJob = null
                 val t0 = System.currentTimeMillis()
                 if (!liveAi.active || _translateMode.value || !liveCameraOn) return HighResOutcome.CameraOff
                 if (isCameraThermalHigh()) {
@@ -4444,25 +4446,25 @@ class Assistant(
                         is HighResOutcome.Ready -> {
                             val label = if (res.quality == "HIGH") "720p" else "504p"
                             val noteMsg = if (res.reused) {
-                                "Camera is already at $label (auto-resets to 360p after 30s idle). Read the attached fresh $label frame now. If text is STILL unreadable, do NOT ask to boost again and do NOT guess; automatically offer briefly: '원본 사진으로 찍어 볼까요?' Call read_original_photo(confirmed=true) ONLY after the wearer confirms (never use take_photo to read text)."
+                                "Camera is already at $label (auto-resets to 360p after 30s idle). Read the attached fresh $label frame carefully. If text is still too small or blurry to read, state plainly that it is hard to read and advise moving closer. Do NOT guess and do NOT offer taking an original photo."
                             } else {
-                                "Camera raised to $label (auto-resets to 360p after 30s idle). Read the attached fresh $label frame carefully. If text is STILL unreadable at $label, do NOT ask to boost again and do NOT guess; automatically offer briefly: '원본 사진으로 찍어 볼까요?' Call read_original_photo(confirmed=true) ONLY after the wearer confirms (never use take_photo to read text)."
+                                "Camera raised to $label (auto-resets to 360p after 30s idle). Read the attached fresh $label frame carefully. If text is still too small or blurry to read at $label, state plainly that it is hard to read and advise moving closer. Do NOT guess and do NOT offer taking an original photo."
                             }
                             LiveToolOutcome(ToolResult(noteMsg, false), res.jpeg, emptyList(), emptyList())
                         }
                         HighResOutcome.NeedsConfirmation ->
                             LiveToolOutcome(
-                                ToolResult("NEEDS_CONFIRMATION: Do NOT guess blurry text. Ask briefly: '잘 안 보여요. 화질을 올릴까요?' Call set_camera_resolution(action='boost', confirmed=true) only after the wearer agrees.", false),
+                                ToolResult("NEEDS_CONFIRMATION: Do NOT guess blurry text. Ask briefly: '잘 안 보여요. 720p로 화질을 올려서 확인해 볼까요?' Call set_camera_resolution(action='boost', confirmed=true) only after the wearer agrees.", false),
                                 null, emptyList(), emptyList(),
                             )
                         HighResOutcome.ThermalBlocked ->
                             LiveToolOutcome(
-                                ToolResult("Glasses are warm, so resolution cannot be raised right now. Briefly tell the wearer, advise holding closer, and offer read_original_photo(confirmed=true) only after confirmation to capture and read an original photo.", true),
+                                ToolResult("Glasses are warm, so resolution cannot be raised to 720p right now. Briefly tell the wearer and advise moving closer. Do NOT guess the text.", true),
                                 null, emptyList(), emptyList(),
                             )
                         HighResOutcome.ContinuousCapReached ->
                             LiveToolOutcome(
-                                ToolResult("High resolution hit its 45s continuous limit and reset to 360p. Briefly tell the wearer, advise moving closer, and offer read_original_photo(confirmed=true) only after confirmation to capture and read an original photo.", true),
+                                ToolResult("720p high resolution hit its 45s continuous limit and reset to 360p. Briefly tell the wearer and advise moving closer. Do NOT guess the text.", true),
                                 null, emptyList(), emptyList(),
                             )
                         HighResOutcome.CameraOff ->
@@ -4484,43 +4486,73 @@ class Assistant(
                 if (!liveAi.active || _translateMode.value) {
                     LiveToolOutcome(ToolResult("Live AI is not active right now.", true), null, emptyList(), emptyList())
                 } else if (!confirmed) {
+                    val askPhrase = if (liveCameraOn) {
+                        "잘 안 보여요. 720p로 화질을 올려서 확인해 볼까요?"
+                    } else {
+                        "잘 안 보이는데 사진으로 찍어서 확인해 볼까요?"
+                    }
                     LiveToolOutcome(
-                        ToolResult("NEEDS_CONFIRMATION: Do NOT guess blurry text and do NOT capture yet. Ask briefly: '잘 안 보이는데 사진으로 찍어서 확인해 볼까요?' Call read_original_photo(confirmed=true) ONLY after the wearer agrees.", false),
+                        ToolResult("NEEDS_CONFIRMATION: Do NOT guess blurry text yet. Ask briefly: '$askPhrase' Call read_original_photo(confirmed=true) ONLY after the wearer agrees.", false),
                         null, emptyList(), emptyList(),
                     )
                 } else {
-                    val capturedPair: Pair<ByteArray?, String> = if (liveCameraOn) {
+                    if (liveCameraOn) {
                         when (val res = liveHighResCtrl.boostAndWait(true)) {
                             is HighResOutcome.Ready -> {
                                 val label = if (res.quality == "HIGH") "720p" else "504p"
-                                val frame: ByteArray? = res.jpeg
-                                liveHighResCtrl.restoreAsync("ocr-done")
-                                (frame ?: captureLivePhoto()) to label
+                                val still = res.jpeg
+                                val ocr = brain.analyzeStillForLive(still, locale)
+                                say("Live AI OCR [$label reused=${res.reused}] (${still.size / 1000} KB): ${if (ocr.isBlank()) "empty" else "${ocr.length} chars"}")
+                                val msg = if (ocr.isNotBlank()) {
+                                    "Frame captured ($label, auto-resets to 360p after 30s idle) and attached.\n[OCR & Visual Readout]\n$ocr\n[End Readout]\nUse ONLY the clearly legible text above to answer the wearer or populate save_memo(content=...). Do NOT guess blurry or missing characters."
+                                } else {
+                                    "Frame captured ($label, auto-resets to 360p after 30s idle) and attached, but no clear text could be decoded. Say plainly that it is hard to read and advise moving closer without guessing."
+                                }
+                                LiveToolOutcome(ToolResult(msg, false), still, emptyList(), emptyList())
                             }
-                            else -> {
-                                say("Live AI readOriginalPhoto: high-res boost returned $res; falling back to fast capture")
-                                captureLivePhoto() to "fast"
-                            }
+                            HighResOutcome.ThermalBlocked ->
+                                LiveToolOutcome(
+                                    ToolResult("Glasses are warm, so resolution cannot be raised to 720p right now. Briefly tell the wearer and advise moving closer. Do NOT guess the text.", true),
+                                    null, emptyList(), emptyList(),
+                                )
+                            HighResOutcome.ContinuousCapReached ->
+                                LiveToolOutcome(
+                                    ToolResult("720p high resolution hit its 45s continuous limit and reset to 360p. Briefly tell the wearer and advise moving closer. Do NOT guess the text.", true),
+                                    null, emptyList(), emptyList(),
+                                )
+                            HighResOutcome.CameraOff ->
+                                LiveToolOutcome(
+                                    ToolResult("Live camera is not active right now. Do NOT guess the text.", true),
+                                    null, emptyList(), emptyList(),
+                                )
+                            HighResOutcome.NeedsConfirmation ->
+                                LiveToolOutcome(
+                                    ToolResult("NEEDS_CONFIRMATION: Ask briefly: '잘 안 보여요. 720p로 화질을 올려서 확인해 볼까요?' Call read_original_photo(confirmed=true) only after agreement.", false),
+                                    null, emptyList(), emptyList(),
+                                )
+                            is HighResOutcome.TimedOut ->
+                                LiveToolOutcome(
+                                    ToolResult("Switching to 720p timed out before a fresh frame arrived. Briefly tell the wearer to hold still and try once more. Do NOT guess the text.", true),
+                                    null, emptyList(), emptyList(),
+                                )
                         }
                     } else {
-                        captureLivePhoto() to "bt-ev73"
-                    }
-                    val still = capturedPair.first
-                    val srcLabel = capturedPair.second
-                    if (still != null) {
-                        val ocr = brain.analyzeStillForLive(still, locale)
-                        say("Live AI still OCR [$srcLabel] (${still.size / 1000} KB): ${if (ocr.isBlank()) "empty" else "${ocr.length} chars"}")
-                        val msg = if (ocr.isNotBlank()) {
-                            "Photo captured ($srcLabel) and attached.\n[OCR & Visual Readout]\n$ocr\n[End Readout]\nUse ONLY the clearly legible text above to answer the wearer or populate save_memo(content=...). Do NOT guess blurry or missing characters."
+                        val still = captureLivePhoto()
+                        if (still != null) {
+                            val ocr = brain.analyzeStillForLive(still, locale)
+                            say("Live AI OCR [bt-ev73] (${still.size / 1000} KB): ${if (ocr.isBlank()) "empty" else "${ocr.length} chars"}")
+                            val msg = if (ocr.isNotBlank()) {
+                                "Live camera is off so 720p is unavailable; a Bluetooth thumbnail was captured and attached.\n[OCR & Visual Readout]\n$ocr\n[End Readout]\nUse ONLY the clearly legible text above to answer the wearer or populate save_memo(content=...). If anything is still missing or blurry, suggest saying '카메라 켜 줘' for 720p or moving closer without guessing."
+                            } else {
+                                "Live camera is off so 720p is unavailable; a Bluetooth thumbnail was captured, but no clear text could be decoded. Say plainly that it is hard to read and suggest saying '카메라 켜 줘' for 720p or moving closer. Do NOT guess."
+                            }
+                            LiveToolOutcome(ToolResult(msg, false), still, emptyList(), emptyList())
                         } else {
-                            "Photo captured ($srcLabel) and attached, but no clear text could be decoded. If text remains blurry, state plainly that it is out of focus or blurry without guessing."
+                            LiveToolOutcome(
+                                ToolResult("Could not capture a photo. Say only that the photo capture failed. Do NOT guess the text.", true),
+                                null, emptyList(), emptyList(),
+                            )
                         }
-                        LiveToolOutcome(ToolResult(msg, false), still, emptyList(), emptyList())
-                    } else {
-                        LiveToolOutcome(
-                            ToolResult("Could not capture a photo. Say only that the photo capture failed. Do NOT guess the text.", true),
-                            null, emptyList(), emptyList(),
-                        )
                     }
                 }
             }
