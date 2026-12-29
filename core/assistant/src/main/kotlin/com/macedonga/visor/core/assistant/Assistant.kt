@@ -2280,17 +2280,26 @@ class Assistant(
         scope.launch {
             try {
                 val joinStartedAt = System.currentTimeMillis()
+                var lastSegmentAt = joinStartedAt
+                val activeSpeechExtendMs = 4_500L
+                val hardJoinCapMs = 8_000L
                 delay(PARTNER_JOIN_MS)
                 val lone = interaction == session.initialInteraction && words.trim().split(Regex("\\s+")).size == 1
                 var lastCount = synchronized(session) { held.size }
                 var silenceSinceChangeMs = PARTNER_JOIN_MS
-                while (!session.microphoneEnded && System.currentTimeMillis() - joinStartedAt < TURN_STOP_TIMEOUT_MS) {
+                while (!session.microphoneEnded) {
+                    val now = System.currentTimeMillis()
+                    if (now - joinStartedAt >= hardJoinCapMs) break
                     val (curCount, joinedSoFar) = synchronized(session) { held.size to held.joinToString(" ").trim() }
                     if (curCount > lastCount) {
                         lastCount = curCount
+                        lastSegmentAt = now
                         silenceSinceChangeMs = 0L
                     }
-                    if (turnEars.isActivelyHearingSpeech()) {
+                    val hearingMore = turnEars.isActivelyHearingSpeech()
+                    val clauseCapMs = if (hearingMore) activeSpeechExtendMs else TURN_STOP_TIMEOUT_MS
+                    if (now - lastSegmentAt >= clauseCapMs) break
+                    if (hearingMore) {
                         silenceSinceChangeMs = 0L
                         delay(JOIN_POLL_MS)
                         continue
