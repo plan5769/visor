@@ -1017,6 +1017,21 @@ class Assistant(
 
     private val liveHighResCtrl by lazy { LiveHighResController() }
 
+    /** Stops the live stream, takes a full-size still over the normal link, then turns the stream back on. */
+    private suspend fun captureStillPausingLive(): ByteArray? {
+        liveHighResCtrl.resetLocalOnly()
+        turnOffLiveCamera("ocr-still")
+        camera.off()
+        try {
+            withTimeoutOrNull(8_000L) { while (camera.isBusy) delay(200L) }
+            delay(2_000L) // let the glasses move back from Wi-Fi
+            withTimeoutOrNull(8_000L) { while (link?.m0 == null) delay(200L) }
+            return captureEv73Photo(waitMs = 6_000L, maxSide = 4096, quality = 90)
+        } finally {
+            if (liveAi.active && !_translateMode.value) turnOnLiveCamera("ocr-still-resume", explicit = false)
+        }
+    }
+
     /** Boosts the live stream and picks the most detailed of a few frames (largest JPEG at the same size). */
     private suspend fun readSharpestLiveFrame(): LiveToolOutcome {
         val failed = LiveToolOutcome(
@@ -4373,10 +4388,19 @@ class Assistant(
                         null, emptyList(), emptyList(),
                     )
                 } else if (liveCameraOn) {
-                    // ev73 got no reply while the live stream was running, so read from the stream instead.
-                    readSharpestLiveFrame()
+                    // ev73 gets no reply while streaming: keep a stream frame as backup, then pause for a full still.
+                    val backup = readSharpestLiveFrame()
+                    val still = captureStillPausingLive()
+                    if (still != null) {
+                        LiveToolOutcome(
+                            ToolResult("Original still photo captured and attached. Read only the clearly legible text. Do NOT guess the rest.", false),
+                            still, emptyList(), emptyList(),
+                        )
+                    } else {
+                        backup
+                    }
                 } else {
-                    val jpeg = captureEv73Photo(waitMs = 5_000L, maxSide = 1600, quality = 88)
+                    val jpeg = captureEv73Photo(waitMs = 6_000L, maxSide = 4096, quality = 90)
                     if (jpeg != null) {
                         LiveToolOutcome(
                             ToolResult("Original high-resolution still photo captured and attached. Read the text directly from this attached photo now. Do NOT guess any characters that remain blurry.", false),

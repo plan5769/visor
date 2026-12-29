@@ -273,6 +273,30 @@ internal class LiveModelSession(
         "unsupported", "not supported", "invalid argument",
     ).any { msg.contains(it, ignoreCase = true) }
     @kotlin.jvm.Volatile private var diagLastInTrAtMs: Long = 0L
+
+    // Unsolicited ("ghost") turns: model output with no transcript or tool response since the last answer began.
+    @kotlin.jvm.Volatile private var lastTurnInputAtMs: Long = 0L
+    @kotlin.jvm.Volatile private var lastAnswerStartAtMs: Long = 0L
+    @kotlin.jvm.Volatile private var ghostTurn: Boolean? = null
+
+    private fun noteTurnInput() {
+        lastTurnInputAtMs = System.currentTimeMillis()
+        if (ghostTurn == true) ghostTurn = null
+    }
+
+    /** Decided once per model turn, at its first output. Translate sessions are never gated. */
+    private fun isGhostTurn(): Boolean {
+        if (isTranslateSession || !systemPromptOverride.isNullOrBlank()) return false
+        ghostTurn?.let { return it }
+        val ghost = lastTurnInputAtMs <= lastAnswerStartAtMs
+        ghostTurn = ghost
+        if (ghost) {
+            playout.note("Live AI diag: dropped unsolicited model turn (no user input)")
+        } else {
+            lastAnswerStartAtMs = System.currentTimeMillis()
+        }
+        return ghost
+    }
     @kotlin.jvm.Volatile private var diagFirstPcmAtMs: Long = 0L
     private val pcmRateRegex = Regex("rate\\s*=\\s*(\\d+)", RegexOption.IGNORE_CASE)
     private var diagLastMime: String = ""
@@ -1405,6 +1429,7 @@ internal class LiveModelSession(
                 playout.note("Live AI jsonSc+: ${unknownSc.joinToString(",")}")
             }
             if (sc.optBoolean("interrupted")) {
+            ghostTurn = null
                 val (pcm, outTr, txt) = synchronized(stateLock) {
                     val snap = Triple(diagTurnPcmBytes, diagTurnOutTr.toString(), diagTurnText.toString())
                     diagTurnPcmBytes = 0
@@ -1427,6 +1452,7 @@ internal class LiveModelSession(
             sc.optJSONObject("inputTranscription")?.optString("text")?.takeIf { it.isNotEmpty() }?.let { delta ->
                 val nowIn = System.currentTimeMillis()
                 diagLastInTrAtMs = nowIn
+            noteTurnInput()
                 var inTrLog: String? = null
                 synchronized(stateLock) {
                     if (diagInTrLines < 80) {
@@ -1438,7 +1464,7 @@ internal class LiveModelSession(
                 inTrLog?.let(playout::note)
                 appendUserTranscript(delta, replace = false)
             }
-            sc.optJSONObject("outputTranscription")?.optString("text")?.takeIf { it.isNotEmpty() }?.let { delta ->
+            sc.optJSONObject("outputTranscription")?.optString("text")?.takeIf { it.isNotEmpty() && !isGhostTurn() }?.let { delta ->
                 var outTrLog: String? = null
                 synchronized(stateLock) {
                     if (diagTurnOutTr.length < 120) diagTurnOutTr.append(delta)
@@ -1460,7 +1486,7 @@ internal class LiveModelSession(
                 }
             }
             sc.optJSONObject("modelTurn")?.optJSONArray("parts")?.objects()?.forEach { part ->
-                if (isCommandTurnSuppressed()) return@forEach
+                if (isCommandTurnSuppressed() || isGhostTurn()) return@forEach
                 val textPart = part.optString("text")
                 if (textPart.isNotEmpty()) {
                     synchronized(stateLock) {
@@ -1513,6 +1539,8 @@ internal class LiveModelSession(
                 playout.note("Live AI diag: generationComplete sinceInMs=$sinceIn genMs=$genMs")
             }
             if (sc.optBoolean("turnComplete")) {
+            val wasGhost = ghostTurn == true
+            ghostTurn = null
                 val (pcm, outTr, txt) = synchronized(stateLock) {
                     val snap = Triple(diagTurnPcmBytes, diagTurnOutTr.toString(), diagTurnText.toString())
                     diagTurnPcmBytes = 0
@@ -1525,7 +1553,7 @@ internal class LiveModelSession(
                     snap
                 }
                 val hasToolCallInFrame = (json.optJSONObject("toolCall")?.optJSONArray("functionCalls")?.length() ?: 0) > 0
-                if (consumeSuppressedTurnComplete(hasToolCallInFrame)) {
+                if (consumeSuppressedTurnComplete(hasToolCallInFrame) || wasGhost) {
                     playout.note("Live AI diag: suppressed turnComplete for local command pcm=$pcm outTr=\"$outTr\" txt=\"$txt\"")
                 } else {
                     playout.note("Live AI diag: turnComplete pcm=$pcm outTr=\"$outTr\" txt=\"$txt\"")
@@ -1626,6 +1654,7 @@ internal class LiveModelSession(
                                 lastVideoSentAtMs = System.currentTimeMillis()
                             }
                             if (responses.length() > 0) {
+                                noteTurnInput()
                                 targetSocket.send(JSONObject().put("toolResponse", JSONObject().put("functionResponses", responses)).toString())
                                 playout.note("Live AI toolResp: fns=[${calls.joinToString(",") { it.optString("name") }}] photo=${attachedPhoto != null} skippedPhoto=$skippedPhoto")
                             }
