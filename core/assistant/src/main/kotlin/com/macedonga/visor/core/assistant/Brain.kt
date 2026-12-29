@@ -311,9 +311,6 @@ class Brain(
         if (forcedTool == "location" || (hasDirectText && isDirectLocationQuery(localQuestion))) {
             return@withContext runLocationFast()
         }
-        if (forcedTool == null && hasDirectText && baseCfg.webSearch && isSearchOnlyQuery(localQuestion)) {
-            return@withContext runSearchOnlyFast(localQuestion)
-        }
 
         val useOci = byPhrase || baseCfg.routingMode == RoutingMode.OCI_EXTERNAL
         val c = (if (useOci) baseCfg.ociConfig else null) ?: ready()
@@ -1316,14 +1313,19 @@ class Brain(
         if (turn.skipFunctions) return emptyList()
         return buildList {
         add(Triple("remember", REMEMBER_HELP, schema("fact", FACT_HELP)))
-        add(Triple("forget", FORGET_HELP, schema("id", "The fact's id.")))
+        if (diary.facts().isNotEmpty()) add(Triple("forget", FORGET_HELP, schema("id", "The fact's id.")))
         if (turn.synthesis && config().hasOciServer) {
             add(Triple(EXTERNAL_AI_TOOL, EXTERNAL_AI_HELP, EXTERNAL_AI_SCHEMA))
         }
         if (turn.canEnd) add(Triple(END_TOOL, END_HELP, NO_INPUT))
         if (turn.capturePhoto != null) add(Triple(PHOTO_TOOL, PHOTO_HELP, NO_INPUT))
         if (turn.cameraAction != null) cameraTools(c).forEach { add(Triple(it.tool, it.help, NO_INPUT)) }
-        val disabledTools = setOf("recent_calls", "find_phone")
+        val hasBuiltInNav = handsetTools.tools.any { it.first == "get_route" || it.first == "start_navigation" }
+        val disabledTools = buildSet {
+            add("recent_calls")
+            add("find_phone")
+            if (hasBuiltInNav) add("directions")
+        }
         addAll(phoneTools.tools.filterNot { it.first in disabledTools })
         addAll(handsetTools.tools.filterNot { it.first in disabledTools })
         turn.box.tools.forEach { add(Triple(it.name, it.help(), it.tool.schema)) }
@@ -1753,13 +1755,13 @@ class Brain(
                     ?.optJSONObject("thinkingConfig")
                     ?.optString("thinkingLevel")
                     .orEmpty()
-                val reserveMs = if (!isFallbackModel && hasModelFallbacks && rem > 5_200L) 3_800L else 0L
+                val reserveMs = if (!isFallbackModel && hasModelFallbacks && rem > 6_500L) 3_800L else 0L
                 val tierCapMs = when {
-                    isFallbackModel -> if (currentImgPresent()) 5_500L else 4_200L
-                    currentImgPresent() -> 6_500L
-                    baseBody.optJSONArray("tools")?.toString()?.contains("googleSearch") == true -> if (isFreeKey && freeFirst) 3_500L else 3_800L
-                    isFreeKey && freeFirst -> 2_800L
-                    else -> 3_200L
+                    isFallbackModel -> if (currentImgPresent()) 6_500L else 5_500L
+                    currentImgPresent() -> 7_000L
+                    baseBody.optJSONArray("tools")?.toString()?.contains("googleSearch") == true -> if (isFreeKey && freeFirst) 4_500L else 5_500L
+                    isFreeKey && freeFirst -> 3_500L
+                    else -> 4_500L
                 }
                 val attemptTimeoutMs = (rem - reserveMs).coerceIn(1_000L, minOf(rem, tierCapMs)).toInt()
                 val useSse = onTextDelta != null
@@ -2219,12 +2221,6 @@ class Brain(
 
     private fun isDirectLocationQuery(raw: String): Boolean = DIRECT_LOCATION_RX.matches(raw.trim())
 
-    private fun isSearchOnlyQuery(raw: String): Boolean {
-        val q = raw.trim()
-        if (q.length < 2) return false
-        if (TOOL_OR_VISUAL_GUARD_RX.containsMatchIn(q)) return false
-        return SEARCH_ONLY_RX.containsMatchIn(q)
-    }
 
 
     private fun formatFastLocationKo(raw: String): String? {
@@ -2243,7 +2239,6 @@ class Brain(
         private val DIRECT_LOCATION_RX = Regex(
             """^(?:지금\s*|현재\s*)?(?:여기\s*어디(?:야|예요|인가요|인지)?|내\s*위치(?:\s*알려\s*줘|\s*어디(?:야|예요)?)?|현재\s*위치(?:\s*알려\s*줘|\s*어디(?:야|예요)?)?)[.!?,~\s]*$""",
         )
-        private val TOOL_OR_VISUAL_GUARD_RX = Regex("""(?:보여|보고|봐줘|앞에|이거|이건|저거|사진|찍어|촬영|녹화|영상|카메라|네비|내비|길\s*안내|길안내|길\s*찾|경로|얼마나\s*걸려|소요\s*시간|기억|잊어|알람|타이머|문자|전화|메시지|카톡|음악|노래|볼륨|배터리|일정|캘린더|현재\s*위치|내\s*위치|여기\s*어디|집\s*까지)""")
         private const val GUARD_BLOCK_PREFIX = "[GUARD_BLOCKED]"
         private val CALL_INTENT_RX = Regex(
             """(?:(?:전화|콜)\s*(?:해|걸|거|연결|시켜|좀|줘|주세요|하자|할래|하고)|통화\s*(?:연결|걸|거|시켜|해\s*(?:줘|주세요)|하자)|(?:한테|에게|번호로)\s*(?:전화|콜|걸어)|\b(?:call|dial)\s+\S+)""",
@@ -2259,7 +2254,6 @@ class Brain(
         private val SAVE_MEMO_INTENT_RX = Regex("""(?:메모|저장(?!\s*(?:공간|용량|장치|매체|소))|기록\s*(?:해|하|남|좀)|적어\s*(?:둬|놓|줘|주|놔)|남겨\s*(?:둬|놓|줘|주|놔)|save\s+(?:a\s+)?(?:memo|note|this)|take\s+a?\s+note)""", RegexOption.IGNORE_CASE)
         private val NAV_START_INTENT_RX = Regex("""(?:네비|내비|길\s*안내|길안내|경로\s*안내|안내\s*(?:시작|켜|해\s*줘|해줘)|가는\s*길\s*안내|navigate|start\s+nav|turn[\s-]+by[\s-]+turn)""", RegexOption.IGNORE_CASE)
         private val PHOTO_CAPTURE_INTENT_RX = Regex("""(?:사진\s*(?:찍|촬영|한\s*장|남겨|저장)|찍어\s*(?:줘|주|봐|놔|둬|달라|라)|촬영\s*(?:해|하|시작|좀)|찰칵|take\s+(?:a\s+)?(?:photo|picture)|capture\s+(?:a\s+)?photo|snap\s+(?:a\s+)?photo)""", RegexOption.IGNORE_CASE)
-        private val SEARCH_ONLY_RX = Regex("""(?:미세먼지|초미세먼지|황사|자외선|뉴스|속보|헤드라인|주가|주식|코스피|코스닥|나스닥|환율|달러|엔화|비트코인|코인|시세|경기\s*결과|스코어|순위|영업\s*시간|몇\s*시까지|휴무|가격|얼마(?:야|인지|예요|인가요|\s*\?)|검색|찾아봐|인터넷|웹)""")
         const val AUDIO_PROMPT = " The wearer's spoken question is attached as audio from the glasses' microphone. It may " +
             "begin with the wake phrase \"Hey Meta\"; ignore the wake phrase and answer what follows, in the language the wearer spoke."
         const val AUDIO_TURN_TEXT = "Answer what the wearer says in this audio."
@@ -2346,7 +2340,7 @@ class Brain(
         const val MAX_EXCHANGES = 2
         // A tool often looks something up, acts, then answers: room for a few of those.
         const val MAX_TOOL_ROUNDS = 3
-        const val MAX_TOOL_HELP = 45
+        const val MAX_TOOL_HELP = 72
         const val MAX_TOOL_OUTPUT = 600
         const val GLASSES_TOKENS = 160
         const val THINKING_TOKENS = 1_000

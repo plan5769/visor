@@ -1171,9 +1171,9 @@ internal class LiveModelSession(
                     "automaticActivityDetection",
                     JSONObject()
                         .put("disabled", false)
-                        .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
-                        .put("prefixPaddingMs", 120)
-                        .put("silenceDurationMs", if (isTranslateSession) 180 else 220),
+                        .put("endOfSpeechSensitivity", if (isTranslateSession) "END_SENSITIVITY_HIGH" else "END_SENSITIVITY_LOW")
+                        .put("prefixPaddingMs", 240)
+                        .put("silenceDurationMs", if (isTranslateSession) 240 else 480),
                 ),
             )
         }

@@ -53,7 +53,7 @@ internal fun MediaControl.action(done: PhoneDone) = ToolAction(done.app, what, d
 /** [Phone] as tools for the model. */
 internal class PhoneTools(private val phone: Phone) {
 
-    val prompt = " You can also act on the wearer's phone: directions opens the route to a place in the map app, play_media " +
+    val prompt = " You can also act on the wearer's phone: play_media " +
         "plays music, podcasts or radio in a phone app, media_control pauses, resumes or skips what plays, now_playing " +
         "says what plays. Use them whenever the wearer asks for these, without asking first; say it was done only when the " +
         "tool says so."

@@ -64,6 +64,7 @@ data class RoutePlan(
     val trafficAware: Boolean,
     val steps: List<NavStep>,
     val polyline: List<GeoPoint>,
+    val trafficSummaryKo: String = "",
 )
 
 data class NavState(
@@ -907,12 +908,42 @@ object NavigationEngine {
             val dur = summary.optInt("duration", 0)
             val steps = ArrayList<NavStep>()
             val poly = ArrayList<GeoPoint>()
+            var jamMeters = 0.0
+            var delayMeters = 0.0
+            var slowMeters = 0.0
+            var clearMeters = 0.0
+            var hasIncident = false
+            val congestedByRoad = LinkedHashMap<String, Double>()
+            val slowByRoad = LinkedHashMap<String, Double>()
             val sections = route.optJSONArray("sections") ?: JSONArray()
             for (s in 0 until sections.length()) {
                 val sec = sections.getJSONObject(s)
                 val roads = sec.optJSONArray("roads") ?: JSONArray()
                 for (r in 0 until roads.length()) {
-                    val vtx = roads.getJSONObject(r).optJSONArray("vertexes") ?: continue
+                    val roadObj = roads.getJSONObject(r)
+                    val rDist = roadObj.optDouble("distance", 0.0).coerceAtLeast(0.0)
+                    val rName = roadObj.optString("name").trim()
+                    when (roadObj.optInt("traffic_state", 0)) {
+                        1 -> {
+                            jamMeters += rDist
+                            if (rName.isNotEmpty()) congestedByRoad[rName] = (congestedByRoad[rName] ?: 0.0) + rDist
+                        }
+                        2 -> {
+                            delayMeters += rDist
+                            if (rName.isNotEmpty()) congestedByRoad[rName] = (congestedByRoad[rName] ?: 0.0) + rDist
+                        }
+                        3 -> {
+                            slowMeters += rDist
+                            if (rName.isNotEmpty()) slowByRoad[rName] = (slowByRoad[rName] ?: 0.0) + rDist
+                        }
+                        4 -> clearMeters += rDist
+                        6 -> {
+                            jamMeters += rDist
+                            hasIncident = true
+                            if (rName.isNotEmpty()) congestedByRoad[rName] = (congestedByRoad[rName] ?: 0.0) + rDist
+                        }
+                    }
+                    val vtx = roadObj.optJSONArray("vertexes") ?: continue
                     var k = 0
                     while (k + 1 < vtx.length()) {
                         poly += GeoPoint(vtx.getDouble(k + 1), vtx.getDouble(k))
@@ -943,8 +974,58 @@ object NavigationEngine {
                     }
                 }
             }
-            return RoutePlan("kakao-navi", "car", origin, dest, dist, dur, true, steps, poly)
+            val trafficSummary = summarizeKakaoTraffic(
+                jamMeters = jamMeters,
+                delayMeters = delayMeters,
+                slowMeters = slowMeters,
+                clearMeters = clearMeters,
+                hasIncident = hasIncident,
+                congestedByRoad = congestedByRoad,
+                slowByRoad = slowByRoad,
+            )
+            return RoutePlan("kakao-navi", "car", origin, dest, dist, dur, true, steps, poly, trafficSummary)
         }
+    }
+
+    private fun summarizeKakaoTraffic(
+        jamMeters: Double,
+        delayMeters: Double,
+        slowMeters: Double,
+        clearMeters: Double,
+        hasIncident: Boolean,
+        congestedByRoad: Map<String, Double>,
+        slowByRoad: Map<String, Double>,
+    ): String {
+        val knownMeters = jamMeters + delayMeters + slowMeters + clearMeters
+        if (knownMeters < 100.0 && !hasIncident) return ""
+        val heavyMeters = jamMeters + delayMeters
+        if (heavyMeters >= 300.0 || hasIncident) {
+            val topRoads = congestedByRoad.entries
+                .filter { it.value >= 150.0 }
+                .sortedByDescending { it.value }
+                .take(2)
+                .map { sanitizeForKoreanTts(it.key) }
+            val roadPart = if (topRoads.isNotEmpty()) "${topRoads.joinToString(", ")} 등 " else ""
+            val incPart = if (hasIncident) "사고·통제 구간 포함 " else ""
+            val corePart = when {
+                jamMeters >= 200.0 && delayMeters >= 200.0 ->
+                    "정체 약 ${formatDistanceKo(jamMeters)}, 지체 약 ${formatDistanceKo(delayMeters)}"
+                jamMeters >= 200.0 -> "정체 약 ${formatDistanceKo(jamMeters)}"
+                else -> "지체 약 ${formatDistanceKo(heavyMeters)}"
+            }
+            val slowPart = if (slowMeters >= 500.0) ", 서행 약 ${formatDistanceKo(slowMeters)}" else ""
+            return "$incPart$roadPart$corePart$slowPart"
+        }
+        if (slowMeters >= 500.0) {
+            val topSlow = slowByRoad.entries
+                .filter { it.value >= 200.0 }
+                .sortedByDescending { it.value }
+                .take(2)
+                .map { sanitizeForKoreanTts(it.key) }
+            val roadPart = if (topSlow.isNotEmpty()) "${topSlow.joinToString(", ")} 등 " else ""
+            return "정체 구간은 없으며 ${roadPart}서행 약 ${formatDistanceKo(slowMeters)}"
+        }
+        return "전 구간 소통 원활(정체·지체 없음)"
     }
 
     private fun fetchGoogleRoute(apiKey: String, origin: GeoPoint, dest: GeoPoint, mode: String): RoutePlan? {
@@ -1237,10 +1318,15 @@ object NavigationEngine {
             .getOrElse { return "경로 계산에 실패했습니다: ${it.message ?: it.javaClass.simpleName}" to true }
         val destName = dest.label.ifBlank { destinationQuery }
         val origName = origin.label.ifBlank { "현재 위치" }
-        val trafficNote = if (plan.trafficAware) "실시간 교통 기준" else "예상 기준"
+        val trafficNote = if (plan.trafficAware) "실시간 교통 반영" else "예상 기준"
+        val trafficDetail = when {
+            plan.trafficSummaryKo.isNotBlank() -> " 도로 소통: ${plan.trafficSummaryKo}."
+            plan.mode == "car" -> " 도로 소통: 구간별 정체 데이터 미제공(총 소요 시간만 제공)."
+            else -> ""
+        }
         val firstTurn = plan.steps.firstOrNull()?.instructionKo?.let { " 첫 안내는 $it 입니다." }.orEmpty()
         val text = "${origName}에서 ${destName}까지 ${modeLabelKo(plan.mode)} $trafficNote " +
-            "약 ${formatDistanceKo(plan.distanceMeters)}, 소요 시간은 약 ${formatDurationKo(plan.durationSeconds)}입니다.$firstTurn (${plan.provider})"
+            "약 ${formatDistanceKo(plan.distanceMeters)}, 소요 시간은 약 ${formatDurationKo(plan.durationSeconds)}입니다.$trafficDetail$firstTurn (${plan.provider})"
         logger("Nav route [${plan.provider}/${plan.mode}]: $origName -> $destName (${formatDistanceKo(plan.distanceMeters)}, ${formatDurationKo(plan.durationSeconds)})")
         return text to false
     }
