@@ -118,7 +118,10 @@ class Assistant(
     private val cameraAction: suspend (CameraAction) -> Boolean,
     /** Apps that answer the questions naming them, through the VDK. */
     private val apps: AppVoices,
+    /** A full-resolution still for analysis (shutter, then import), scaled to 1600 px. */
+    private val fullStill: suspend (log: (String) -> Unit) -> ByteArray? = { null },
 ) : Responder {
+    private suspend fun takeStill(): ByteArray? = fullStill { say(it) }
 
     // A send on a channel the glasses closed, or after the link went, throws: it is logged, not a crash.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> say("Failed: $e") })
@@ -1026,33 +1029,10 @@ class Assistant(
             withTimeoutOrNull(8_000L) { while (camera.isBusy) delay(200L) }
             delay(2_000L) // let the glasses move back from Wi-Fi
             withTimeoutOrNull(8_000L) { while (link?.m0 == null) delay(200L) }
-            return captureEv73Photo(waitMs = 6_000L, maxSide = 1600, quality = 88)
+            return takeStill()
         } finally {
             if (liveAi.active && !_translateMode.value) turnOnLiveCamera("ocr-still-resume", explicit = false)
         }
-    }
-
-    /** Boosts the live stream and picks the most detailed of a few frames (largest JPEG at the same size). */
-    private suspend fun readSharpestLiveFrame(): LiveToolOutcome {
-        val failed = LiveToolOutcome(
-            ToolResult("Could not get a high-resolution frame. Say only that the higher-resolution capture failed. Do NOT guess the text.", true),
-            null, emptyList(), emptyList(),
-        )
-        val boosted = liveHighResCtrl.boostAndWait(confirmed = true) as? HighResOutcome.Ready ?: return failed
-        val frames = mutableListOf(boosted.jpeg)
-        repeat(4) {
-            delay(550L)
-            val raw = runCatching { liveFrame() }.getOrNull() ?: return@repeat
-            if (jpegLongSide(raw) >= jpegLongSide(boosted.jpeg)) {
-                frames += toModelJpeg(raw, maxSide = 1280, quality = 85) ?: raw
-            }
-        }
-        val best = frames.filter { jpegLongSide(it) == jpegLongSide(boosted.jpeg) }.maxByOrNull { it.size } ?: boosted.jpeg
-        say("Live AI ocr-frame: picked ${jpegLongSide(best)}px ${best.size / 1000}KB from ${frames.size} frames")
-        return LiveToolOutcome(
-            ToolResult("Sharpest live video frame attached (not an original still photo). Read only the text that is clearly legible in it. Do NOT guess the rest.", false),
-            best, emptyList(), emptyList(),
-        )
     }
 
     private fun resetLiveCameraState() {
@@ -1149,6 +1129,9 @@ class Assistant(
         if (liveCameraOn && liveCameraJob?.isActive != true) {
             resetLiveCameraState()
         }
+        // Analysis always uses a full still; a low-resolution stream frame is not a substitute.
+        if (!liveCameraOn) return takeStill()
+        if (liveAi.active && !_translateMode.value) return captureStillPausingLive()
         val backupLive = runCatching { liveFrame() }.getOrNull()?.let { frame ->
             toModelJpeg(frame, maxSide = 1600, quality = 88) ?: frame
         }
@@ -3767,7 +3750,7 @@ class Assistant(
         val waiting = scope.launch { holdOn(l, interaction, turnToken) }.also { registerHoldOn(turnToken, it) }
         val image = live ?: if (visualQuestion) {
             try {
-                photo(l, interaction, visual)
+                takeStill()
             } catch (cancel: CancellationException) {
                 cancelHoldOn(turnToken)
                 throw cancel
@@ -3781,7 +3764,7 @@ class Assistant(
         val capturePhoto: (suspend () -> ByteArray?)? = if ((partner || audio != null) && store.config.value.vision && !visualQuestion) {
             {
                 checkCameraTurn()
-                photo(l, interaction, visual).also { captured ->
+                takeStill().also { captured ->
                     checkCameraTurn()
                     if (captured != null) keepPhoto(turn, captured)
                 }
@@ -3896,7 +3879,7 @@ class Assistant(
                         audio = if (fallbackForcedTool != null) null else audio,
                         fallbackQuestion = if (fallbackForcedTool != null) "" else withoutWakeWord(fallbackTranscript),
                         byPhrase = byPhrase,
-                        budgetMs = (left - 400L).coerceAtLeast(4_500L),
+                        budgetMs = (left - 400L).coerceAtLeast(if (image != null) 9_000L else 4_500L),
                         onTextDelta = if (specEnabled) { delta ->
                             if (specTtftMs < 0L) specTtftMs = System.currentTimeMillis() - started
                             specTts?.onDelta(delta)
@@ -4400,8 +4383,7 @@ class Assistant(
                         null, emptyList(), emptyList(),
                     )
                 } else if (liveCameraOn) {
-                    // ev73 gets no reply while streaming: keep a stream frame as backup, then pause for a full still.
-                    val backup = readSharpestLiveFrame()
+                    // Pause the stream, take a full-resolution still, resume.
                     val still = captureStillPausingLive()
                     if (still != null) {
                         LiveToolOutcome(
@@ -4409,10 +4391,13 @@ class Assistant(
                             still, emptyList(), emptyList(),
                         )
                     } else {
-                        backup
+                        LiveToolOutcome(
+                            ToolResult("Could not capture a full-resolution photo. Say only that the photo capture failed. Do NOT guess the text.", true),
+                            null, emptyList(), emptyList(),
+                        )
                     }
                 } else {
-                    val jpeg = captureEv73Photo(waitMs = 6_000L, maxSide = 1600, quality = 88)
+                    val jpeg = takeStill()
                     if (jpeg != null) {
                         LiveToolOutcome(
                             ToolResult("Original high-resolution still photo captured and attached. Read the text directly from this attached photo now. Do NOT guess any characters that remain blurry.", false),

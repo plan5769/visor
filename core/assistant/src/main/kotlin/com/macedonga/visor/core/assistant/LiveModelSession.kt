@@ -279,6 +279,12 @@ internal class LiveModelSession(
     @kotlin.jvm.Volatile private var lastAnswerStartAtMs: Long = 0L
     @kotlin.jvm.Volatile private var ghostTurn: Boolean? = null
 
+    @kotlin.jvm.Volatile private var lastToolReplyAtMs: Long = 0L
+
+    /** No user input since the last answer began, and not a follow-up to a recent tool result. */
+    private fun noRecentInput(): Boolean =
+        lastTurnInputAtMs <= lastAnswerStartAtMs && System.currentTimeMillis() - lastToolReplyAtMs > 10_000L
+
     private fun noteTurnInput() {
         lastTurnInputAtMs = System.currentTimeMillis()
         if (ghostTurn == true) ghostTurn = null
@@ -288,7 +294,7 @@ internal class LiveModelSession(
     private fun isGhostTurn(): Boolean {
         if (isTranslateSession || !systemPromptOverride.isNullOrBlank()) return false
         ghostTurn?.let { return it }
-        val ghost = lastTurnInputAtMs <= lastAnswerStartAtMs
+        val ghost = noRecentInput()
         ghostTurn = ghost
         if (ghost) {
             playout.note("Live AI diag: dropped unsolicited model turn (no user input)")
@@ -1573,7 +1579,20 @@ internal class LiveModelSession(
         }
         json.optJSONObject("toolCall")?.optJSONArray("functionCalls")?.objects()?.takeIf { it.isNotEmpty() }?.let { calls ->
             val targetSocket = socket
-            if (isCommandTurnSuppressed()) {
+            if (!isTranslateSession && systemPromptOverride.isNullOrBlank() && (ghostTurn == true || (ghostTurn == null && noRecentInput()))) {
+                // Never run tools (camera, photo, ...) for a turn the wearer did not ask for.
+                val rejected = JSONArray()
+                for (call in calls) {
+                    val res = JSONObject().put("name", call.optString("name"))
+                        .put("response", JSONObject().put("error", "rejected: the wearer said nothing; do not execute or reply"))
+                    call.optString("id").takeIf { it.isNotEmpty() }?.let { res.put("id", it) }
+                    rejected.put(res)
+                }
+                if (!closed.get() && ws === targetSocket) {
+                    targetSocket.send(JSONObject().put("toolResponse", JSONObject().put("functionResponses", rejected)).toString())
+                }
+                playout.note("Live AI diag: rejected unsolicited toolCall: ${calls.joinToString(",") { it.optString("name") }}")
+            } else if (isCommandTurnSuppressed()) {
                 val turnCompleteInFrame = json.optJSONObject("serverContent")?.optBoolean("turnComplete") == true
                 synchronized(stateLock) {
                     if (!turnCompleteInFrame) {
@@ -1617,7 +1636,7 @@ internal class LiveModelSession(
                                 if (liveStreaming || recentPhotoCall) {
                                     skippedPhoto = true
                                     val skipMsg = if (liveStreaming) {
-                                        "Live video frames are already streaming at 360p in this session. Do NOT guess small or blurry text; if text is unreadable, say it is blurry and offer set_camera_resolution (720p) or read_original_photo."
+                                        "Live video frames are already streaming at 360p in this session. Do NOT guess small or blurry text; to read any text, call read_original_photo(confirmed=true) now."
                                     } else {
                                         "A photo from the glasses was just provided moments ago. Answer the wearer's last question directly from that image. Do NOT call look_at_view again."
                                     }
@@ -1655,6 +1674,7 @@ internal class LiveModelSession(
                             }
                             if (responses.length() > 0) {
                                 noteTurnInput()
+                                lastToolReplyAtMs = System.currentTimeMillis()
                                 targetSocket.send(JSONObject().put("toolResponse", JSONObject().put("functionResponses", responses)).toString())
                                 playout.note("Live AI toolResp: fns=[${calls.joinToString(",") { it.optString("name") }}] photo=${attachedPhoto != null} skippedPhoto=$skippedPhoto")
                             }

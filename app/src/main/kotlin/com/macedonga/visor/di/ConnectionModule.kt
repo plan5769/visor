@@ -268,6 +268,8 @@ object ConnectionModule {
         kitTools: KitTools,
         chatGpt: ChatGptPlan,
         line: PhoneLine,
+        shutter: Shutter,
+        media: Provider<MediaImport>,
     ): Assistant = Assistant(
         context, connection, Voice(context), Brain(config, diary, hub, phone, kitTools, chatGpt, line), config, airship, diary,
         liveSession = live.wifiSession,
@@ -283,6 +285,7 @@ object ConnectionModule {
         display = { isDisplayBuild(connection.state.value.info?.build) },
         cameraAction = camera::act,
         apps = kitVoices,
+        fullStill = { log -> AssistantStill(context, shutter, media.get()).take(log) },
     )
 
     @Provides
